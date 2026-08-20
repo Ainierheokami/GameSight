@@ -49,6 +49,27 @@ class MacroRecorder:
         with self._lock:
             return Macro(tuple(self._events))
 
+def macro_to_task_steps(macro: Macro) -> list[str]:
+    """Convert an absolute macro timeline into editable task-step expressions."""
+
+    steps: list[str] = []
+    previous_time = 0
+    for event in macro.events:
+        delay_ms = max(0, event.t_ms - previous_time)
+        previous_time = event.t_ms
+        if event.kind == "move":
+            x, y = event.value
+            steps.append(f"input_move(x={x}, y={y}, delay_ms={delay_ms})")
+        elif event.kind in {"mouse_down", "mouse_up"}:
+            steps.append(f'input_{event.kind}(button="{event.value}", delay_ms={delay_ms})')
+        elif event.kind == "scroll":
+            dx, dy = event.value
+            steps.append(f"input_scroll(dx={dx}, dy={dy}, delay_ms={delay_ms})")
+        elif event.kind in {"key_down", "key_up"}:
+            steps.append(f"input_{event.kind}(scan_code={event.value}, delay_ms={delay_ms})")
+    return steps
+
+
 class MacroReplayer:
     def play(self, macro: Macro, controller: InputController, stop: Event | None = None) -> bool:
         stop = stop or Event(); start = time.monotonic(); keys: set[int] = set(); buttons: set[str] = set()

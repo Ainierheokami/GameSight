@@ -118,6 +118,12 @@ def macro_status() -> dict[str, object]:
     return macro_runtime.status().json()
 
 
+@app.get("/api/macro/steps")
+def macro_steps() -> dict[str, object]:
+    status = macro_runtime.status()
+    return {"revision": status.revision, "steps": macro_runtime.task_steps()}
+
+
 @app.post("/api/macro/record/toggle")
 def toggle_macro_recording() -> dict[str, object]:
     try:

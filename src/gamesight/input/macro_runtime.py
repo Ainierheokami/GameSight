@@ -10,7 +10,7 @@ from typing import Callable, Literal
 
 from gamesight.input.contracts import InputController
 from gamesight.input.hotkeys import HotkeyService
-from gamesight.input.macro import Macro, MacroRecorder, MacroReplayer
+from gamesight.input.macro import Macro, MacroRecorder, MacroReplayer, macro_to_task_steps
 from gamesight.input.sendinput import SendInputController
 
 MacroState = Literal["idle", "recording", "playing"]
@@ -24,6 +24,7 @@ class MacroRuntimeStatus:
     state: MacroState
     event_count: int
     duration_ms: int
+    revision: int
     hotkeys: dict[str, str]
     error: str | None = None
 
@@ -48,6 +49,7 @@ class MacroRuntime:
         self._state: MacroState = "idle"
         self._recorder: MacroRecorder | None = None
         self._latest: Macro | None = None
+        self._revision = 0
         self._last_move_ms = -self._move_interval_ms
         self._keyboard_listener = None
         self._mouse_listener = None
@@ -97,6 +99,7 @@ class MacroRuntime:
                 state=self._state,
                 event_count=len(macro.events) if macro else 0,
                 duration_ms=duration_ms,
+                revision=self._revision,
                 hotkeys=dict(_HOTKEY_LABELS),
                 error=self._last_error,
             )
@@ -136,6 +139,7 @@ class MacroRuntime:
             self._recorder = None
             macro = recorder.finish()
             self._latest = self._without_trailing_click(macro) if discard_control_click else macro
+            self._revision += 1
             self._state = "idle"
             keyboard_listener, mouse_listener = self._keyboard_listener, self._mouse_listener
             self._keyboard_listener = None
@@ -144,6 +148,13 @@ class MacroRuntime:
             if listener is not None:
                 listener.stop()
         return self._latest
+
+    def task_steps(self) -> list[str]:
+        """Export the most recently completed recording as editable task steps."""
+
+        with self._lock:
+            macro = self._latest
+        return macro_to_task_steps(macro) if macro else []
 
     @staticmethod
     def _without_trailing_click(macro: Macro) -> Macro:
