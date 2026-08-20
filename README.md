@@ -52,6 +52,25 @@ gamesight-overlay --hwnd 123456
 
 它会将状态和 `logs/mcp-input.jsonl` 中的 MCP 键鼠操作显示在游戏客户端区域左上角。也可通过 `POST /api/overlay/attach/{source_id}` 附着已发现的窗口源；只支持窗口化或无边框窗口化游戏，独占全屏通常不会让普通桌面 HUD 显示在上方。
 
+真正覆盖独占全屏的 Steam 式 OSD 必须在游戏进程内挂接 DirectX/OpenGL/Vulkan 的呈现过程。它和外置 HUD 是不同的高风险能力（也可能触发游戏反作弊），因此不会默认启用或注入；当前稳定路径是无边框窗口化 + 外置 HUD。
+
+## 通用窗口快捷操作
+
+无需模拟鼠标拖拽。`gamesight-window` 会按窗口边框与客户区的实际差值，精确调整前台窗口的内容分辨率，并保持窗口中心位置：
+
+```powershell
+# 一次性设为 1920x1080 客户区
+gamesight-window --resize 1920x1080
+
+# 保留当前宽度，改为 16:9
+gamesight-window --aspect 16:9
+
+# 常驻全局快捷键（pynput 格式）
+gamesight-window --bind '<ctrl>+<alt>+1=1920x1080' --bind '<ctrl>+<alt>+2=16:9'
+```
+
+同一能力也暴露为 MCP 的 `resize_foreground_window` 与 `set_foreground_window_aspect`，供智能体在任务中按需调用。
+
 ## 本地 Web 控制台
 
 ```powershell

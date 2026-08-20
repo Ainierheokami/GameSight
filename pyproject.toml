@@ -29,6 +29,7 @@ gamesight = "gamesight.__main__:main"
 gamesight-web = "gamesight.web.app:run"
 gamesight-mcp = "gamesight.mcp_server:main"
 gamesight-overlay = "gamesight.overlay_app:main"
+gamesight-window = "gamesight.window_app:main"
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

@@ -13,6 +13,7 @@ from gamesight import __version__
 from gamesight.games import available_games
 from gamesight.input.sendinput import SendInputController
 from gamesight.web.app import capture_manager
+from gamesight.windowing import WindowController
 
 mcp = FastMCP(
     "GameSight",
@@ -20,11 +21,17 @@ mcp = FastMCP(
 )
 
 _controller: SendInputController | None = None
+_window_controller: WindowController | None = None
 
 def _input() -> SendInputController:
     global _controller
     if _controller is None: _controller = SendInputController()
     return _controller
+
+def _windows() -> WindowController:
+    global _window_controller
+    if _window_controller is None: _window_controller = WindowController()
+    return _window_controller
 
 def _audit(action: str, **details: object) -> None:
     path = Path("logs") / "mcp-input.jsonl"; path.parent.mkdir(exist_ok=True)
@@ -99,6 +106,20 @@ def click_screen_position(x: int, y: int, button: str = "left") -> dict[str, obj
     controller = _input(); controller.move_to(x, y); controller.mouse_down(button); controller.mouse_up(button)
     _audit("click_screen_position", x=x, y=y, button=button)
     return {"x": x, "y": y, "button": button}
+
+@mcp.tool()
+def resize_foreground_window(width: int, height: int) -> dict[str, object]:
+    """Resize the foreground window to an exact client resolution without dragging resize borders."""
+    result = _windows().resize_foreground_client(width, height)
+    _audit("resize_foreground_window", width=width, height=height)
+    return result.json()
+
+@mcp.tool()
+def set_foreground_window_aspect(width: int, height: int) -> dict[str, object]:
+    """Keep the foreground window width and resize its client area to an aspect ratio, e.g. 16, 9."""
+    result = _windows().resize_foreground_aspect(width, height)
+    _audit("set_foreground_window_aspect", width=width, height=height)
+    return result.json()
 
 def main() -> None:
     """Run as an MCP stdio server. Keep stdout reserved for MCP protocol frames."""
