@@ -16,7 +16,8 @@ def test_locate_finds_template_at_expected_coordinates(tmp_path: Path) -> None:
     path = tmp_path / "target.png"
     template.save(path)
 
-    match = TemplateMatcher().locate(__import__("numpy").asarray(image), path, threshold=0.99)
+    # DXcam supplies BGR frames; preserve that production contract in the test.
+    match = TemplateMatcher().locate(__import__("numpy").asarray(image)[:, :, ::-1].copy(), path, threshold=0.99)
 
     assert match is not None
     assert match.box == Rect(40, 20, 15, 12)
