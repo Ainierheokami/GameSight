@@ -275,6 +275,16 @@ export default function App() {
   const [logLevel, setLogLevel] = useState<string>("ALL");
   const [logSearch, setLogSearch] = useState<string>("");
   const [autoScrollLogs, setAutoScrollLogs] = useState<boolean>(true);
+  const [cropModalOpen, setCropModalOpen] = useState<boolean>(false);
+  const [cropImageUrl, setCropImageUrl] = useState<string>("");
+  const [cropTargetGameId, setCropTargetGameId] = useState<string>("");
+  const [cropStepIndex, setCropStepIndex] = useState<number | null>(null);
+  const [cropRect, setCropRect] = useState<{ x: number; y: number; w: number; h: number } | null>(null);
+  const [cropDragStart, setCropDragStart] = useState<{ x: number; y: number } | null>(null);
+  const [cropFilename, setCropFilename] = useState<string>("");
+  const cropImageRef = useRef<HTMLImageElement | null>(null);
+  const pickerFileInputRef = useRef<HTMLInputElement | null>(null);
+  const toolsFileInputRef = useRef<HTMLInputElement | null>(null);
   const [osd, setOsd] = useState<Osd>({
     process_name: "msedge.exe",
     backend: "d3d11",
@@ -604,18 +614,128 @@ export default function App() {
     setNote(`已选择素材「${asset.relative_path}」。`);
   };
 
-  const uploadAsset = async (file: File | undefined) => {
-    if (!file || !assetGameId) return;
+  const uploadAssetAndSelect = async (file: File | undefined, targetGameId?: string, autoSelectToStep?: number | null) => {
+    const gid = targetGameId || assetGameId || (script.scope === "game" ? script.game_id : games[0]?.id);
+    if (!file || !gid) {
+      setNote("请先选择目标游戏。");
+      return null;
+    }
     const form = new FormData();
     form.append("file", file);
     try {
-      await api(`/api/games/${encodeURIComponent(assetGameId)}/assets`, { method: "POST", body: form });
-      await loadAssets(assetGameId);
-      setNote(`已加入素材「${file.name}」。`);
+      setNote(`正在上传素材「${file.name}」...`);
+      const res = await api<{ asset: Asset }>(`/api/games/${encodeURIComponent(gid)}/assets`, { method: "POST", body: form });
+      await loadAssets(gid);
+      if (autoSelectToStep !== undefined && autoSelectToStep !== null) {
+        setScript((current) => ({
+          ...current,
+          steps: current.steps.map((item, index) => index === autoSelectToStep ? { ...item, params: { ...item.params, path: res.asset.path } } : item),
+        }));
+        setAssetPickerStep(null);
+      }
+      setNote(`已成功上传素材「${res.asset.relative_path}」。`);
+      return res.asset;
     } catch {
-      setNote("素材上传失败：仅支持 20 MB 以内的 PNG、JPG、BMP 或 WEBP 图片，且名称不能重复。");
+      setNote("素材上传失败：仅支持 PNG、JPG、BMP 或 WEBP 图片。");
+      return null;
     }
   };
+
+  const pasteFromClipboard = async (targetGameId?: string, autoSelectToStep?: number | null) => {
+    const gid = targetGameId || assetGameId || (script.scope === "game" ? script.game_id : games[0]?.id);
+    if (!gid) return setNote("请先选择目标游戏。");
+    try {
+      const items = await navigator.clipboard.read();
+      for (const item of items) {
+        const imageType = item.types.find((t) => t.startsWith("image/"));
+        if (imageType) {
+          const blob = await item.getType(imageType);
+          const ext = imageType.split("/")[1] || "png";
+          const file = new File([blob], `paste_${Date.now().toString().slice(-6)}.${ext}`, { type: imageType });
+          await uploadAssetAndSelect(file, gid, autoSelectToStep);
+          return;
+        }
+      }
+      setNote("剪贴板中未检测到图片数据，请先截图（例如 Win+Shift+S / 微信截图）。");
+    } catch {
+      setNote("读取剪贴板失败，请确保浏览器允许剪贴板读取，或在页面直接按 Ctrl+V。");
+    }
+  };
+
+  const openCaptureCrop = async (targetGameId?: string, stepIndex?: number | null) => {
+    const gid = targetGameId || assetGameId || (script.scope === "game" ? script.game_id : games[0]?.id);
+    if (!gid) return setNote("请先选择目标游戏。");
+    if (!selected) return setNote("当前未选择捕获窗口，请前往【进程】页选择目标游戏窗口。");
+    try {
+      setNote("正在获取当前捕获帧画面...");
+      const blob = await fetch(`/api/capture/frame?t=${Date.now()}`).then((r) => {
+        if (!r.ok) throw Error("Failed to grab capture frame");
+        return r.blob();
+      });
+      const url = URL.createObjectURL(blob);
+      setCropImageUrl(url);
+      setCropTargetGameId(gid);
+      setCropStepIndex(stepIndex !== undefined ? stepIndex : null);
+      setCropRect(null);
+      setCropFilename(`crop_${Date.now().toString().slice(-6)}.png`);
+      setCropModalOpen(true);
+    } catch {
+      setNote("获取捕获帧失败，请确认游戏窗口画面捕获状态正常。");
+    }
+  };
+
+  const confirmCropAndUpload = async () => {
+    if (!cropImageRef.current || !cropRect || cropRect.w < 6 || cropRect.h < 6) {
+      setNote("请在画面上拖拽框选有效裁剪区域。");
+      return;
+    }
+    const img = cropImageRef.current;
+    const scaleX = img.naturalWidth / img.clientWidth;
+    const scaleY = img.naturalHeight / img.clientHeight;
+    const realX = Math.round(cropRect.x * scaleX);
+    const realY = Math.round(cropRect.y * scaleY);
+    const realW = Math.round(cropRect.w * scaleX);
+    const realH = Math.round(cropRect.h * scaleY);
+
+    const canvas = document.createElement("canvas");
+    canvas.width = realW;
+    canvas.height = realH;
+    const ctx = canvas.getContext("2d");
+    if (!ctx) return;
+    ctx.drawImage(img, realX, realY, realW, realH, 0, 0, realW, realH);
+
+    canvas.toBlob(async (blob) => {
+      if (!blob) return;
+      const cleanName = cropFilename.trim() ? (cropFilename.endsWith(".png") ? cropFilename : `${cropFilename}.png`) : `crop_${Date.now().toString().slice(-6)}.png`;
+      const file = new File([blob], cleanName, { type: "image/png" });
+      setCropModalOpen(false);
+      await uploadAssetAndSelect(file, cropTargetGameId, cropStepIndex);
+    }, "image/png");
+  };
+
+  useEffect(() => {
+    const handlePaste = (e: ClipboardEvent) => {
+      const items = e.clipboardData?.items;
+      if (!items) return;
+      for (let i = 0; i < items.length; i++) {
+        if (items[i].type.startsWith("image/")) {
+          const blob = items[i].getAsFile();
+          if (blob) {
+            e.preventDefault();
+            const gid = assetPickerStep !== null
+              ? (script.scope === "game" ? script.game_id : assetGameId || games[0]?.id)
+              : assetGameId;
+            if (gid) {
+              void uploadAssetAndSelect(blob, gid, assetPickerStep);
+            }
+          }
+          break;
+        }
+      }
+    };
+    window.addEventListener("paste", handlePaste);
+    return () => window.removeEventListener("paste", handlePaste);
+  }, [assetPickerStep, assetGameId, script.game_id, script.scope, games]);
 
   const deleteAsset = async (asset: Asset) => {
     if (!assetGameId || !window.confirm(`删除素材「${asset.relative_path}」？`)) return;
@@ -1712,11 +1832,44 @@ export default function App() {
                   <option value="">选择游戏素材库</option>
                   {games.map((item) => <option value={item.id} key={item.id}>{item.name}</option>)}
                 </select>
-                <label className="asset-upload">
-                  上传图片
-                  <input type="file" accept=".png,.jpg,.jpeg,.bmp,.webp,image/png,image/jpeg,image/bmp,image/webp" onChange={(event) => { void uploadAsset(event.target.files?.[0]); event.currentTarget.value = ""; }} disabled={!assetGameId} />
-                </label>
-                <button type="button" className="secondary" onClick={() => void loadAssets(assetGameId)} disabled={!assetGameId || assetLoading}>刷新</button>
+                <button
+                  type="button"
+                  className="secondary upload-btn"
+                  onClick={() => toolsFileInputRef.current?.click()}
+                  disabled={!assetGameId}
+                >
+                  ＋ 上传图片
+                </button>
+                <input
+                  type="file"
+                  ref={toolsFileInputRef}
+                  style={{ display: "none" }}
+                  accept=".png,.jpg,.jpeg,.bmp,.webp,image/png,image/jpeg,image/bmp,image/webp"
+                  onChange={(event) => {
+                    void uploadAssetAndSelect(event.target.files?.[0], assetGameId);
+                    event.currentTarget.value = "";
+                  }}
+                />
+                <button
+                  type="button"
+                  className="secondary"
+                  onClick={() => void pasteFromClipboard(assetGameId)}
+                  disabled={!assetGameId}
+                >
+                  📋 粘贴截图
+                </button>
+                <button
+                  type="button"
+                  className="secondary"
+                  onClick={() => void openCaptureCrop(assetGameId)}
+                  disabled={!assetGameId || !selected}
+                  title={!selected ? "请先在【进程】页选择捕获窗口" : "从当前游戏窗口画面框选截图"}
+                >
+                  ✂️ 捕获裁剪
+                </button>
+                <button type="button" className="secondary" onClick={() => void loadAssets(assetGameId)} disabled={!assetGameId || assetLoading}>
+                  刷新
+                </button>
               </div>
               <div className="asset-grid" aria-live="polite">
                 {assetLoading ? <p className="asset-empty">正在读取素材…</p> : assets.length ? assets.map((asset) => (
@@ -1982,13 +2135,53 @@ export default function App() {
                 <div><small>IMAGE RECOGNITION</small><h2 id="asset-picker-title">选择识别素材</h2></div>
                 <button type="button" className="secondary" onClick={() => setAssetPickerStep(null)}>关闭</button>
               </header>
-              <p>素材来自当前游戏配置的素材目录，选中后会自动写入该图像识别步骤。</p>
+              <p>从素材库选择、本地上传、直接按 Ctrl+V 粘贴截图，或从当前游戏捕获画面中快速框选裁剪。</p>
               <div className="asset-picker-controls">
                 {script.scope === "global" ? (
                   <select aria-label="选择素材游戏" value={assetGameId} onChange={(event) => void loadAssets(event.target.value)}>
                     {games.map((item) => <option value={item.id} key={item.id}>{item.name}</option>)}
                   </select>
                 ) : <span>当前游戏：{games.find((item) => item.id === script.game_id)?.name || script.game_id}</span>}
+                <button
+                  type="button"
+                  className="secondary upload-btn"
+                  onClick={() => pickerFileInputRef.current?.click()}
+                >
+                  ＋ 上传图片
+                </button>
+                <input
+                  type="file"
+                  ref={pickerFileInputRef}
+                  style={{ display: "none" }}
+                  accept=".png,.jpg,.jpeg,.bmp,.webp,image/png,image/jpeg,image/bmp,image/webp"
+                  onChange={(event) => {
+                    const targetGid = script.scope === "game" ? script.game_id : assetGameId || games[0]?.id;
+                    void uploadAssetAndSelect(event.target.files?.[0], targetGid, assetPickerStep);
+                    event.currentTarget.value = "";
+                  }}
+                />
+                <button
+                  type="button"
+                  className="secondary"
+                  onClick={() => {
+                    const targetGid = script.scope === "game" ? script.game_id : assetGameId || games[0]?.id;
+                    void pasteFromClipboard(targetGid, assetPickerStep);
+                  }}
+                >
+                  📋 粘贴截图
+                </button>
+                <button
+                  type="button"
+                  className="secondary"
+                  onClick={() => {
+                    const targetGid = script.scope === "game" ? script.game_id : assetGameId || games[0]?.id;
+                    void openCaptureCrop(targetGid, assetPickerStep);
+                  }}
+                  disabled={!selected}
+                  title={!selected ? "请先在【进程】页选择捕获窗口" : "从当前游戏画面框选裁剪"}
+                >
+                  ✂️ 捕获裁剪
+                </button>
                 <button type="button" className="secondary" onClick={() => void loadAssets(assetGameId)} disabled={assetLoading}>重新读取</button>
               </div>
               <div className="asset-picker-grid">
@@ -1997,7 +2190,92 @@ export default function App() {
                     <img src={asset.url} alt="" />
                     <span>{asset.relative_path}</span>
                   </button>
-                )) : <p className="asset-empty">素材目录暂无图片。请前往“工具 → 图像素材”上传或管理素材。</p>}
+                )) : <p className="asset-empty">素材目录暂无图片。可点击上方按钮上传、粘贴或从画面裁剪。</p>}
+              </div>
+            </section>
+          </div>
+        )}
+
+        {cropModalOpen && (
+          <div className="crop-modal-backdrop" role="presentation" onMouseDown={(e) => { if (e.target === e.currentTarget) setCropModalOpen(false); }}>
+            <section className="crop-modal" role="dialog" aria-modal="true">
+              <header>
+                <div>
+                  <small>CAPTURE CROP TOOL</small>
+                  <h2>画面框选裁剪</h2>
+                </div>
+                <button type="button" className="secondary" onClick={() => setCropModalOpen(false)}>关闭</button>
+              </header>
+              <div className="crop-toolbar">
+                <label className="crop-filename-label">
+                  <span>保存文件名</span>
+                  <input
+                    value={cropFilename}
+                    onChange={(e) => setCropFilename(e.target.value)}
+                    placeholder="target_button.png"
+                  />
+                </label>
+                <div className="crop-info">
+                  {cropRect && cropRect.w > 4 && cropRect.h > 4 ? (
+                    <span>已选区域: <b>{Math.round(cropRect.w)} × {Math.round(cropRect.h)}</b> px</span>
+                  ) : (
+                    <span>按住鼠标左键在下方画面中拖拽框选识别目标</span>
+                  )}
+                </div>
+                <div className="crop-actions">
+                  <button
+                    type="button"
+                    className="primary"
+                    disabled={!cropRect || cropRect.w < 6 || cropRect.h < 6}
+                    onClick={() => void confirmCropAndUpload()}
+                  >
+                    确认裁剪并使用
+                  </button>
+                </div>
+              </div>
+              <div
+                className="crop-canvas-wrapper"
+                onMouseDown={(e) => {
+                  const rect = e.currentTarget.getBoundingClientRect();
+                  const startX = e.clientX - rect.left;
+                  const startY = e.clientY - rect.top;
+                  setCropDragStart({ x: startX, y: startY });
+                  setCropRect({ x: startX, y: startY, w: 0, h: 0 });
+                }}
+                onMouseMove={(e) => {
+                  if (!cropDragStart) return;
+                  const rect = e.currentTarget.getBoundingClientRect();
+                  const curX = Math.max(0, Math.min(rect.width, e.clientX - rect.left));
+                  const curY = Math.max(0, Math.min(rect.height, e.clientY - rect.top));
+                  const x = Math.min(cropDragStart.x, curX);
+                  const y = Math.min(cropDragStart.y, curY);
+                  const w = Math.abs(curX - cropDragStart.x);
+                  const h = Math.abs(curY - cropDragStart.y);
+                  setCropRect({ x, y, w, h });
+                }}
+                onMouseUp={() => {
+                  setCropDragStart(null);
+                }}
+              >
+                <img
+                  ref={cropImageRef}
+                  src={cropImageUrl}
+                  alt="捕获画面"
+                  draggable={false}
+                />
+                {cropRect && cropRect.w > 0 && cropRect.h > 0 && (
+                  <div
+                    className="crop-selection-box"
+                    style={{
+                      left: `${cropRect.x}px`,
+                      top: `${cropRect.y}px`,
+                      width: `${cropRect.w}px`,
+                      height: `${cropRect.h}px`,
+                    }}
+                  >
+                    <span className="crop-size-tag">{Math.round(cropRect.w)}×{Math.round(cropRect.h)}</span>
+                  </div>
+                )}
               </div>
             </section>
           </div>

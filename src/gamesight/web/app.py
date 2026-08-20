@@ -267,8 +267,10 @@ def game_assets(game_id: str) -> dict[str, object]:
 async def upload_game_asset(game_id: str, file: UploadFile = File(...)) -> dict[str, object]:
     game = _game_profile(game_id)
     root = _assets_root(game)
-    filename = Path(file.filename or "").name
-    if not filename or Path(filename).suffix.lower() not in IMAGE_SUFFIXES:
+    raw_name = Path(file.filename or "upload.png").name
+    stem = Path(raw_name).stem or "image"
+    suffix = Path(raw_name).suffix.lower() or ".png"
+    if suffix not in IMAGE_SUFFIXES:
         raise HTTPException(422, "Only PNG, JPG, JPEG, BMP, and WEBP images are supported")
     contents = await file.read()
     if not contents:
@@ -276,11 +278,13 @@ async def upload_game_asset(game_id: str, file: UploadFile = File(...)) -> dict[
     if len(contents) > MAX_ASSET_BYTES:
         raise HTTPException(413, "Uploaded asset exceeds the 20 MB limit")
     root.mkdir(parents=True, exist_ok=True)
-    target = (root / filename).resolve()
+    target = (root / f"{stem}{suffix}").resolve()
     if root not in target.parents:
         raise HTTPException(422, "Invalid asset filename")
-    if target.exists():
-        raise HTTPException(409, "An asset with this filename already exists")
+    counter = 1
+    while target.exists():
+        target = (root / f"{stem}_{counter}{suffix}").resolve()
+        counter += 1
     target.write_bytes(contents)
     return {"asset": _asset_json(game, root, target)}
 
@@ -499,6 +503,36 @@ def capture_preview() -> Response:
         with overlay.hidden_during_capture():
             frame = capture_screen(Rect(left, top, right - left, bottom - top))
     return Response(_encode_preview_jpeg(frame), media_type="image/jpeg")
+
+
+@app.get("/api/capture/frame")
+def capture_frame() -> Response:
+    """Return full-resolution uncompressed frame from active capture source."""
+    import cv2
+    source = capture_manager.selected
+    if source is None:
+        raise HTTPException(409, "Select a capture source first")
+    if source.hwnd is not None:
+        try:
+            frame = capture_manager.grab(timeout=2.0)
+        except TimeoutError as error:
+            raise HTTPException(504, "Timed out waiting for a window frame") from error
+        except RuntimeError as error:
+            raise HTTPException(503, str(error)) from error
+    else:
+        import ctypes
+        user32 = ctypes.windll.user32
+        screen_width, screen_height = user32.GetSystemMetrics(0), user32.GetSystemMetrics(1)
+        left, top = max(0, source.bounds.x), max(0, source.bounds.y)
+        right, bottom = min(screen_width, source.bounds.x + source.bounds.width), min(screen_height, source.bounds.y + source.bounds.height)
+        if right <= left or bottom <= top:
+            raise HTTPException(422, "Selected window is outside the visible desktop")
+        with overlay.hidden_during_capture():
+            frame = capture_screen(Rect(left, top, right - left, bottom - top))
+    success, encoded = cv2.imencode(".png", frame)
+    if not success:
+        raise HTTPException(500, "Unable to encode capture frame")
+    return Response(encoded.tobytes(), media_type="image/png")
 
 
 def _encode_preview_jpeg(frame: np.ndarray) -> bytes:
