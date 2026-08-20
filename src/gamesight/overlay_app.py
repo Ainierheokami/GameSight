@@ -50,7 +50,7 @@ def main() -> None:
     parser.add_argument("--audit-log", type=Path, default=Path("logs/mcp-input.jsonl"))
     arguments = parser.parse_args()
 
-    overlay = LogOverlay(lines=9, close_when_target_lost=True)
+    overlay = LogOverlay(lines=4, close_when_target_lost=True)
     overlay.attach_to_window(arguments.hwnd)
     overlay.write("GameSight HUD attached")
     overlay.write("Capture: DXcam preferred | Input: SendInput")

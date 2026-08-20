@@ -12,7 +12,9 @@ import ctypes
 import queue
 import re
 import sys
+import time
 from collections import deque
+from contextlib import contextmanager
 from ctypes import wintypes
 from datetime import datetime
 from threading import Event, Lock, Thread
@@ -40,7 +42,7 @@ class LogOverlay:
     all game adapters can use the same overlay implementation.
     """
 
-    def __init__(self, *, lines: int = 5, x: int = 24, y: int = 24, close_when_target_lost: bool = False) -> None:
+    def __init__(self, *, lines: int = 4, x: int = 24, y: int = 24, close_when_target_lost: bool = False) -> None:
         self._lines = deque(maxlen=lines)
         self._queue: queue.SimpleQueue[str] = queue.SimpleQueue()
         self._x, self._y = x, y
@@ -52,7 +54,8 @@ class LogOverlay:
         self._lock = Lock()
         self._window_procs: list[object] = []
         self._hwnd: int | None = None
-        self._hud_size = (440, 130)
+        self._hud_size = (320, 96)
+        self._capture_suspended = Event()
 
     def start(self) -> None:
         with self._lock:
@@ -87,6 +90,21 @@ class LogOverlay:
     def write(self, message: str) -> None:
         self._queue.put(self._format_line(message))
 
+    @contextmanager
+    def hidden_during_capture(self):
+        """Temporarily hide the external HUD from desktop-duplication frames."""
+
+        self._capture_suspended.set()
+        if self._hwnd is not None and win32gui.IsWindow(self._hwnd):
+            win32gui.ShowWindow(self._hwnd, win32con.SW_HIDE)
+            # Let the desktop compositor publish a HUD-free frame before DXcam
+            # reads it. This only affects explicit capture operations.
+            time.sleep(0.06)
+        try:
+            yield
+        finally:
+            self._capture_suspended.clear()
+
     @staticmethod
     def _format_line(message: str, *, now: datetime | None = None) -> str:
         """Ensure every HUD row has a compact timestamp and level."""
@@ -109,10 +127,12 @@ class LogOverlay:
                 win32gui.UpdateWindow(self._hwnd)
             hwnd = self.target_hwnd
             bounds = self._client_bounds(hwnd) if hwnd else None
-            if bounds is not None:
+            if self._capture_suspended.is_set():
+                win32gui.ShowWindow(self._hwnd, win32con.SW_HIDE)
+            elif bounds is not None:
                 left, top, width, height = bounds
-                hud_width = min(440, max(220, width - 32))
-                hud_height = min(130, max(50, height - 32))
+                hud_width = min(340, max(220, width - 32))
+                hud_height = min(104, max(50, height - 32))
                 self._hud_size = hud_width, hud_height
                 win32gui.SetWindowPos(self._hwnd, win32con.HWND_TOPMOST, left + 16, top + 16, hud_width, hud_height, win32con.SWP_NOACTIVATE | win32con.SWP_SHOWWINDOW)
             elif hwnd is not None:

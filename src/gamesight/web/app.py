@@ -30,7 +30,7 @@ app = FastAPI(
     description="Local control surface for GameSight automation.",
 )
 capture_manager = CaptureManager()
-overlay = LogOverlay(lines=9)
+overlay = LogOverlay(lines=4)
 osd_registry = OsdRegistry()
 profile_registry = ProfileRegistry()
 app.mount("/static", StaticFiles(directory=STATIC_DIR), name="static")
@@ -154,7 +154,8 @@ def capture_preview() -> Response:
     right, bottom = min(screen_width, source.bounds.x + source.bounds.width), min(screen_height, source.bounds.y + source.bounds.height)
     if right <= left or bottom <= top:
         raise HTTPException(422, "Selected window is outside the visible desktop")
-    image = Image.fromarray(capture_screen(Rect(left, top, right - left, bottom - top))[:, :, ::-1])
+    with overlay.hidden_during_capture():
+        image = Image.fromarray(capture_screen(Rect(left, top, right - left, bottom - top))[:, :, ::-1])
     image.thumbnail((640, 360)); data = BytesIO(); image.save(data, "JPEG", quality=70)
     return Response(data.getvalue(), media_type="image/jpeg")
 
