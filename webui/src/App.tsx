@@ -399,6 +399,28 @@ const formatKeyboardChord = (e: React.KeyboardEvent): string | null | "clear" | 
   return parts.join("+");
 };
 
+const formatSingleKey = (e: React.KeyboardEvent): string | null | "clear" | "cancel" => {
+  if (e.key === "Escape") return "cancel";
+  if ((e.key === "Backspace" || e.key === "Delete") && !e.ctrlKey && !e.altKey && !e.shiftKey && !e.metaKey) {
+    return "clear";
+  }
+
+  let key = e.key;
+  if (key === "Control") return "Ctrl";
+  if (key === "Shift") return "Shift";
+  if (key === "Alt") return "Alt";
+  if (key === "Meta") return "Win";
+  if (key === " ") return "Space";
+  if (key === "ArrowUp") return "Up";
+  if (key === "ArrowDown") return "Down";
+  if (key === "ArrowLeft") return "Left";
+  if (key === "ArrowRight") return "Right";
+  if (key === "Enter") return "Enter";
+  if (key === "Tab") return "Tab";
+  if (key.length === 1) return key.toUpperCase();
+  return key;
+};
+
 const emptyMacroStatus: MacroStatus = {
   state: "idle",
   event_count: 0,
@@ -500,6 +522,7 @@ export default function App() {
   const [assetLoading, setAssetLoading] = useState(false);
   const [assetPickerStep, setAssetPickerStep] = useState<number | null>(null);
   const [capturingChordStep, setCapturingChordStep] = useState<number | null>(null);
+  const [capturingKeyStep, setCapturingKeyStep] = useState<number | null>(null);
   const [dragOverStep, setDragOverStep] = useState<number | null>(null);
   const [draggingStep, setDraggingStep] = useState<number | null>(null);
   const [macroStatus, setMacroStatus] = useState<MacroStatus>(emptyMacroStatus);
@@ -1926,6 +1949,84 @@ export default function App() {
                                             ...script,
                                             steps: script.steps.map((item, i) =>
                                               i === index ? { ...item, params: { ...item.params, keys: "" } } : item
+                                            ),
+                                          });
+                                        }}
+                                      >
+                                        ✕
+                                      </button>
+                                    )}
+                                  </div>
+                                </label>
+                              );
+                            }
+                            if (key === "scan_code" || ["press_scan_codes", "input_key_down", "input_key_up"].includes(step.kind)) {
+                              const isCapturing = capturingKeyStep === index;
+                              const keyValue = step.params[key] || "";
+                              return (
+                                <label className="chord-step-field" key={key}>
+                                  <span>{label} (点击后直接敲击键盘物理键)</span>
+                                  <div
+                                    tabIndex={0}
+                                    role="button"
+                                    aria-label="按键录制框，点击后直接按下键盘按键"
+                                    className={`chord-capture-box ${isCapturing ? "capturing" : ""}`}
+                                    onFocus={() => setCapturingKeyStep(index)}
+                                    onBlur={() => setCapturingKeyStep(null)}
+                                    onKeyDown={(e) => {
+                                      e.preventDefault();
+                                      e.stopPropagation();
+                                      const singleKey = formatSingleKey(e);
+                                      if (singleKey === "cancel") {
+                                        setCapturingKeyStep(null);
+                                        (e.target as HTMLElement).blur();
+                                      } else if (singleKey === "clear") {
+                                        setScript({
+                                          ...script,
+                                          steps: script.steps.map((item, i) =>
+                                            i === index ? { ...item, params: { ...item.params, [key]: "" } } : item
+                                          ),
+                                        });
+                                        setNote("已清空按键。");
+                                      } else if (singleKey) {
+                                        setScript({
+                                          ...script,
+                                          steps: script.steps.map((item, i) =>
+                                            i === index ? { ...item, params: { ...item.params, [key]: singleKey } } : item
+                                          ),
+                                        });
+                                        setCapturingKeyStep(null);
+                                        (e.target as HTMLElement).blur();
+                                        setNote(`已捕获按键「${singleKey}」。`);
+                                      }
+                                    }}
+                                  >
+                                    <div className="chord-display">
+                                      {isCapturing ? (
+                                        <span className="chord-prompt">
+                                          <span className="chord-rec-dot" /> 按下目标键盘按键（按 Esc 取消）...
+                                        </span>
+                                      ) : keyValue ? (
+                                        <div className="chord-badges">
+                                          <span className="chord-token-wrap">
+                                            <kbd>{keyValue}</kbd>
+                                          </span>
+                                        </div>
+                                      ) : (
+                                        <span className="chord-placeholder">点击直接按下键盘物理键（例如 Alt, W, Space）</span>
+                                      )}
+                                    </div>
+                                    {keyValue && !isCapturing && (
+                                      <button
+                                        type="button"
+                                        className="chord-clear-btn"
+                                        title="清空按键"
+                                        onClick={(e) => {
+                                          e.stopPropagation();
+                                          setScript({
+                                            ...script,
+                                            steps: script.steps.map((item, i) =>
+                                              i === index ? { ...item, params: { ...item.params, [key]: "" } } : item
                                             ),
                                           });
                                         }}
