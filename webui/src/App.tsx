@@ -577,7 +577,7 @@ export default function App() {
                         onClick={() => addStep(template.value)}
                         key={template.id}
                       >
-                        + {template.id}
+                        + {template.hint}
                       </button>
                     ))}
                   </div>
