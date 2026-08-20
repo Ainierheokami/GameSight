@@ -38,6 +38,7 @@ type Osd = {
   label: string;
 };
 type OverlayStatus = { target_hwnd: number | null };
+type CaptureStatus = { selected: Source | null; fps: number; gpu_accelerated: boolean };
 type HudSettings = {
   width: number;
   height: number;
@@ -122,6 +123,7 @@ export default function App() {
     [sources, setSources] = useState<Source[]>([]),
     [selected, setSelected] = useState<Source | null>(null),
     [hudTarget, setHudTarget] = useState<number | null>(null),
+    [captureFps, setCaptureFps] = useState(30),
     [note, setNote] = useState("正在连接本地服务。"),
     [preview, setPreview] = useState(""),
     [game, setGame] = useState<Game>(blankGame()),
@@ -148,7 +150,7 @@ export default function App() {
           api<{ games: Game[] }>("/api/games"),
         api<{ tasks: ApiTask[] }>("/api/tasks"),
           api<{ processes: Source[] }>("/api/processes"),
-          api<{ selected: Source | null }>("/api/capture/status"),
+        api<CaptureStatus>("/api/capture/status"),
           api<OverlayStatus>("/api/overlay/status"),
           api<{ settings: HudSettings }>("/api/hud/settings"),
         ]);
@@ -157,6 +159,7 @@ export default function App() {
       setTasks(ts.tasks.map(fromApiTask));
       setSources(ps.processes);
       setSelected(status.selected);
+      setCaptureFps(status.fps);
       setHudTarget(overlayStatus.target_hwnd);
       setHud(hudSettings.settings);
       if (!game.id && gs.games[0]) setGame(gs.games[0]);
@@ -685,6 +688,11 @@ export default function App() {
         )}
         {view === "工具" && (
           <div className="tools">
+            <section className="tool-card">
+              <small>捕获性能</small><h2>实时画面</h2><p>窗口捕获优先使用 Windows Graphics Capture（GPU 硬件路径）。降低帧率可显著减少 GPU 与 CPU 占用。</p>
+              <label>帧率上限（FPS）<input type="number" min="1" max="120" value={captureFps} onChange={(event) => setCaptureFps(Number(event.target.value))} /></label>
+              <button onClick={async () => { try { const result = await api<{ fps: number }>("/api/capture/settings", { method: "PUT", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ fps: captureFps }) }); setCaptureFps(result.fps); setNote(`捕获帧率已限制为 ${result.fps} FPS。`) } catch { setNote("捕获设置保存失败。") } }}>应用捕获性能设置</button>
+            </section>
             <section className="tool-card hud-card">
               <small>全局 HUD</small>
               <h2>叠加层外观</h2>
