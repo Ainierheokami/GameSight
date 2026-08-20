@@ -196,3 +196,15 @@ def test_run_script_and_run_task_endpoints(tmp_path) -> None:
     finally:
         web_app.profile_registry = original
 
+
+def test_logs_endpoints() -> None:
+    clear_res = client.post("/api/logs/clear")
+    assert clear_res.status_code == 200
+    assert clear_res.json() == {"cleared": True}
+
+    logs_res = client.get("/api/logs")
+    assert logs_res.status_code == 200
+    assert len(logs_res.json()["logs"]) >= 1
+    assert "清空" in logs_res.json()["logs"][-1]["message"]
+
+

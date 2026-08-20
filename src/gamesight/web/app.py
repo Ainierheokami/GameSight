@@ -16,11 +16,14 @@ from pydantic import BaseModel, Field
 from fastapi.responses import FileResponse, Response
 from fastapi.staticfiles import StaticFiles
 
+from threading import Thread
 from gamesight import __version__
 from gamesight.capture import CaptureManager
 from gamesight.core.capture import capture_screen
 from gamesight.core.contracts import Rect
+from gamesight.core.logging_service import log_service
 from gamesight.core.overlay import LogOverlay
+from gamesight.core.script_runner import ScriptRunner
 from gamesight.hud import HudSettingsRegistry
 from gamesight.core.overlay import HudStyle
 from gamesight.input.macro_runtime import MacroRuntime
@@ -39,11 +42,13 @@ MAX_ASSET_BYTES = 20 * 1024 * 1024
 @asynccontextmanager
 async def lifespan(_app: FastAPI):
     macro_runtime.start()
+    log_service.info("SYSTEM", f"GameSight 服务已启动 (v{__version__})，端口 8787 就绪。")
     try:
         yield
     finally:
         macro_runtime.close()
         capture_manager.close()
+        log_service.info("SYSTEM", "GameSight 服务正在退出...")
 
 
 app = FastAPI(
@@ -58,6 +63,7 @@ hud_registry = HudSettingsRegistry()
 overlay = LogOverlay(lines=4, style=hud_registry.load())
 osd_registry = OsdRegistry()
 profile_registry = ProfileRegistry()
+script_runner = ScriptRunner(overlay)
 app.mount("/static", StaticFiles(directory=STATIC_DIR), name="static")
 if WEBUI_DIST_DIR.is_dir():
     app.mount("/assets", StaticFiles(directory=WEBUI_DIST_DIR / "assets"), name="webui-assets")
@@ -341,7 +347,7 @@ def run_script(script_id: str) -> dict[str, object]:
     script = next((item for item in profile_registry.scripts() if item.id == script_id), None)
     if script is None:
         raise HTTPException(404, "Script profile not found")
-    overlay.write(f"执行脚本: {script.name} ({len(script.steps)} 个动作)")
+    Thread(target=script_runner.run_script, args=(script,), name=f"run-script-{script_id}", daemon=True).start()
     return {
         "success": True,
         "script_id": script.id,
@@ -385,13 +391,32 @@ def run_task(task_id: str) -> dict[str, object]:
     task = next((item for item in profile_registry.tasks() if item.id == task_id), None)
     if task is None:
         raise HTTPException(404, "Task profile not found")
-    overlay.write(f"执行任务流水线: {task.name} ({len(task.scripts)} 个脚本)")
+    scripts_map = {s.id: s for s in profile_registry.scripts()}
+    Thread(target=script_runner.run_task, args=(task, scripts_map), name=f"run-task-{task_id}", daemon=True).start()
     return {
         "success": True,
         "task_id": task.id,
         "name": task.name,
         "script_count": len(task.scripts),
     }
+
+
+@app.get("/api/logs")
+def get_logs(
+    since_id: int = 0,
+    limit: int = 200,
+    category: str = "ALL",
+    level: str = "ALL",
+) -> dict[str, list[dict[str, object]]]:
+    return {"logs": [entry.json() for entry in log_service.list(since_id=since_id, limit=limit, category=category, level=level)]}
+
+
+@app.post("/api/logs/clear")
+def clear_logs() -> dict[str, object]:
+    log_service.clear()
+    log_service.info("SYSTEM", "日志已手动清空。")
+    return {"cleared": True}
+
 
 
 

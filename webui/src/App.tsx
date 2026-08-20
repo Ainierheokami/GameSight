@@ -83,7 +83,15 @@ type HudSettings = {
   background_opacity: number;
   blur_strength: number;
 };
-type View = "概览" | "游戏" | "脚本" | "任务" | "进程" | "工具";
+type LogItem = {
+  id: number;
+  timestamp: string;
+  level: "INFO" | "WARN" | "ERROR" | "DEBUG";
+  category: "SYSTEM" | "SCRIPT" | "TASK" | "INPUT" | "MCP" | "CAPTURE";
+  message: string;
+  detail?: Record<string, object> | null;
+};
+type View = "概览" | "游戏" | "脚本" | "任务" | "进程" | "工具" | "日志";
 
 const api = async <T,>(url: string, init?: RequestInit) => {
   const r = await fetch(url, init);
@@ -227,7 +235,7 @@ const formatDuration = (milliseconds: number) => {
 const getSavedView = (): View => {
   try {
     const saved = localStorage.getItem("gamesight_active_view");
-    if (saved && ["概览", "游戏", "脚本", "任务", "进程", "工具"].includes(saved)) {
+    if (saved && ["概览", "游戏", "脚本", "任务", "进程", "工具", "日志"].includes(saved)) {
       return saved as View;
     }
   } catch {}
@@ -238,6 +246,7 @@ export default function App() {
   const dragSourceId = useRef<string | null>(null);
   const macroState = useRef<MacroStatus["state"]>("idle");
   const importedMacroRevision = useRef<number | null>(null);
+  const logScrollRef = useRef<HTMLDivElement | null>(null);
   const [view, setView] = useState<View>(getSavedView());
   const [health, setHealth] = useState<Health | null>(null);
   const [games, setGames] = useState<Game[]>([]);
@@ -261,6 +270,11 @@ export default function App() {
   const [dragOverStep, setDragOverStep] = useState<number | null>(null);
   const [draggingStep, setDraggingStep] = useState<number | null>(null);
   const [macroStatus, setMacroStatus] = useState<MacroStatus>(emptyMacroStatus);
+  const [logs, setLogs] = useState<LogItem[]>([]);
+  const [logCategory, setLogCategory] = useState<string>("ALL");
+  const [logLevel, setLogLevel] = useState<string>("ALL");
+  const [logSearch, setLogSearch] = useState<string>("");
+  const [autoScrollLogs, setAutoScrollLogs] = useState<boolean>(true);
   const [osd, setOsd] = useState<Osd>({
     process_name: "msedge.exe",
     backend: "d3d11",
@@ -282,6 +296,24 @@ export default function App() {
       localStorage.setItem("gamesight_active_view", targetView);
     } catch {}
     if (targetView === "工具" && !assetGameId && games[0]) void loadAssets(games[0].id);
+    if (targetView === "日志") void fetchLogs();
+  };
+
+  const fetchLogs = async () => {
+    try {
+      const res = await api<{ logs: LogItem[] }>(`/api/logs?limit=300&category=${encodeURIComponent(logCategory)}&level=${encodeURIComponent(logLevel)}`);
+      setLogs(res.logs);
+    } catch {}
+  };
+
+  const clearLogs = async () => {
+    try {
+      await api("/api/logs/clear", { method: "POST" });
+      setLogs([]);
+      setNote("已清空控制台日志。");
+    } catch {
+      setNote("清空日志失败。");
+    }
   };
 
   const selectGame = (item: Game) => {
@@ -647,7 +679,22 @@ export default function App() {
     return acc + (s ? s.steps.length : 0);
   }, 0);
 
-  const nav: View[] = ["概览", "游戏", "脚本", "任务", "进程", "工具"];
+  useEffect(() => {
+    if (view !== "日志") return;
+    void fetchLogs();
+    const interval = setInterval(() => {
+      void fetchLogs();
+    }, 1000);
+    return () => clearInterval(interval);
+  }, [view, logCategory, logLevel]);
+
+  useEffect(() => {
+    if (autoScrollLogs && logScrollRef.current) {
+      logScrollRef.current.scrollTop = logScrollRef.current.scrollHeight;
+    }
+  }, [logs, autoScrollLogs]);
+
+  const nav: View[] = ["概览", "游戏", "脚本", "任务", "进程", "工具", "日志"];
 
   return (
     <main className="app">
@@ -1726,6 +1773,95 @@ export default function App() {
                 保存白名单
               </button>
             </section>
+          </div>
+        )}
+
+        {view === "日志" && (
+          <div className="logs-layout">
+            <div className="logs-toolbar">
+              <div className="logs-filters">
+                <div className="filter-group">
+                  <span>分类来源</span>
+                  <select value={logCategory} onChange={(e) => setLogCategory(e.target.value)}>
+                    <option value="ALL">全部来源 (ALL)</option>
+                    <option value="SYSTEM">系统核心 (SYSTEM)</option>
+                    <option value="SCRIPT">脚本执行 (SCRIPT)</option>
+                    <option value="TASK">任务流水线 (TASK)</option>
+                    <option value="INPUT">输入交互 (INPUT)</option>
+                    <option value="MCP">MCP 审计 (MCP)</option>
+                    <option value="CAPTURE">画面捕获 (CAPTURE)</option>
+                  </select>
+                </div>
+                <div className="filter-group">
+                  <span>日志级别</span>
+                  <select value={logLevel} onChange={(e) => setLogLevel(e.target.value)}>
+                    <option value="ALL">全部级别 (ALL)</option>
+                    <option value="INFO">INFO (信息)</option>
+                    <option value="WARN">WARN (警告)</option>
+                    <option value="ERROR">ERROR (错误)</option>
+                    <option value="DEBUG">DEBUG (调试)</option>
+                  </select>
+                </div>
+                <div className="filter-group search-group">
+                  <span>关键字搜索</span>
+                  <input
+                    value={logSearch}
+                    onChange={(e) => setLogSearch(e.target.value)}
+                    placeholder="输入关键词过滤日志..."
+                  />
+                </div>
+              </div>
+              <div className="logs-actions">
+                <label className="autoscroll-toggle">
+                  <input
+                    type="checkbox"
+                    checked={autoScrollLogs}
+                    onChange={(e) => setAutoScrollLogs(e.target.checked)}
+                  />
+                  <span>自动滚动</span>
+                </label>
+                <button
+                  type="button"
+                  className="secondary"
+                  onClick={() => {
+                    const text = logs
+                      .filter((l) => !logSearch || l.message.toLowerCase().includes(logSearch.toLowerCase()))
+                      .map((l) => `[${l.timestamp}] [${l.level}] [${l.category}] ${l.message}`)
+                      .join("\n");
+                    navigator.clipboard.writeText(text);
+                    setNote("已将可见日志复制到剪贴板。");
+                  }}
+                >
+                  复制日志
+                </button>
+                <button type="button" className="secondary" onClick={() => void fetchLogs()}>
+                  刷新
+                </button>
+                <button type="button" className="secondary remove-btn" onClick={() => void clearLogs()}>
+                  清空日志
+                </button>
+              </div>
+            </div>
+
+            <div className="logs-terminal" ref={logScrollRef}>
+              {logs.filter((l) => !logSearch || l.message.toLowerCase().includes(logSearch.toLowerCase())).length ? (
+                logs
+                  .filter((l) => !logSearch || l.message.toLowerCase().includes(logSearch.toLowerCase()))
+                  .map((entry) => (
+                    <div className={`log-line level-${entry.level.toLowerCase()}`} key={entry.id}>
+                      <span className="log-time">{entry.timestamp}</span>
+                      <span className={`log-level-badge ${entry.level.toLowerCase()}`}>{entry.level}</span>
+                      <span className="log-category-badge">{entry.category}</span>
+                      <span className="log-message">{entry.message}</span>
+                    </div>
+                  ))
+              ) : (
+                <div className="logs-empty">
+                  <b>控制台就绪</b>
+                  <span>暂无符合条件的日志。执行脚本、任务或进行系统操作时，日志将实时在此输出。</span>
+                </div>
+              )}
+            </div>
           </div>
         )}
 
