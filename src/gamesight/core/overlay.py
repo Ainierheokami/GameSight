@@ -10,10 +10,12 @@ from __future__ import annotations
 import logging
 import ctypes
 import queue
+import re
 import sys
 import tkinter as tk
 from collections import deque
 from ctypes import wintypes
+from datetime import datetime
 from threading import Event, Lock, Thread
 
 
@@ -78,7 +80,16 @@ class LogOverlay:
             return self._target_hwnd
 
     def write(self, message: str) -> None:
-        self._queue.put(message)
+        self._queue.put(self._format_line(message))
+
+    @staticmethod
+    def _format_line(message: str, *, now: datetime | None = None) -> str:
+        """Ensure every HUD row has a compact timestamp and level."""
+
+        if re.match(r"^\d{2}:\d{2}:\d{2}\s+\|\s+[A-Z]+\s+\|", message):
+            return message
+        timestamp = (now or datetime.now()).strftime("%H:%M:%S")
+        return f"{timestamp} | INFO  | {message}"
 
     def _run(self) -> None:
         root = tk.Tk()
@@ -86,8 +97,10 @@ class LogOverlay:
         root.attributes("-topmost", True)
         root.attributes("-alpha", 0.58)
         root.geometry(f"440x130+{self._x}+{self._y}")
-        label = tk.Label(root, justify="left", anchor="nw", padx=10, pady=8, bg="#101514", fg="#dcfce7", font=("Consolas", 9), wraplength=420)
-        label.pack(fill="both", expand=True)
+        log_view = tk.Text(root, padx=10, pady=8, bg="#101514", fg="#dcfce7", font=("Consolas", 9), wrap="word", borderwidth=0, highlightthickness=0, state="disabled")
+        for level, color in {"TRACE": "#94a3b8", "DEBUG": "#93c5fd", "INFO": "#dcfce7", "WARNING": "#fde68a", "ERROR": "#fecaca"}.items():
+            log_view.tag_configure(level, foreground=color)
+        log_view.pack(fill="both", expand=True)
         # Applying extended styles before Tk maps the window can keep it hidden
         # on some Windows builds.  Map it first, then enable click-through.
         root.update_idletasks()
@@ -101,7 +114,12 @@ class LogOverlay:
                 self._lines.append(self._queue.get())
                 changed = True
             if changed:
-                label.config(text="\n".join(self._lines))
+                log_view.configure(state="normal")
+                log_view.delete("1.0", "end")
+                for line in self._lines:
+                    level_match = re.match(r"^\d{2}:\d{2}:\d{2}\s+\|\s+([A-Z]+)\s+\|", line)
+                    log_view.insert("end", f"{line}\n", level_match.group(1) if level_match else "INFO")
+                log_view.configure(state="disabled")
             root.after(100, pump)
 
         def follow_target() -> None:
