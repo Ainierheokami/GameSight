@@ -19,6 +19,8 @@ from gamesight.osd import OsdRegistry, OsdTarget
 
 WEB_DIR = Path(__file__).parent
 STATIC_DIR = WEB_DIR / "static"
+WEBUI_DIST_DIR = WEB_DIR.parents[2] / "webui" / "dist"
+FRONTEND_DIR = WEBUI_DIST_DIR if WEBUI_DIST_DIR.is_dir() else STATIC_DIR
 
 app = FastAPI(
     title="GameSight Local API",
@@ -29,13 +31,15 @@ capture_manager = CaptureManager()
 overlay = LogOverlay(lines=9)
 osd_registry = OsdRegistry()
 app.mount("/static", StaticFiles(directory=STATIC_DIR), name="static")
+if WEBUI_DIST_DIR.is_dir():
+    app.mount("/assets", StaticFiles(directory=WEBUI_DIST_DIR / "assets"), name="webui-assets")
 
 
 @app.get("/", include_in_schema=False)
 def dashboard() -> FileResponse:
     """Serve the local browser console."""
 
-    return FileResponse(STATIC_DIR / "index.html")
+    return FileResponse(FRONTEND_DIR / "index.html")
 
 
 @app.get("/api/health")

@@ -16,6 +16,7 @@ def test_health_endpoint_reports_current_version() -> None:
 
 def test_dashboard_and_empty_resource_endpoints_are_available() -> None:
     assert client.get("/").status_code == 200
+    assert "root" in client.get("/").text
     assert client.get("/api/games").json() == {"games": []}
     assert client.get("/api/tasks").json() == {"tasks": []}
 
