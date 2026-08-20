@@ -578,7 +578,7 @@ def run() -> None:
         port=8787,
         reload=False,
         access_log=False,
-        log_level="warning",
+        log_level="debug",
     )
 
 
