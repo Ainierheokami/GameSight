@@ -304,10 +304,17 @@ class ProfileRegistry:
 
     @staticmethod
     def _validate_id(value: str, kind: str) -> str:
-        normalized = value.strip().lower()
-        if not _IDENTIFIER.fullmatch(normalized):
-            raise ValueError(f"{kind} id must use lowercase letters, numbers, hyphens, or underscores")
-        return normalized
+        raw = (value or "").strip().lower()
+        if not raw:
+            import time
+            return f"{kind.lower()}_{int(time.time() * 1000) % 1000000}"
+        clean = re.sub(r"[^a-z0-9_-]+", "-", raw).strip("-")
+        if not clean:
+            import time
+            return f"{kind.lower()}_{int(time.time() * 1000) % 1000000}"
+        if not clean[0].isalnum():
+            clean = f"id_{clean}"
+        return clean
 
 
 profile_registry = ProfileRegistry()

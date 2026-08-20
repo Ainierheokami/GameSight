@@ -95,7 +95,16 @@ type View = "概览" | "游戏" | "脚本" | "任务" | "进程" | "工具" | "�
 
 const api = async <T,>(url: string, init?: RequestInit) => {
   const r = await fetch(url, init);
-  if (!r.ok) throw Error(await r.text());
+  if (!r.ok) {
+    let msg = "";
+    try {
+      const errJson = await r.json();
+      msg = errJson.detail || JSON.stringify(errJson);
+    } catch {
+      msg = await r.text();
+    }
+    throw Error(msg);
+  }
   return r.json() as Promise<T>;
 };
 
@@ -112,7 +121,7 @@ const blankGame = (): Game => ({
 
 const blankScript = (): Script => ({
   id: "",
-  game_id: "test",
+  game_id: "",
   name: "",
   description: "",
   enabled: true,
