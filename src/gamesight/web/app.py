@@ -14,6 +14,7 @@ from fastapi.staticfiles import StaticFiles
 from gamesight import __version__
 from gamesight.capture import CaptureManager
 from gamesight.core.capture import capture_screen
+from gamesight.core.contracts import Rect
 from gamesight.core.overlay import LogOverlay
 from gamesight.osd import OsdRegistry, OsdTarget
 from gamesight.profiles import GameProfile, ProfileRegistry, TaskProfile
@@ -144,7 +145,16 @@ def capture_preview() -> Response:
     if source is None: raise HTTPException(409, "Select a capture source first")
     from io import BytesIO
     from PIL import Image
-    image = Image.fromarray(capture_screen(source.bounds)[:, :, ::-1])
+    # Window frames can extend a few pixels beyond a monitor. DXcam rejects
+    # negative/out-of-output regions, so clip before asking the GPU backend.
+    import ctypes
+    user32 = ctypes.windll.user32
+    screen_width, screen_height = user32.GetSystemMetrics(0), user32.GetSystemMetrics(1)
+    left, top = max(0, source.bounds.x), max(0, source.bounds.y)
+    right, bottom = min(screen_width, source.bounds.x + source.bounds.width), min(screen_height, source.bounds.y + source.bounds.height)
+    if right <= left or bottom <= top:
+        raise HTTPException(422, "Selected window is outside the visible desktop")
+    image = Image.fromarray(capture_screen(Rect(left, top, right - left, bottom - top))[:, :, ::-1])
     image.thumbnail((640, 360)); data = BytesIO(); image.save(data, "JPEG", quality=70)
     return Response(data.getvalue(), media_type="image/jpeg")
 
