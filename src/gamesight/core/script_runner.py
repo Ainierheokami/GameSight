@@ -361,6 +361,11 @@ def _bring_to_foreground(hwnd: int) -> bool:
     kernel32 = ctypes.windll.kernel32
 
     try:
+        # 已经位于前台时不要重复激活。尤其是脚本正在长按 Alt 等修饰键时，
+        # 下方用于突破前台锁定的 Alt tap 会破坏脚本持有的按键状态。
+        if user32.GetForegroundWindow() == hwnd:
+            return True
+
         # 1. 若窗口处于最小化状态则恢复，否则正常显示
         if user32.IsIconic(hwnd):
             user32.ShowWindow(hwnd, 9)  # SW_RESTORE
@@ -382,9 +387,11 @@ def _bring_to_foreground(hwnd: int) -> bool:
         if target_thread_id and target_thread_id != current_thread_id:
             attached_target = bool(user32.AttachThreadInput(target_thread_id, current_thread_id, True))
 
-        # 4. 模拟按下并释放 Alt 键（Windows 核心机制：允许拥有物理输入事件的线程转移前台控制权）
-        user32.keybd_event(0x12, 0, 0, 0)  # VK_MENU down
-        user32.keybd_event(0x12, 0, 2, 0)  # VK_MENU up
+        # 4. 模拟按下并释放 Alt 键（Windows 核心机制：允许拥有物理输入事件的线程转移前台控制权）。
+        # 若脚本本身正在长按 Alt，则绝不能补发 Alt-up，否则游戏会立刻失去长按状态。
+        if not (user32.GetAsyncKeyState(0x12) & 0x8000):
+            user32.keybd_event(0x12, 0, 0, 0)  # VK_MENU down
+            user32.keybd_event(0x12, 0, 2, 0)  # VK_MENU up
 
         # 5. 强制提升 Z-order 到最顶层后再解除常驻置顶，实现瞬间弹至最上层并不遮挡用户后续操作
         # HWND_TOPMOST = -1, HWND_NOTOPMOST = -2
@@ -514,6 +521,8 @@ class ScriptRunner:
             input_hwnd = _find_window_by_process(process_name, game_title)
             if input_hwnd:
                 _ensure_input_access(input_hwnd)
+                _bring_to_foreground(input_hwnd)
+                time.sleep(0.05)
 
         if kind == "foreground_window":
             proc_name = params.get("process_name", "").strip()
