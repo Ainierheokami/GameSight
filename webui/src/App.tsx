@@ -264,7 +264,15 @@ const stepTemplates = [
     id: "find_template",
     category: "图像与识别",
     hint: "🖼️ 图像素材匹配",
-    fields: [["path", "素材路径", "games/<游戏>/assets/button.png"], ["confidence", "相似度阈值", "0.85"]],
+    fields: [
+      ["path", "识别素材", "games/<游戏>/assets/button.png"],
+      ["confidence", "相似度阈值", "0.85"],
+      ["action", "命中子动作", "click"],
+      ["anchor", "目标对齐锚点", "center"],
+      ["offset_x", "X偏移(px)", "0"],
+      ["offset_y", "Y偏移(px)", "0"],
+      ["timeout_seconds", "等待超时(秒)", "留空为单次即时检查"],
+    ],
   },
   {
     id: "wait_ocr",
@@ -335,7 +343,7 @@ const decodeStep = (value: string): Step => {
   }
   return step;
 };
-const numericStepFields = new Set(["x", "y", "dx", "dy", "scan_code", "confidence", "timeout_seconds", "seconds"]);
+const numericStepFields = new Set(["x", "y", "dx", "dy", "offset_x", "offset_y", "scan_code", "confidence", "timeout_seconds", "seconds"]);
 const noArgStepKinds = new Set(["foreground_window", "capture_and_verify", "preview_frame", "attach_hud", "detach_hud", "bind_capture", "check_process"]);
 const encodeStep = (step: Step): string => {
   if (step.kind === "custom") return step.params.expression || "";
