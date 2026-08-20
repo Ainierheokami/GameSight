@@ -137,13 +137,13 @@ const stepTemplates = [
     id: "foreground_window",
     category: "窗口与流程",
     hint: "🎯 聚焦前台窗口",
-    fields: [["process_name", "进程名(可选)", "留空自动聚焦当前活动窗口"]],
+    fields: [["process_name", "进程名(可选)", "留空自动查找并聚焦所属游戏窗口"]],
   },
   {
     id: "wait_window",
     category: "窗口与流程",
     hint: "⏳ 等待窗口就绪",
-    fields: [["process_name", "目标进程名", "例如 msedge.exe 或 game.exe"], ["timeout_seconds", "超时（秒）", "15"]],
+    fields: [["process_name", "目标进程名", "留空自动等待所属游戏窗口就绪"], ["timeout_seconds", "超时（秒）", "15"]],
   },
   {
     id: "sleep",
@@ -155,7 +155,7 @@ const stepTemplates = [
     id: "launch_process",
     category: "窗口与流程",
     hint: "🚀 启动外部程序",
-    fields: [["executable", "程序路径", "可留空，使用游戏启动配置"], ["args", "启动参数", "例如 --windowed"], ["cwd", "工作目录", "可留空"]],
+    fields: [["executable", "程序路径", "留空自动使用所属游戏启动配置"], ["args", "启动参数", "留空使用所属游戏参数"], ["cwd", "工作目录", "留空自动使用程序目录"]],
   },
   {
     id: "capture_and_verify",

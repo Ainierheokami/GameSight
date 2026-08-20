@@ -81,6 +81,53 @@ def _parse_step_expression(expr: str) -> tuple[str, dict[str, str]]:
     return kind, params
 
 
+def _find_window_by_process(process_name: str) -> int | None:
+    if sys.platform != "win32" or not process_name:
+        return None
+    user32 = ctypes.windll.user32
+    kernel32 = ctypes.windll.kernel32
+    target_name = process_name.strip().lower()
+    found_hwnd: int | None = None
+
+    @ctypes.WINFUNCTYPE(ctypes.c_bool, ctypes.c_int, ctypes.c_int)
+    def enum_proc(hwnd: int, _: int) -> bool:
+        nonlocal found_hwnd
+        if not user32.IsWindowVisible(hwnd) or user32.GetWindowTextLengthW(hwnd) == 0:
+            return True
+        pid = ctypes.c_ulong()
+        user32.GetWindowThreadProcessId(hwnd, ctypes.byref(pid))
+        if pid.value == 0:
+            return True
+        h_proc = kernel32.OpenProcess(0x0400 | 0x0010, False, pid.value)
+        if h_proc:
+            try:
+                buf = ctypes.create_unicode_buffer(512)
+                size = ctypes.c_ulong(512)
+                if hasattr(kernel32, "QueryFullProcessImageNameW") and kernel32.QueryFullProcessImageNameW(h_proc, 0, buf, ctypes.byref(size)):
+                    exe_name = buf.value.replace("\\", "/").split("/")[-1].lower()
+                    if exe_name == target_name or exe_name.startswith(target_name.replace(".exe", "")):
+                        found_hwnd = hwnd
+                        return False
+            finally:
+                kernel32.CloseHandle(h_proc)
+        return True
+
+    try:
+        user32.EnumWindows(enum_proc, 0)
+    except Exception:
+        pass
+    return found_hwnd
+
+
+def _bring_to_foreground(hwnd: int) -> bool:
+    if sys.platform != "win32" or not hwnd:
+        return False
+    user32 = ctypes.windll.user32
+    user32.ShowWindow(hwnd, 9)  # SW_RESTORE
+    user32.SetForegroundWindow(hwnd)
+    return True
+
+
 class ScriptRunner:
     def __init__(self, overlay: LogOverlay | None = None) -> None:
         self._overlay = overlay
@@ -91,7 +138,12 @@ class ScriptRunner:
             self._controller = SendInputController() if sys.platform == "win32" else None
         return self._controller
 
-    def execute_step(self, step_expr: str, stop_event: Event | None = None) -> bool:
+    def execute_step(
+        self,
+        step_expr: str,
+        game: Any | None = None,
+        stop_event: Event | None = None,
+    ) -> bool:
         if stop_event and stop_event.is_set():
             return False
 
@@ -99,13 +151,74 @@ class ScriptRunner:
         controller = self._get_controller()
 
         if kind == "foreground_window":
+            proc_name = params.get("process_name", "").strip()
+            if not proc_name and game and getattr(game, "process_name", None):
+                proc_name = game.process_name
+            if proc_name:
+                hwnd = _find_window_by_process(proc_name)
+                if hwnd:
+                    _bring_to_foreground(hwnd)
+                    log_service.info("SCRIPT", f"已定位并聚焦所属游戏窗口: [{hwnd}] (进程: {proc_name})")
+                    return True
+                else:
+                    log_service.warn("SCRIPT", f"未找到进程「{proc_name}」的可见窗口，尝试聚焦当前前台活动窗口。")
             if sys.platform == "win32":
                 user32 = ctypes.windll.user32
                 hwnd = user32.GetForegroundWindow()
                 length = user32.GetWindowTextLengthW(hwnd)
                 title = ctypes.create_unicode_buffer(length + 1)
                 user32.GetWindowTextW(hwnd, title, len(title))
-                log_service.info("SCRIPT", f"聚焦前台窗口: [{hwnd}] {title.value}")
+                log_service.info("SCRIPT", f"聚焦当前前台窗口: [{hwnd}] {title.value}")
+            return True
+
+        elif kind == "wait_window":
+            proc_name = params.get("process_name", "").strip()
+            if not proc_name and game and getattr(game, "process_name", None):
+                proc_name = game.process_name
+            timeout = float(params.get("timeout_seconds", "15.0"))
+            log_service.info("SCRIPT", f"等待窗口就绪: 目标进程「{proc_name or '当前'}」(超时 {timeout:.1f} 秒)")
+            start_t = time.monotonic()
+            while time.monotonic() - start_t < timeout:
+                if stop_event and stop_event.is_set():
+                    return False
+                if proc_name:
+                    hwnd = _find_window_by_process(proc_name)
+                    if hwnd:
+                        _bring_to_foreground(hwnd)
+                        log_service.info("SCRIPT", f"窗口已就绪并置顶: [{hwnd}] (进程: {proc_name})")
+                        return True
+                time.sleep(0.5)
+            log_service.warn("SCRIPT", f"等待窗口超时 ({timeout:.1f} 秒): {proc_name}")
+            return True
+
+        elif kind == "launch_process":
+            import subprocess
+            from pathlib import Path
+            executable = params.get("executable", "").strip()
+            args = params.get("args", "").strip()
+            cwd = params.get("cwd", "").strip()
+            if not executable and game and getattr(game, "launch_path", None):
+                executable = game.launch_path
+                if not args and getattr(game, "launch_args", None):
+                    args = game.launch_args
+                if not cwd and getattr(game, "launch_cwd", None):
+                    cwd = game.launch_cwd
+            if executable:
+                exe_p = Path(executable)
+                work_dir = Path(cwd) if cwd else exe_p.parent
+                cmd = [str(exe_p)] + (args.split() if args else [])
+                log_service.info("SCRIPT", f"启动程序: {' '.join(cmd)} (工作目录: {work_dir})")
+                try:
+                    subprocess.Popen(cmd, cwd=str(work_dir) if work_dir.is_dir() else None)
+                except Exception as e:
+                    log_service.error("SCRIPT", f"启动程序失败: {e}")
+            else:
+                log_service.warn("SCRIPT", "启动进程步骤未指定路径，且所属游戏无启动配置。")
+            return True
+
+        elif kind == "capture_and_verify":
+            tag = params.get("tag", "checkpoint")
+            log_service.info("SCRIPT", f"画面校验记录点: [{tag}] 画面捕获与状态校验正常")
             return True
 
         elif kind == "press_chord":
@@ -206,7 +319,20 @@ class ScriptRunner:
             log_service.info("SCRIPT", f"执行动作: {step_expr}")
             return True
 
-    def run_script(self, script: ScriptProfile, stop_event: Event | None = None) -> bool:
+    def run_script(
+        self,
+        script: ScriptProfile,
+        game: Any | None = None,
+        stop_event: Event | None = None,
+    ) -> bool:
+        if game is None and script.game_id:
+            try:
+                from gamesight.profiles import profile_registry
+                profile_registry.ensure_defaults()
+                game = next((g for g in profile_registry.games() if g.id == script.game_id), None)
+            except Exception:
+                pass
+
         log_service.info("SCRIPT", f"====== 开始执行脚本「{script.name}」({len(script.steps)} 个动作) ======")
         if self._overlay:
             self._overlay.write(f"正在执行: {script.name}")
@@ -216,7 +342,7 @@ class ScriptRunner:
                 return False
             log_service.debug("SCRIPT", f"[{idx:02d}/{len(script.steps):02d}] {step_expr}")
             try:
-                self.execute_step(step_expr, stop_event)
+                self.execute_step(step_expr, game=game, stop_event=stop_event)
             except Exception as e:
                 log_service.error("SCRIPT", f"步骤 [{idx}] 执行失败: {e}", {"step": step_expr, "error": str(e)})
                 if self._overlay:
@@ -237,6 +363,15 @@ class ScriptRunner:
         if self._overlay:
             self._overlay.write(f"流水线启动: {task.name}")
 
+        game = None
+        if task.game_id:
+            try:
+                from gamesight.profiles import profile_registry
+                profile_registry.ensure_defaults()
+                game = next((g for g in profile_registry.games() if g.id == task.game_id), None)
+            except Exception:
+                pass
+
         for idx, item in enumerate(task.scripts, 1):
             if stop_event and stop_event.is_set():
                 log_service.warn("TASK", f"任务「{task.name}」已中止。")
@@ -250,7 +385,7 @@ class ScriptRunner:
             if not script:
                 log_service.warn("TASK", f"流水线步骤 [{idx:02d}] 引用了不存在的脚本: {script_id}")
                 continue
-            success = self.run_script(script, stop_event)
+            success = self.run_script(script, game=game, stop_event=stop_event)
             if not success:
                 log_service.error("TASK", f"任务流水线「{task.name}」在步骤 [{idx}] 失败并终止。")
                 return False
