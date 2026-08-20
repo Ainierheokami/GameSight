@@ -116,8 +116,8 @@ def test_macro_steps_endpoint_exports_the_latest_recording() -> None:
         assert response.json() == {
             "revision": 1,
             "steps": [
-                "input_move(x=320, y=240, delay_ms=0)",
-                "input_scroll(dx=0, dy=-1, delay_ms=0)",
+                "input_move(x=320, y=240)",
+                "input_scroll(dx=0, dy=-1)",
             ],
         }
     finally:

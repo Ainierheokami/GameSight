@@ -1,3 +1,5 @@
+from types import SimpleNamespace
+
 from gamesight.input.macro_runtime import MacroRuntime
 
 
@@ -46,9 +48,38 @@ def test_web_stop_discards_its_trailing_mouse_click() -> None:
     runtime.record_event("move", (800, 600), force=True)
     runtime.record_event("mouse_up", "left")
 
-    macro = runtime.stop_recording(discard_control_click=True)
+    macro = runtime.stop_recording(discard_control_click=(800, 600))
 
     assert [event.kind for event in macro.events] == ["key_down", "key_up"]
+
+
+def test_web_stop_keeps_a_real_final_click_when_it_does_not_match_the_control() -> None:
+    runtime = MacroRuntime(controller_factory=FakeController, install_input_hooks=False)
+    runtime.start_recording()
+    runtime.record_event("move", (300, 400), force=True)
+    runtime.record_event("mouse_down", "left")
+    runtime.record_event("move", (300, 400), force=True)
+    runtime.record_event("mouse_up", "left")
+
+    macro = runtime.stop_recording(discard_control_click=(800, 600))
+
+    assert [event.kind for event in macro.events] == ["move", "mouse_down", "move", "mouse_up"]
+
+
+def test_mouse_click_and_wheel_callbacks_are_exported_as_steps() -> None:
+    runtime = MacroRuntime(controller_factory=FakeController, install_input_hooks=False)
+    runtime.start_recording()
+    button = SimpleNamespace(name="left")
+    runtime._capture_click(100, 200, button, True)
+    runtime._capture_click(100, 200, button, False)
+    runtime._capture_scroll(100, 200, 0, -2)
+    runtime.stop_recording()
+
+    steps = runtime.task_steps()
+
+    assert any(step.startswith("input_mouse_down(button=\"left\")") for step in steps)
+    assert any(step.startswith("input_mouse_up(button=\"left\")") for step in steps)
+    assert any(step.startswith("input_scroll(dx=0, dy=-2)") for step in steps)
 
 
 def test_recording_revision_changes_only_after_a_completed_recording() -> None:

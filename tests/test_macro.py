@@ -41,10 +41,16 @@ def test_macro_exports_mouse_keyboard_and_relative_delays_as_editable_steps():
     ))
 
     assert macro_to_task_steps(macro) == [
-        "input_move(x=120, y=240, delay_ms=40)",
-        'input_mouse_down(button="left", delay_ms=50)',
-        'input_mouse_up(button="left", delay_ms=60)',
-        "input_scroll(dx=0, dy=-2, delay_ms=70)",
-        "input_key_down(scan_code=30, delay_ms=80)",
-        "input_key_up(scan_code=30, delay_ms=80)",
+        "sleep(seconds=0.04)",
+        "input_move(x=120, y=240)",
+        "sleep(seconds=0.05)",
+        'input_mouse_down(button="left")',
+        "sleep(seconds=0.06)",
+        'input_mouse_up(button="left")',
+        "sleep(seconds=0.07)",
+        "input_scroll(dx=0, dy=-2)",
+        "sleep(seconds=0.08)",
+        "input_key_down(scan_code=30)",
+        "sleep(seconds=0.08)",
+        "input_key_up(scan_code=30)",
     ]
