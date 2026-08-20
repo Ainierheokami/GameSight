@@ -28,6 +28,7 @@ dev = ["httpx2>=0.30", "pytest>=8.0"]
 gamesight = "gamesight.__main__:main"
 gamesight-web = "gamesight.web.app:run"
 gamesight-mcp = "gamesight.mcp_server:main"
+gamesight-overlay = "gamesight.overlay_app:main"
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

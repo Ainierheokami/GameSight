@@ -12,6 +12,7 @@ from fastapi.staticfiles import StaticFiles
 from gamesight import __version__
 from gamesight.capture import CaptureManager
 from gamesight.core.capture import capture_screen
+from gamesight.core.overlay import LogOverlay
 from gamesight.games import available_games
 
 WEB_DIR = Path(__file__).parent
@@ -23,6 +24,7 @@ app = FastAPI(
     description="Local control surface for GameSight automation.",
 )
 capture_manager = CaptureManager()
+overlay = LogOverlay(lines=9)
 app.mount("/static", StaticFiles(directory=STATIC_DIR), name="static")
 
 
@@ -75,6 +77,32 @@ def capture_preview() -> Response:
     image = Image.fromarray(capture_screen(source.bounds)[:, :, ::-1])
     image.thumbnail((640, 360)); data = BytesIO(); image.save(data, "JPEG", quality=70)
     return Response(data.getvalue(), media_type="image/jpeg")
+
+
+@app.post("/api/overlay/attach/{source_id:path}")
+def attach_overlay(source_id: str) -> dict[str, object]:
+    """Attach the click-through HUD to a selected game window."""
+
+    try:
+        source = capture_manager.select(source_id)
+    except KeyError as error:
+        raise HTTPException(404, "Capture source is no longer available") from error
+    if source.hwnd is None:
+        raise HTTPException(400, "A window capture source is required for the HUD")
+    overlay.attach_to_window(source.hwnd)
+    overlay.write(f"GameSight HUD attached: {source.label}")
+    return {"attached": True, "source": source.json()}
+
+
+@app.post("/api/overlay/detach")
+def detach_overlay() -> dict[str, object]:
+    overlay.detach()
+    return {"attached": False}
+
+
+@app.get("/api/overlay/status")
+def overlay_status() -> dict[str, int | None]:
+    return {"target_hwnd": overlay.target_hwnd}
 
 
 def run() -> None:

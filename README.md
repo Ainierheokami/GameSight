@@ -40,7 +40,17 @@ pytest
 
 - `capture_screen()`：按绝对桌面像素捕获全屏或指定区域。
 - `TemplateMatcher.locate()`：使用 OpenCV 模板匹配返回命中位置和置信度。
-- `LogOverlay`：Windows 上的置顶半透明日志层；将 `OverlayLogHandler` 加入 Python logger 后即可显示。
+- `LogOverlay`：Windows 上附着目标窗口客户区的置顶、半透明、点击穿透 HUD；将 `OverlayLogHandler` 加入 Python logger 后即可显示。
+
+## 游戏窗口 HUD
+
+HUD 以窗口句柄（HWND）为目标，随游戏窗口移动和缩放，不会拦截鼠标或抢走游戏焦点。先从 Web API 的 `/api/capture/sources` 或 MCP 的 `list_capture_sources` 取得游戏窗口的 `hwnd`，然后启动：
+
+```powershell
+gamesight-overlay --hwnd 123456
+```
+
+它会将状态和 `logs/mcp-input.jsonl` 中的 MCP 键鼠操作显示在游戏客户端区域左上角。也可通过 `POST /api/overlay/attach/{source_id}` 附着已发现的窗口源；只支持窗口化或无边框窗口化游戏，独占全屏通常不会让普通桌面 HUD 显示在上方。
 
 ## 本地 Web 控制台
 
@@ -52,7 +62,7 @@ gamesight-web
 
 ## MCP 智能体接入
 
-运行 `gamesight-mcp` 可启动标准 MCP stdio Server。它提供 `gamesight_status`、`list_capture_sources`、`select_capture_source`、`selected_capture_source`、`foreground_window`、`press_scan_codes`、`move_mouse` 与 `click_screen_position` 工具。键鼠操作仅作用于前台窗口，并写入 `logs/mcp-input.jsonl` 审计日志。
+运行 `gamesight-mcp` 可启动标准 MCP stdio Server。它提供 `gamesight_status`、`list_capture_sources`、`select_capture_source`、`selected_capture_source`、`foreground_window`、`press_scan_codes`、`press_chord`、`type_text`、`move_mouse` 与 `click_screen_position` 工具。键鼠操作仅作用于前台窗口，并写入 `logs/mcp-input.jsonl` 审计日志。
 
 示例 MCP 配置：
 
