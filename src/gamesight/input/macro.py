@@ -57,16 +57,19 @@ def macro_to_task_steps(macro: Macro) -> list[str]:
     for event in macro.events:
         delay_ms = max(0, event.t_ms - previous_time)
         previous_time = event.t_ms
+        if delay_ms:
+            seconds = f"{delay_ms / 1000:.3f}".rstrip("0").rstrip(".")
+            steps.append(f"sleep(seconds={seconds})")
         if event.kind == "move":
             x, y = event.value
-            steps.append(f"input_move(x={x}, y={y}, delay_ms={delay_ms})")
+            steps.append(f"input_move(x={x}, y={y})")
         elif event.kind in {"mouse_down", "mouse_up"}:
-            steps.append(f'input_{event.kind}(button="{event.value}", delay_ms={delay_ms})')
+            steps.append(f'input_{event.kind}(button="{event.value}")')
         elif event.kind == "scroll":
             dx, dy = event.value
-            steps.append(f"input_scroll(dx={dx}, dy={dy}, delay_ms={delay_ms})")
+            steps.append(f"input_scroll(dx={dx}, dy={dy})")
         elif event.kind in {"key_down", "key_up"}:
-            steps.append(f"input_{event.kind}(scan_code={event.value}, delay_ms={delay_ms})")
+            steps.append(f"input_{event.kind}(scan_code={event.value})")
     return steps
 
 

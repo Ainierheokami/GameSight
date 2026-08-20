@@ -113,6 +113,12 @@ class CaptureSettingsRequest(BaseModel):
     fps: int = 30
 
 
+class MacroRecordToggleRequest(BaseModel):
+    screen_x: int | None = None
+    screen_y: int | None = None
+    device_pixel_ratio: float = 1
+
+
 @app.get("/api/macro/status")
 def macro_status() -> dict[str, object]:
     return macro_runtime.status().json()
@@ -125,9 +131,12 @@ def macro_steps() -> dict[str, object]:
 
 
 @app.post("/api/macro/record/toggle")
-def toggle_macro_recording() -> dict[str, object]:
+def toggle_macro_recording(request: MacroRecordToggleRequest | None = None) -> dict[str, object]:
     try:
-        return macro_runtime.toggle_recording(discard_control_click=True).json()
+        controls: tuple[tuple[int, int], ...] = ()
+        if request and request.screen_x is not None and request.screen_y is not None:
+            controls = ((request.screen_x, request.screen_y), (round(request.screen_x * request.device_pixel_ratio), round(request.screen_y * request.device_pixel_ratio)))
+        return macro_runtime.toggle_recording(control_clicks=controls).json()
     except RuntimeError as error:
         raise HTTPException(409, str(error)) from error
 

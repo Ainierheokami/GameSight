@@ -48,7 +48,7 @@ def test_web_stop_discards_its_trailing_mouse_click() -> None:
     runtime.record_event("move", (800, 600), force=True)
     runtime.record_event("mouse_up", "left")
 
-    macro = runtime.stop_recording(discard_control_click=(800, 600))
+    macro = runtime.stop_recording(control_clicks=((800, 600),))
 
     assert [event.kind for event in macro.events] == ["key_down", "key_up"]
 
@@ -61,7 +61,7 @@ def test_web_stop_keeps_a_real_final_click_when_it_does_not_match_the_control() 
     runtime.record_event("move", (300, 400), force=True)
     runtime.record_event("mouse_up", "left")
 
-    macro = runtime.stop_recording(discard_control_click=(800, 600))
+    macro = runtime.stop_recording(control_clicks=((800, 600),))
 
     assert [event.kind for event in macro.events] == ["move", "mouse_down", "move", "mouse_up"]
 

@@ -104,12 +104,12 @@ const stepTemplates = [
     fields: [["keys", "按键组合", "例如 CTRL+L"]],
   },
   { id: "click", hint: "鼠标点击", fields: [["x", "X 坐标", "0"], ["y", "Y 坐标", "0"]] },
-  { id: "input_move", hint: "录制 · 鼠标移动", fields: [["x", "X 坐标", "0"], ["y", "Y 坐标", "0"], ["delay_ms", "距上一步（毫秒）", "0"]] },
-  { id: "input_mouse_down", hint: "录制 · 鼠标按下", fields: [["button", "鼠标键", "left"], ["delay_ms", "距上一步（毫秒）", "0"]] },
-  { id: "input_mouse_up", hint: "录制 · 鼠标抬起", fields: [["button", "鼠标键", "left"], ["delay_ms", "距上一步（毫秒）", "0"]] },
-  { id: "input_scroll", hint: "录制 · 鼠标滚轮", fields: [["dx", "水平滚动", "0"], ["dy", "垂直滚动", "0"], ["delay_ms", "距上一步（毫秒）", "0"]] },
-  { id: "input_key_down", hint: "录制 · 键盘按下", fields: [["scan_code", "扫描码", "0"], ["delay_ms", "距上一步（毫秒）", "0"]] },
-  { id: "input_key_up", hint: "录制 · 键盘抬起", fields: [["scan_code", "扫描码", "0"], ["delay_ms", "距上一步（毫秒）", "0"]] },
+  { id: "input_move", hint: "录制 · 鼠标移动", fields: [["x", "X 坐标", "0"], ["y", "Y 坐标", "0"]] },
+  { id: "input_mouse_down", hint: "录制 · 鼠标按下", fields: [["button", "鼠标键", "left"]] },
+  { id: "input_mouse_up", hint: "录制 · 鼠标抬起", fields: [["button", "鼠标键", "left"]] },
+  { id: "input_scroll", hint: "录制 · 鼠标滚轮", fields: [["dx", "水平滚动", "0"], ["dy", "垂直滚动", "0"]] },
+  { id: "input_key_down", hint: "录制 · 键盘按下", fields: [["scan_code", "扫描码", "0"]] },
+  { id: "input_key_up", hint: "录制 · 键盘抬起", fields: [["scan_code", "扫描码", "0"]] },
   {
     id: "find_template",
     hint: "图像识别",
@@ -126,7 +126,7 @@ const stepTemplates = [
 const stepTemplate = (kind: string) => stepTemplates.find((item) => item.id === kind) || stepTemplates.at(-1)!;
 const newStep = (kind = "wait_window"): Step => ({ id: `${Date.now()}-${Math.random()}`, kind, params: Object.fromEntries(stepTemplate(kind).fields.map(([name]) => [name, ""])) });
 const decodeStep = (value: string): Step => { const match = value.match(/^(\w+)\((.*)\)$/); const kind = match && stepTemplates.some((item) => item.id === match[1]) ? match[1] : "custom"; const step = newStep(kind); if (kind === "custom") return { ...step, params: { expression: value } }; for (const [, key, quoted, bare] of match![2].matchAll(/(\w+)=(?:"([^"]*)"|([^,)]*))/g)) step.params[key] = (quoted ?? bare ?? "").trim(); return step; };
-const numericStepFields = new Set(["x", "y", "dx", "dy", "scan_code", "delay_ms", "confidence"]);
+const numericStepFields = new Set(["x", "y", "dx", "dy", "scan_code", "confidence"]);
 const encodeStep = (step: Step) => step.kind === "custom" ? step.params.expression || "" : `${step.kind}(${stepTemplate(step.kind).fields.map(([key]) => `${key}=${key.includes("seconds") || numericStepFields.has(key) ? (step.params[key] || "0") : `"${step.params[key] || ""}"`}`).join(", ")})`;
 const fromApiTask = (task: ApiTask): Task => ({ ...task, scope: task.scope || "game", steps: task.steps.map(decodeStep) });
 const toApiTask = (task: Task): ApiTask => ({ ...task, steps: task.steps.map(encodeStep) });
@@ -330,10 +330,10 @@ export default function App() {
     }
   };
   const addStep = (kind: string) => setTask({ ...task, steps: [...task.steps, newStep(kind)] });
-  const runMacroAction = async (path: string, successNote: string) => {
+  const runMacroAction = async (path: string, successNote: string, payload?: object) => {
     try {
       const wasRecording = macroStatus.state === "recording";
-      const status = await api<MacroStatus>(path, { method: "POST" });
+      const status = await api<MacroStatus>(path, { method: "POST", headers: payload ? { "Content-Type": "application/json" } : undefined, body: payload ? JSON.stringify(payload) : undefined });
       setMacroStatus(status);
       macroState.current = status.state;
       if (path === "/api/macro/record/toggle" && wasRecording && status.state === "idle") {
@@ -720,7 +720,7 @@ export default function App() {
                       type="button"
                       className={macroStatus.state === "recording" ? "record active" : "record"}
                       disabled={macroStatus.state === "playing"}
-                      onClick={() => void runMacroAction("/api/macro/record/toggle", macroStatus.state === "recording" ? "录制已完成，操作间隔已保存。" : "开始录制键盘和鼠标输入。")}
+                      onClick={(event) => void runMacroAction("/api/macro/record/toggle", macroStatus.state === "recording" ? "录制已完成，延迟已拆分为独立步骤。" : "开始录制键盘和鼠标输入。", macroStatus.state === "recording" ? { screen_x: Math.round(event.screenX), screen_y: Math.round(event.screenY), device_pixel_ratio: window.devicePixelRatio } : undefined)}
                     >
                       {macroStatus.state === "recording" ? "停止录制" : "开始录制"}<kbd>{macroStatus.hotkeys.record}</kbd>
                     </button>
@@ -749,7 +749,7 @@ export default function App() {
                       导入执行步骤
                     </button>
                   </div>
-                  <p>{macroStatus.error || "F9 播放内存中的原始录制；录制结束后会自动生成可编辑的执行步骤副本，修改后随任务保存。"}</p>
+                  <p>{macroStatus.error || "录制后会把时间间隔拆成独立“延时”步骤；如目标程序以管理员身份运行，请也以管理员身份启动 GameSight。"}</p>
                 </section>
                 <div className="step-list">
                 {task.steps.length ? (

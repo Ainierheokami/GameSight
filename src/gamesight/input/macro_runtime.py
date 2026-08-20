@@ -104,11 +104,11 @@ class MacroRuntime:
                 error=self._last_error,
             )
 
-    def toggle_recording(self, *, discard_control_click: bool = False) -> MacroRuntimeStatus:
+    def toggle_recording(self, *, control_clicks: tuple[tuple[int, int], ...] = ()) -> MacroRuntimeStatus:
         with self._lock:
             recording = self._state == "recording"
         if recording:
-            self.stop_recording(discard_control_click=discard_control_click)
+            self.stop_recording(control_clicks=control_clicks)
         else:
             self.start_recording()
         return self.status()
@@ -131,14 +131,14 @@ class MacroRuntime:
                     self._recorder = None
                 raise
 
-    def stop_recording(self, *, discard_control_click: bool = False) -> Macro:
+    def stop_recording(self, *, control_clicks: tuple[tuple[int, int], ...] = ()) -> Macro:
         with self._lock:
             if self._state != "recording" or self._recorder is None:
                 raise RuntimeError("Macro recording is not active")
             recorder = self._recorder
             self._recorder = None
             macro = recorder.finish()
-            self._latest = self._without_trailing_click(macro) if discard_control_click else macro
+            self._latest = self._without_trailing_click(macro, control_clicks)
             self._revision += 1
             self._state = "idle"
             keyboard_listener, mouse_listener = self._keyboard_listener, self._mouse_listener
@@ -157,12 +157,17 @@ class MacroRuntime:
         return macro_to_task_steps(macro) if macro else []
 
     @staticmethod
-    def _without_trailing_click(macro: Macro) -> Macro:
-        """Remove the final pointer click used to stop recording from WebUI."""
+    def _without_trailing_click(macro: Macro, control_clicks: tuple[tuple[int, int], ...]) -> Macro:
+        """Remove a trailing WebUI control click only when its position is known."""
 
         events = list(macro.events)
+        if not control_clicks:
+            return macro
         mouse_down = next((index for index in range(len(events) - 1, -1, -1) if events[index].kind == "mouse_down"), None)
         if mouse_down is None or any(event.kind not in {"move", "mouse_down", "mouse_up"} for event in events[mouse_down:]):
+            return macro
+        position = next((event.value for event in reversed(events[:mouse_down]) if event.kind == "move"), None)
+        if not isinstance(position, tuple) or not any(max(abs(position[0] - x), abs(position[1] - y)) <= 48 for x, y in control_clicks):
             return macro
         cut = mouse_down - 1 if mouse_down and events[mouse_down - 1].kind == "move" else mouse_down
         return Macro(tuple(events[:cut]))
