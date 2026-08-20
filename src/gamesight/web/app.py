@@ -6,7 +6,7 @@ from pathlib import Path
 
 import uvicorn
 from fastapi import FastAPI, HTTPException
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 from fastapi.responses import FileResponse, Response
 from fastapi.staticfiles import StaticFiles
 
@@ -14,8 +14,8 @@ from gamesight import __version__
 from gamesight.capture import CaptureManager
 from gamesight.core.capture import capture_screen
 from gamesight.core.overlay import LogOverlay
-from gamesight.games import available_games
 from gamesight.osd import OsdRegistry, OsdTarget
+from gamesight.profiles import GameProfile, ProfileRegistry, TaskProfile
 
 WEB_DIR = Path(__file__).parent
 STATIC_DIR = WEB_DIR / "static"
@@ -30,6 +30,7 @@ app = FastAPI(
 capture_manager = CaptureManager()
 overlay = LogOverlay(lines=9)
 osd_registry = OsdRegistry()
+profile_registry = ProfileRegistry()
 app.mount("/static", StaticFiles(directory=STATIC_DIR), name="static")
 if WEBUI_DIST_DIR.is_dir():
     app.mount("/assets", StaticFiles(directory=WEBUI_DIST_DIR / "assets"), name="webui-assets")
@@ -49,18 +50,50 @@ def health() -> dict[str, str]:
     return {"status": "ready", "version": __version__}
 
 
-@app.get("/api/games")
-def games() -> dict[str, list[dict[str, str]]]:
-    """Expose registered game adapters without leaking local profile details."""
+class GameProfileRequest(BaseModel):
+    id: str
+    name: str
+    process_name: str = ""
+    assets_dir: str = ""
 
-    return {"games": [{"id": game, "status": "registered"} for game in available_games()]}
+
+class TaskProfileRequest(BaseModel):
+    id: str
+    game_id: str
+    name: str
+    description: str = ""
+    enabled: bool = True
+    steps: list[str] = Field(default_factory=list)
+
+
+@app.get("/api/games")
+def games() -> dict[str, list[dict[str, object]]]:
+    profile_registry.ensure_defaults()
+    return {"games": [profile.json() for profile in profile_registry.games()]}
+
+
+@app.put("/api/games")
+def save_game(request: GameProfileRequest) -> dict[str, object]:
+    try:
+        profile = profile_registry.upsert_game(GameProfile(**request.model_dump()))
+    except ValueError as error:
+        raise HTTPException(422, str(error)) from error
+    return {"game": profile.json()}
 
 
 @app.get("/api/tasks")
-def tasks() -> dict[str, list[object]]:
-    """Placeholder task listing; task orchestration will populate this later."""
+def tasks() -> dict[str, list[dict[str, object]]]:
+    profile_registry.ensure_defaults()
+    return {"tasks": [profile.json() for profile in profile_registry.tasks()]}
 
-    return {"tasks": []}
+
+@app.put("/api/tasks")
+def save_task(request: TaskProfileRequest) -> dict[str, object]:
+    try:
+        profile = profile_registry.upsert_task(TaskProfile(**{**request.model_dump(), "steps": tuple(request.steps)}))
+    except ValueError as error:
+        raise HTTPException(422, str(error)) from error
+    return {"task": profile.json()}
 
 @app.get("/api/capture/sources")
 def capture_sources() -> dict[str, list[dict[str, object]]]:

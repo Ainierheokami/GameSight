@@ -1,6 +1,7 @@
 from fastapi.testclient import TestClient
 
 from gamesight.osd import OsdRegistry
+from gamesight.profiles import ProfileRegistry
 from gamesight.web import app as web_app
 from gamesight.web.app import app
 
@@ -14,11 +15,30 @@ def test_health_endpoint_reports_current_version() -> None:
     assert response.json() == {"status": "ready", "version": "0.1.0"}
 
 
-def test_dashboard_and_empty_resource_endpoints_are_available() -> None:
-    assert client.get("/").status_code == 200
-    assert "root" in client.get("/").text
-    assert client.get("/api/games").json() == {"games": []}
-    assert client.get("/api/tasks").json() == {"tasks": []}
+def test_dashboard_and_profile_endpoints_seed_the_acceptance_task(tmp_path) -> None:
+    original = web_app.profile_registry
+    web_app.profile_registry = ProfileRegistry(tmp_path / "local.games.json", tmp_path / "local.tasks.json")
+    try:
+        assert client.get("/").status_code == 200
+        assert "root" in client.get("/").text
+        assert client.get("/api/games").json()["games"][0]["id"] == "test"
+        assert client.get("/api/tasks").json()["tasks"][0]["id"] == "browser-baidu"
+    finally:
+        web_app.profile_registry = original
+
+
+def test_profile_endpoints_save_user_configuration(tmp_path) -> None:
+    original = web_app.profile_registry
+    web_app.profile_registry = ProfileRegistry(tmp_path / "local.games.json", tmp_path / "local.tasks.json")
+    try:
+        client.get("/api/games")
+        game = client.put("/api/games", json={"id": "demo", "name": "Demo Game", "process_name": "demo.exe", "assets_dir": "games/demo/assets"})
+        task = client.put("/api/tasks", json={"id": "daily", "game_id": "demo", "name": "Daily run", "description": "demo", "enabled": True, "steps": ["capture"]})
+        assert game.status_code == 200
+        assert task.status_code == 200
+        assert task.json()["task"]["game_id"] == "demo"
+    finally:
+        web_app.profile_registry = original
 
 
 def test_osd_targets_are_explicitly_saved_to_local_registry(tmp_path) -> None:
