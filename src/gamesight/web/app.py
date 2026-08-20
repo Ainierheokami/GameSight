@@ -7,10 +7,11 @@ from contextlib import asynccontextmanager
 from pathlib import Path
 import subprocess
 import sys
+from urllib.parse import quote
 
 import numpy as np
 import uvicorn
-from fastapi import FastAPI, HTTPException
+from fastapi import FastAPI, File, HTTPException, UploadFile
 from pydantic import BaseModel, Field
 from fastapi.responses import FileResponse, Response
 from fastapi.staticfiles import StaticFiles
@@ -27,10 +28,13 @@ from gamesight.osd import OsdRegistry, OsdTarget
 from gamesight.profiles import GameProfile, ProfileRegistry, TaskProfile
 
 WEB_DIR = Path(__file__).parent
+PROJECT_DIR = WEB_DIR.parents[2]
 STATIC_DIR = WEB_DIR / "static"
-WEBUI_DIR = WEB_DIR.parents[2] / "webui"
+WEBUI_DIR = PROJECT_DIR / "webui"
 WEBUI_DIST_DIR = WEBUI_DIR / "dist"
 FRONTEND_DIR = WEBUI_DIST_DIR if WEBUI_DIST_DIR.is_dir() else STATIC_DIR
+IMAGE_SUFFIXES = {".png", ".jpg", ".jpeg", ".bmp", ".webp"}
+MAX_ASSET_BYTES = 20 * 1024 * 1024
 
 @asynccontextmanager
 async def lifespan(_app: FastAPI):
@@ -187,6 +191,96 @@ def save_game(request: GameProfileRequest) -> dict[str, object]:
     return {"game": profile.json()}
 
 
+def _game_profile(game_id: str) -> GameProfile:
+    profile_registry.ensure_defaults()
+    game = next((item for item in profile_registry.games() if item.id == game_id), None)
+    if game is None:
+        raise HTTPException(404, "Game profile not found")
+    return game
+
+
+def _assets_root(game: GameProfile) -> Path:
+    if not game.assets_dir:
+        raise HTTPException(409, "Set an asset directory in the game profile first")
+    configured = Path(game.assets_dir)
+    return (configured if configured.is_absolute() else PROJECT_DIR / configured).resolve()
+
+
+def _asset_file(game: GameProfile, asset_path: str) -> tuple[Path, Path]:
+    root = _assets_root(game)
+    candidate = (root / Path(asset_path)).resolve()
+    if root not in candidate.parents or candidate.suffix.lower() not in IMAGE_SUFFIXES:
+        raise HTTPException(404, "Asset not found")
+    return root, candidate
+
+
+def _asset_json(game: GameProfile, root: Path, asset: Path) -> dict[str, str]:
+    relative_path = asset.relative_to(root).as_posix()
+    configured = Path(game.assets_dir)
+    task_path = str(asset) if configured.is_absolute() else (configured / relative_path).as_posix()
+    return {
+        "name": asset.name,
+        "path": task_path,
+        "relative_path": relative_path,
+        "url": f"/api/games/{quote(game.id, safe='')}/assets/{quote(relative_path, safe='/')}",
+    }
+
+
+@app.get("/api/games/{game_id}/assets")
+def game_assets(game_id: str) -> dict[str, object]:
+    game = _game_profile(game_id)
+    root = _assets_root(game)
+    if not root.is_dir():
+        return {"game_id": game.id, "assets": []}
+    assets = [
+        _asset_json(game, root, path)
+        for path in sorted(root.rglob("*"), key=lambda item: item.as_posix().lower())
+        if path.is_file() and path.suffix.lower() in IMAGE_SUFFIXES
+    ]
+    return {"game_id": game.id, "assets": assets}
+
+
+@app.post("/api/games/{game_id}/assets")
+async def upload_game_asset(game_id: str, file: UploadFile = File(...)) -> dict[str, object]:
+    game = _game_profile(game_id)
+    root = _assets_root(game)
+    filename = Path(file.filename or "").name
+    if not filename or Path(filename).suffix.lower() not in IMAGE_SUFFIXES:
+        raise HTTPException(422, "Only PNG, JPG, JPEG, BMP, and WEBP images are supported")
+    contents = await file.read()
+    if not contents:
+        raise HTTPException(422, "Uploaded asset is empty")
+    if len(contents) > MAX_ASSET_BYTES:
+        raise HTTPException(413, "Uploaded asset exceeds the 20 MB limit")
+    root.mkdir(parents=True, exist_ok=True)
+    target = (root / filename).resolve()
+    if root not in target.parents:
+        raise HTTPException(422, "Invalid asset filename")
+    if target.exists():
+        raise HTTPException(409, "An asset with this filename already exists")
+    target.write_bytes(contents)
+    return {"asset": _asset_json(game, root, target)}
+
+
+@app.get("/api/games/{game_id}/assets/{asset_path:path}")
+def serve_game_asset(game_id: str, asset_path: str) -> FileResponse:
+    game = _game_profile(game_id)
+    _, asset = _asset_file(game, asset_path)
+    if not asset.is_file():
+        raise HTTPException(404, "Asset not found")
+    return FileResponse(asset)
+
+
+@app.delete("/api/games/{game_id}/assets/{asset_path:path}")
+def delete_game_asset(game_id: str, asset_path: str) -> dict[str, object]:
+    game = _game_profile(game_id)
+    _, asset = _asset_file(game, asset_path)
+    if not asset.is_file():
+        raise HTTPException(404, "Asset not found")
+    asset.unlink()
+    return {"deleted": True, "relative_path": asset_path}
+
+
 @app.get("/api/processes")
 def processes() -> dict[str, list[dict[str, object]]]:
     """Visible top-level windows; the user chooses which one to bind."""
@@ -196,10 +290,7 @@ def processes() -> dict[str, list[dict[str, object]]]:
 
 @app.post("/api/games/{game_id}/launch")
 def launch_game(game_id: str) -> dict[str, object]:
-    profile_registry.ensure_defaults()
-    game = next((item for item in profile_registry.games() if item.id == game_id), None)
-    if game is None:
-        raise HTTPException(404, "Game profile not found")
+    game = _game_profile(game_id)
     if not game.launch_path:
         raise HTTPException(409, "Set an executable path in the game profile first")
     executable = Path(game.launch_path)
