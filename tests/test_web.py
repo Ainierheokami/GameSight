@@ -51,6 +51,48 @@ def test_profile_endpoints_save_user_configuration(tmp_path) -> None:
         web_app.profile_registry = original
 
 
+def test_asset_library_lists_serves_uploads_and_deletes_game_images(tmp_path) -> None:
+    original = web_app.profile_registry
+    assets_dir = tmp_path / "demo-assets"
+    web_app.profile_registry = ProfileRegistry(tmp_path / "local.games.json", tmp_path / "local.tasks.json")
+    try:
+        client.get("/api/games")
+        game = client.put(
+            "/api/games",
+            json={"id": "demo", "name": "Demo Game", "assets_dir": str(assets_dir)},
+        )
+        assert game.status_code == 200
+
+        assets_dir.mkdir()
+        (assets_dir / "button.PNG").write_bytes(b"first-image")
+        (assets_dir / "notes.txt").write_text("not an image", encoding="utf-8")
+
+        listed = client.get("/api/games/demo/assets")
+        assert listed.status_code == 200
+        assert listed.json()["assets"] == [
+            {
+                "name": "button.PNG",
+                "path": str(assets_dir / "button.PNG"),
+                "relative_path": "button.PNG",
+                "url": "/api/games/demo/assets/button.PNG",
+            }
+        ]
+        assert client.get("/api/games/demo/assets/button.PNG").content == b"first-image"
+
+        uploaded = client.post(
+            "/api/games/demo/assets",
+            files={"file": ("target.webp", b"second-image", "image/webp")},
+        )
+        assert uploaded.status_code == 200
+        assert uploaded.json()["asset"]["relative_path"] == "target.webp"
+
+        assert client.delete("/api/games/demo/assets/button.PNG").status_code == 200
+        assert not (assets_dir / "button.PNG").exists()
+        assert client.get("/api/games/demo/assets/../local.games.json").status_code == 404
+    finally:
+        web_app.profile_registry = original
+
+
 def test_osd_targets_are_explicitly_saved_to_local_registry(tmp_path) -> None:
     original = web_app.osd_registry
     web_app.osd_registry = OsdRegistry(tmp_path / "local.osd.json")
