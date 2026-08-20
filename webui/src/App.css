@@ -405,6 +405,12 @@ textarea {
 .step-fields label { margin: 0; }
 .step { cursor: grab; }
 .step:active { cursor: grabbing; }
+.step.drop-target { border-top: 3px solid #566fd5; padding-top: 10px; }
+.step-fields select {
+  appearance: none;
+  background: #fff url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='8'%3E%3Cpath d='m1 1 5 5 5-5' fill='none' stroke='%23263247' stroke-width='2'/%3E%3C/svg%3E") no-repeat right 12px center;
+  padding-right: 34px;
+}
 .step-add select {
   min-width: 150px;
   height: 40px;

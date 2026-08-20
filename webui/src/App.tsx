@@ -128,6 +128,7 @@ export default function App() {
     [preview, setPreview] = useState(""),
     [game, setGame] = useState<Game>(blankGame()),
     [task, setTask] = useState<Task>(blankTask()),
+    [dragOverStep, setDragOverStep] = useState<number | null>(null),
     [osd, setOsd] = useState<Osd>({
       process_name: "msedge.exe",
       backend: "d3d11",
@@ -590,7 +591,7 @@ export default function App() {
                 </div>
                 {task.steps.length ? (
                   task.steps.map((step, index) => (
-                    <div className="step" draggable key={step.id} onDragStart={(event) => event.dataTransfer.setData("step-index", String(index))} onDragOver={(event) => event.preventDefault()} onDrop={(event) => { const from = Number(event.dataTransfer.getData("step-index")); if (from === index) return; const steps = [...task.steps]; steps.splice(index, 0, steps.splice(from, 1)[0]); setTask({ ...task, steps }); }}>
+                    <div className={`step ${dragOverStep === index ? "drop-target" : ""}`} draggable key={step.id} onDragStart={(event) => event.dataTransfer.setData("step-index", String(index))} onDragOver={(event) => { event.preventDefault(); setDragOverStep(index); }} onDragEnd={() => setDragOverStep(null)} onDrop={(event) => { const from = Number(event.dataTransfer.getData("step-index")); if (from !== index) { const steps = [...task.steps]; steps.splice(index, 0, steps.splice(from, 1)[0]); setTask({ ...task, steps }); } setDragOverStep(null); }}>
                       <span>⋮⋮ {String(index + 1).padStart(2, "0")}</span>
                       <div className="step-fields"><select value={step.kind} onChange={(event) => setTask({ ...task, steps: task.steps.map((item, i) => i === index ? newStep(event.target.value) : item) })}>{stepTemplates.map((template) => <option key={template.id} value={template.id}>{template.hint}</option>)}</select>{stepTemplate(step.kind).fields.map(([key, label, placeholder]) => <label key={key}>{label}<input value={step.params[key] || ""} placeholder={placeholder} list={key === "process_name" ? "process-suggestions" : undefined} onChange={(event) => setTask({ ...task, steps: task.steps.map((item, i) => i === index ? { ...item, params: { ...item.params, [key]: event.target.value } } : item) })} /></label>)}</div>
                       <button
