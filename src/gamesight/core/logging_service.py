@@ -54,6 +54,8 @@ class LogService:
             self._entries.append(entry)
             if len(self._entries) > self._max_entries:
                 self._entries.pop(0)
+            if level != "DEBUG":
+                print(f"[{entry.timestamp}] [{entry.level:<5}] [{entry.category}] {entry.message}", flush=True)
             return entry
 
     def info(self, category: LogCategory, message: str, detail: dict[str, object] | None = None) -> LogEntry:

@@ -572,7 +572,14 @@ def save_osd_target(request: OsdTargetRequest) -> dict[str, object]:
 def run() -> None:
     """Launch the console on localhost only."""
 
-    uvicorn.run("gamesight.web.app:app", host="127.0.0.1", port=8787, reload=False)
+    uvicorn.run(
+        "gamesight.web.app:app",
+        host="127.0.0.1",
+        port=8787,
+        reload=False,
+        access_log=False,
+        log_level="warning",
+    )
 
 
 if __name__ == "__main__":
