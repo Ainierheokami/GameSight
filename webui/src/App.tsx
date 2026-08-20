@@ -730,7 +730,7 @@ export default function App() {
                       disabled={!macroStatus.event_count || macroStatus.state !== "idle"}
                       onClick={() => void runMacroAction("/api/macro/play", "开始按原始时间间隔播放宏。")}
                     >
-                      播放<kbd>{macroStatus.hotkeys.play}</kbd>
+                      播放录制<kbd>{macroStatus.hotkeys.play}</kbd>
                     </button>
                     <button
                       type="button"
@@ -749,7 +749,7 @@ export default function App() {
                       导入执行步骤
                     </button>
                   </div>
-                  <p>{macroStatus.error || "录制结束后会自动替换当前未保存的执行步骤；鼠标轨迹、按键与每步延迟均可逐项编辑。"}</p>
+                  <p>{macroStatus.error || "F9 播放内存中的原始录制；录制结束后会自动生成可编辑的执行步骤副本，修改后随任务保存。"}</p>
                 </section>
                 <div className="step-list">
                 {task.steps.length ? (
