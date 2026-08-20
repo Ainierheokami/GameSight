@@ -224,6 +224,10 @@ button.secondary {
   gap: 14px;
 }
 .panel-actions > * + * { margin-left: 10px; }
+.panel-actions .link {
+  margin-right: 12px;
+  padding: 8px 4px;
+}
 button:disabled {
   cursor: not-allowed;
   filter: grayscale(0.4);
@@ -401,7 +405,14 @@ textarea {
 .step-fields label { margin: 0; }
 .step { cursor: grab; }
 .step:active { cursor: grabbing; }
-.step-add select { min-width: 150px; }
+.step-add select {
+  min-width: 150px;
+  height: 40px;
+  line-height: 22px;
+  padding: 8px 36px 8px 12px;
+  appearance: auto;
+  vertical-align: middle;
+}
 .step span {
   color: #98a3b2;
   font: 11px "JetBrains Mono";
