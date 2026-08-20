@@ -49,3 +49,19 @@ gamesight-web
 ```
 
 随后打开 [http://127.0.0.1:8787](http://127.0.0.1:8787)。服务只绑定本机回环地址；目前提供健康状态、游戏适配器和任务队列的只读接口。
+
+## MCP 智能体接入
+
+运行 `gamesight-mcp` 可启动标准 MCP stdio Server。它提供 `gamesight_status`、`list_capture_sources`、`select_capture_source` 与 `selected_capture_source` 工具。首版仅开放发现与选择能力，不开放键鼠注入。
+
+示例 MCP 配置：
+
+```json
+{
+  "mcpServers": {
+    "gamesight": {
+      "command": "D:\\autogame\\GameSight\\.venv\\Scripts\\gamesight-mcp.exe"
+    }
+  }
+}
+```
