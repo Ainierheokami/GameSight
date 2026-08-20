@@ -141,6 +141,9 @@ class LogOverlay:
         style = win32con.WS_POPUP
         ex_style = win32con.WS_EX_TOPMOST | win32con.WS_EX_TOOLWINDOW | win32con.WS_EX_NOACTIVATE | win32con.WS_EX_LAYERED | win32con.WS_EX_TRANSPARENT
         hwnd = win32gui.CreateWindowEx(ex_style, class_name, "", style, self._x, self._y, *self._hud_size, 0, 0, instance, None)
+        # Acrylic composes the background, while this explicit layer alpha keeps
+        # GDI foreground text visible at full opacity.
+        win32gui.SetLayeredWindowAttributes(hwnd, 0, 255, win32con.LWA_ALPHA)
         self._enable_acrylic(hwnd)
         win32gui.ShowWindow(hwnd, win32con.SW_SHOWNOACTIVATE)
         return hwnd
@@ -152,16 +155,21 @@ class LogOverlay:
             return 1
         if message == win32con.WM_PAINT:
             hdc, paint = win32gui.BeginPaint(hwnd)
-            font = win32gui.CreateFont(-16, 0, 0, 0, win32con.FW_NORMAL, False, False, False, win32con.DEFAULT_CHARSET, win32con.OUT_DEFAULT_PRECIS, win32con.CLIP_DEFAULT_PRECIS, win32con.CLEARTYPE_QUALITY, win32con.FF_MODERN, "Consolas")
-            previous_font = win32gui.SelectObject(hdc, font)
             win32gui.SetBkMode(hdc, win32con.TRANSPARENT)
-            colors = {"TRACE": 0xB8A394, "DEBUG": 0xFDC593, "INFO": 0xE7FCDC, "WARNING": 0x8AFDDE, "ERROR": 0xCACAFE}
+            colors = {
+                "TRACE": win32api.RGB(148, 163, 184),
+                "DEBUG": win32api.RGB(147, 197, 253),
+                "INFO": win32api.RGB(220, 252, 231),
+                "WARNING": win32api.RGB(253, 230, 138),
+                "ERROR": win32api.RGB(254, 202, 202),
+            }
             for index, line in enumerate(self._lines):
                 level = (re.match(r"^\d{2}:\d{2}:\d{2}\s+\|\s+([A-Z]+)\s+\|", line) or [None, "INFO"])[1]
                 win32gui.SetTextColor(hdc, colors.get(level, colors["INFO"]))
-                win32gui.DrawText(hdc, line, (10, 8 + index * 21, self._hud_size[0] - 10, 29 + index * 21), win32con.DT_LEFT | win32con.DT_SINGLELINE | win32con.DT_END_ELLIPSIS)
-            win32gui.SelectObject(hdc, previous_font)
-            win32gui.DeleteObject(font)
+                # Render directly through GDI rather than a pywin32 text helper.
+                # This keeps foreground glyphs outside the Acrylic blur path.
+                visible_line = line[:80]
+                ctypes.windll.gdi32.TextOutW(hdc, 10, 8 + index * 21, visible_line, len(visible_line))
             win32gui.EndPaint(hwnd, paint)
             return 0
         return win32gui.DefWindowProc(hwnd, message, wparam, lparam)
