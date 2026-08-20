@@ -87,6 +87,18 @@ class CaptureManager:
             raise RuntimeError("Window Graphics Capture is unavailable for this target")
         return capture_screen(self._selected.bounds)
 
+    def latest_frame(self, timeout: float = 1.0):
+        """Safely grab the latest frame from the selected source or fall back to screen capture."""
+        try:
+            if self._selected is not None:
+                return self.grab(timeout)
+        except Exception:
+            pass
+        try:
+            return capture_screen()
+        except Exception:
+            return None
+
     def close(self) -> None:
         if self._window_capture is not None:
             self._window_capture.close()
