@@ -63,7 +63,7 @@ hud_registry = HudSettingsRegistry()
 overlay = LogOverlay(lines=4, style=hud_registry.load())
 osd_registry = OsdRegistry()
 profile_registry = ProfileRegistry()
-script_runner = ScriptRunner(overlay)
+script_runner = ScriptRunner(overlay, profile_registry=profile_registry)
 app.mount("/static", StaticFiles(directory=STATIC_DIR), name="static")
 if WEBUI_DIST_DIR.is_dir():
     app.mount("/assets", StaticFiles(directory=WEBUI_DIST_DIR / "assets"), name="webui-assets")

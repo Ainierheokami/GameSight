@@ -290,3 +290,6 @@ class ProfileRegistry:
         if not _IDENTIFIER.fullmatch(normalized):
             raise ValueError(f"{kind} id must use lowercase letters, numbers, hyphens, or underscores")
         return normalized
+
+
+profile_registry = ProfileRegistry()

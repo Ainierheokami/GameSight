@@ -129,13 +129,19 @@ def _bring_to_foreground(hwnd: int) -> bool:
     return True
 
 
-def _resolve_game_for_script(script: ScriptProfile, game: Any | None = None) -> Any | None:
+def _resolve_game_for_script(
+    script: ScriptProfile,
+    game: Any | None = None,
+    registry: Any | None = None,
+) -> Any | None:
     if game is not None:
         return game
     try:
-        from gamesight.profiles import profile_registry
-        profile_registry.ensure_defaults()
-        all_games = profile_registry.games()
+        if registry is None:
+            from gamesight.profiles import profile_registry
+            registry = profile_registry
+        registry.ensure_defaults()
+        all_games = registry.games()
         if script.game_id:
             target_gid = script.game_id.strip().lower()
             matched = next((g for g in all_games if g.id.strip().lower() == target_gid), None)
@@ -152,8 +158,13 @@ def _resolve_game_for_script(script: ScriptProfile, game: Any | None = None) -> 
 
 
 class ScriptRunner:
-    def __init__(self, overlay: LogOverlay | None = None) -> None:
+    def __init__(
+        self,
+        overlay: LogOverlay | None = None,
+        profile_registry: Any | None = None,
+    ) -> None:
         self._overlay = overlay
+        self._profile_registry = profile_registry
         self._controller: InputController | None = None
 
     def _get_controller(self) -> InputController:
@@ -348,7 +359,7 @@ class ScriptRunner:
         game: Any | None = None,
         stop_event: Event | None = None,
     ) -> bool:
-        resolved_game = _resolve_game_for_script(script, game)
+        resolved_game = _resolve_game_for_script(script, game, self._profile_registry)
         game_desc = f" (所属游戏: {resolved_game.name})" if resolved_game else ""
         log_service.info("SCRIPT", f"====== 开始执行脚本「{script.name}」{game_desc}({len(script.steps)} 个动作) ======")
         if self._overlay:
