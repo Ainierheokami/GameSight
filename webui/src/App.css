@@ -1770,6 +1770,295 @@ textarea {
   gap: 8px;
 }
 
+/* Global Execution Progress Banner */
+.exec-progress-banner {
+  display: grid;
+  grid-template-columns: auto 1fr auto;
+  align-items: center;
+  gap: 16px;
+  padding: 10px 18px;
+  margin-bottom: 18px;
+  border-radius: 8px;
+  background: linear-gradient(90deg, #1e293b 0%, #0f172a 100%);
+  border: 1px solid #3b82f6;
+  box-shadow: 0 4px 18px rgba(59, 130, 246, 0.25);
+  color: #fff;
+  animation: banner-slide-down 0.25s cubic-bezier(0.16, 1, 0.3, 1);
+}
+@keyframes banner-slide-down {
+  from { opacity: 0; transform: translateY(-8px); }
+  to { opacity: 1; transform: translateY(0); }
+}
+.exec-banner-left {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+.exec-spinner {
+  width: 18px;
+  height: 18px;
+  border: 2.5px solid rgba(255, 255, 255, 0.25);
+  border-top-color: #60a5fa;
+  border-radius: 50%;
+  animation: spinner-rotate 0.75s linear infinite;
+}
+@keyframes spinner-rotate {
+  to { transform: rotate(360deg); }
+}
+.exec-banner-info {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.exec-banner-info strong {
+  font-size: 13px;
+  color: #f8fafc;
+}
+.exec-banner-info span {
+  font-size: 12px;
+  color: #94a3b8;
+}
+.exec-banner-info em {
+  font-style: normal;
+  font-family: "JetBrains Mono";
+  color: #38bdf8;
+}
+.exec-banner-center {
+  padding: 0 8px;
+}
+.exec-bar-bg {
+  width: 100%;
+  height: 6px;
+  border-radius: 3px;
+  background: rgba(255, 255, 255, 0.12);
+  overflow: hidden;
+}
+.exec-bar-fill {
+  height: 100%;
+  border-radius: 3px;
+  background: linear-gradient(90deg, #38bdf8, #3b82f6);
+  box-shadow: 0 0 8px #38bdf8;
+  transition: width 0.25s ease-out;
+}
+.exec-stop-btn {
+  border-color: #ef4444 !important;
+  color: #fca5a5 !important;
+  background: rgba(239, 68, 68, 0.15) !important;
+  font-size: 12px !important;
+  padding: 4px 12px !important;
+  height: 30px !important;
+}
+.exec-stop-btn:hover {
+  background: #ef4444 !important;
+  color: #fff !important;
+}
+
+/* Step Execution Highlighting & Badges */
+.step-summary {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+}
+.step-summary-title {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+.step.step-running {
+  border-color: #3b82f6 !important;
+  background: #f0f7ff !important;
+  box-shadow: 0 0 0 2px rgba(59, 130, 246, 0.25), 0 4px 12px rgba(59, 130, 246, 0.15) !important;
+}
+.step.step-done {
+  border-color: #86efac !important;
+}
+.step.step-failed {
+  border-color: #ef4444 !important;
+  background: #fef2f2 !important;
+  box-shadow: 0 0 0 2px rgba(239, 68, 68, 0.25) !important;
+}
+.step-status-tags {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+.step-running-tag {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 2px 8px;
+  border-radius: 12px;
+  background: #2563eb;
+  color: #fff;
+  font-size: 11px;
+  font-weight: 600;
+  animation: pulse-tag 1.2s infinite;
+}
+@keyframes pulse-tag {
+  0%, 100% { opacity: 1; }
+  50% { opacity: 0.75; }
+}
+.spinner-mini {
+  width: 10px;
+  height: 10px;
+  border: 2px solid rgba(255, 255, 255, 0.3);
+  border-top-color: #fff;
+  border-radius: 50%;
+  animation: spinner-rotate 0.7s linear infinite;
+}
+.step-done-tag {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 8px;
+  border-radius: 12px;
+  background: #dcfce7;
+  color: #166534;
+  font-size: 11px;
+  font-weight: 600;
+}
+.step-failed-tag {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 8px;
+  border-radius: 12px;
+  background: #fee2e2;
+  color: #991b1b;
+  font-size: 11px;
+  font-weight: 600;
+}
+
+/* Error Interruption Modal */
+.error-modal-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 1300;
+  display: grid;
+  place-items: center;
+  padding: 24px;
+  background: rgba(15, 23, 42, 0.78);
+  backdrop-filter: blur(5px);
+  animation: fade-in 0.2s ease-out;
+}
+.error-modal {
+  width: 100%;
+  max-width: 580px;
+  border-radius: 12px;
+  background: #ffffff;
+  box-shadow: 0 20px 48px rgba(15, 23, 42, 0.4);
+  overflow: hidden;
+  border: 1px solid #fee2e2;
+}
+.error-modal-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 16px 20px;
+  background: #fef2f2;
+  border-bottom: 1px solid #fecaca;
+}
+.error-modal-title {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+.error-badge-icon {
+  display: grid;
+  place-items: center;
+  width: 32px;
+  height: 32px;
+  border-radius: 50%;
+  background: #ef4444;
+  color: #ffffff;
+  font-weight: bold;
+  font-size: 16px;
+}
+.error-modal-title small {
+  color: #991b1b;
+  font: 9px "JetBrains Mono";
+  letter-spacing: 0.08em;
+}
+.error-modal-title h2 {
+  margin: 2px 0 0;
+  font-size: 16px;
+  color: #7f1d1d;
+}
+.error-modal-body {
+  padding: 20px;
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+.error-target-card {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 10px 14px;
+  border-radius: 6px;
+  background: #f8fafc;
+  border: 1px solid #e2e8f0;
+}
+.error-target-item {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  font-size: 12px;
+}
+.error-target-item span {
+  color: #64748b;
+}
+.error-target-item b {
+  color: #1e293b;
+}
+.error-target-item code {
+  color: #b91c1c;
+  background: #fee2e2;
+  padding: 2px 6px;
+  border-radius: 4px;
+  font-family: "JetBrains Mono";
+}
+.error-message-box {
+  padding: 12px 14px;
+  border-radius: 6px;
+  background: #1e293b;
+  color: #f8fafc;
+}
+.error-message-label {
+  font-size: 11px;
+  color: #94a3b8;
+  margin-bottom: 4px;
+}
+.error-message-text {
+  font-family: "JetBrains Mono";
+  font-size: 12px;
+  line-height: 1.5;
+  color: #fca5a5;
+  word-break: break-all;
+}
+.error-troubleshoot-box {
+  font-size: 12px;
+  color: #475569;
+  background: #eff6ff;
+  padding: 10px 14px;
+  border-radius: 6px;
+  border-left: 3px solid #3b82f6;
+}
+.error-troubleshoot-box ul {
+  margin: 6px 0 0;
+  padding-left: 18px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.error-modal-footer {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 10px;
+  padding: 12px 20px;
+  background: #f8fafc;
+  border-top: 1px solid #e2e8f0;
+}
+
 @media (max-width: 1050px) {
   .content {
     padding: 22px;

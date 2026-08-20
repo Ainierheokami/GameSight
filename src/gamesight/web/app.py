@@ -409,6 +409,17 @@ def run_task(task_id: str) -> dict[str, object]:
     }
 
 
+@app.get("/api/execution/status")
+def execution_status() -> dict[str, object]:
+    return {"status": script_runner.get_status().json()}
+
+
+@app.post("/api/execution/stop")
+def stop_execution() -> dict[str, object]:
+    stopped = script_runner.stop()
+    return {"stopped": stopped}
+
+
 @app.get("/api/logs")
 def get_logs(
     since_id: int = 0,

@@ -378,12 +378,49 @@ const getSavedView = (): View => {
   return "概览";
 };
 
+interface ExecutionStatus {
+  is_running: boolean;
+  runner_type: "script" | "task" | "idle";
+  target_id: string;
+  target_name: string;
+  total_steps: number;
+  current_step_index: number;
+  current_step_hint: string;
+  current_step_expr: string;
+  status: "idle" | "running" | "completed" | "failed" | "stopped";
+  error_message: string | null;
+  failed_step_index: number | null;
+  failed_step_expr: string | null;
+  started_at: number;
+  elapsed_seconds: number;
+}
+
+const emptyExecStatus: ExecutionStatus = {
+  is_running: false,
+  runner_type: "idle",
+  target_id: "",
+  target_name: "",
+  total_steps: 0,
+  current_step_index: 0,
+  current_step_hint: "",
+  current_step_expr: "",
+  status: "idle",
+  error_message: null,
+  failed_step_index: null,
+  failed_step_expr: null,
+  started_at: 0,
+  elapsed_seconds: 0,
+};
+
 export default function App() {
   const dragSourceId = useRef<string | null>(null);
   const macroState = useRef<MacroStatus["state"]>("idle");
   const importedMacroRevision = useRef<number | null>(null);
   const logScrollRef = useRef<HTMLDivElement | null>(null);
+  const prevExecStatusRef = useRef<ExecutionStatus>(emptyExecStatus);
   const [view, setView] = useState<View>(getSavedView());
+  const [execStatus, setExecStatus] = useState<ExecutionStatus>(emptyExecStatus);
+  const [showErrorModal, setShowErrorModal] = useState<boolean>(false);
   const [health, setHealth] = useState<Health | null>(null);
   const [games, setGames] = useState<Game[]>([]);
   const [scripts, setScripts] = useState<Script[]>([]);
@@ -569,6 +606,39 @@ export default function App() {
       window.clearInterval(timer);
     };
   }, [macroStatus.state]);
+
+  useEffect(() => {
+    let active = true;
+    const syncExecution = async () => {
+      try {
+        const res = await api<{ status: ExecutionStatus }>("/api/execution/status");
+        if (!active) return;
+        const s = res.status;
+        setExecStatus(s);
+        if (s.status === "failed" && s.error_message && prevExecStatusRef.current.status === "running") {
+          setShowErrorModal(true);
+        }
+        prevExecStatusRef.current = s;
+      } catch {}
+    };
+    const timer = window.setInterval(
+      () => void syncExecution(),
+      execStatus.is_running ? 300 : 1200
+    );
+    return () => {
+      active = false;
+      window.clearInterval(timer);
+    };
+  }, [execStatus.is_running]);
+
+  const stopCurrentExecution = async () => {
+    try {
+      await api("/api/execution/stop", { method: "POST" });
+      setNote("已请求中止自动化流程。");
+    } catch {
+      setNote("中止执行请求失败。");
+    }
+  };
 
   const saveGame = async (e: FormEvent) => {
     e.preventDefault();
@@ -1057,6 +1127,42 @@ export default function App() {
           </div>
         </header>
 
+        {execStatus.is_running && (
+          <div className="exec-progress-banner" aria-live="polite">
+            <div className="exec-banner-left">
+              <span className="exec-spinner" aria-hidden="true" />
+              <div className="exec-banner-info">
+                <strong>
+                  {execStatus.runner_type === "task" ? "任务流水线执行中" : "脚本正在执行"}: {execStatus.target_name}
+                </strong>
+                <span>
+                  步骤 [{execStatus.current_step_index}/{execStatus.total_steps || 1}] · {execStatus.current_step_hint}
+                  <em> ({execStatus.elapsed_seconds.toFixed(1)}s)</em>
+                </span>
+              </div>
+            </div>
+            <div className="exec-banner-center">
+              <div className="exec-bar-bg">
+                <div
+                  className="exec-bar-fill"
+                  style={{
+                    width: `${Math.min(100, Math.max(10, Math.round(((execStatus.current_step_index) / (execStatus.total_steps || 1)) * 100)))}%`,
+                  }}
+                />
+              </div>
+            </div>
+            <div className="exec-banner-right">
+              <button
+                type="button"
+                className="secondary exec-stop-btn"
+                onClick={() => void stopCurrentExecution()}
+              >
+                ⏹ 中止流程
+              </button>
+            </div>
+          </div>
+        )}
+
         {view === "概览" && (
           <div className="overview">
             <section className="stat-grid">
@@ -1527,16 +1633,33 @@ export default function App() {
                 </section>
                 <div className="step-list">
                 {script.steps.length ? (
-                  script.steps.map((step, index) => (
-                    <div className={`step ${step.kind.startsWith("input_") ? "recorded-input-step" : ""} ${dragOverStep === index ? "drop-target" : ""} ${draggingStep === index ? "dragging" : ""}`} key={step.id} onDragOver={(event) => { event.preventDefault(); event.dataTransfer.dropEffect = "move"; setDragOverStep(index); }} onDragEnd={() => { dragSourceId.current = null; setDragOverStep(null); setDraggingStep(null); }} onDrop={(event) => { event.preventDefault(); const draggedId = dragSourceId.current || event.dataTransfer.getData("text/plain"); const steps = [...script.steps]; const from = steps.findIndex((item) => item.id === draggedId); if (from >= 0 && from !== index) { const [moved] = steps.splice(from, 1); const insertAt = from < index ? index - 1 : index; steps.splice(insertAt, 0, moved); setScript({ ...script, steps }); } dragSourceId.current = null; setDragOverStep(null); setDraggingStep(null); }}>
+                  script.steps.map((step, index) => {
+                    const isExecutingThisScript = execStatus.target_id === script.id && execStatus.is_running;
+                    const isCurrentStep = isExecutingThisScript && execStatus.current_step_index === index + 1;
+                    const isCompletedStep = isExecutingThisScript && execStatus.current_step_index > index + 1;
+                    const isFailedStep = execStatus.target_id === script.id && execStatus.status === "failed" && execStatus.failed_step_index === index + 1;
+
+                    return (
+                    <div className={`step ${step.kind.startsWith("input_") ? "recorded-input-step" : ""} ${dragOverStep === index ? "drop-target" : ""} ${draggingStep === index ? "dragging" : ""} ${isCurrentStep ? "step-running" : ""} ${isCompletedStep ? "step-done" : ""} ${isFailedStep ? "step-failed" : ""}`} key={step.id} onDragOver={(event) => { event.preventDefault(); event.dataTransfer.dropEffect = "move"; setDragOverStep(index); }} onDragEnd={() => { dragSourceId.current = null; setDragOverStep(null); setDraggingStep(null); }} onDrop={(event) => { event.preventDefault(); const draggedId = dragSourceId.current || event.dataTransfer.getData("text/plain"); const steps = [...script.steps]; const from = steps.findIndex((item) => item.id === draggedId); if (from >= 0 && from !== index) { const [moved] = steps.splice(from, 1); const insertAt = from < index ? index - 1 : index; steps.splice(insertAt, 0, moved); setScript({ ...script, steps }); } dragSourceId.current = null; setDragOverStep(null); setDraggingStep(null); }}>
                       <div className="step-rail" draggable onDragStart={(event) => { event.dataTransfer.effectAllowed = "move"; if (!dragSourceId.current) { dragSourceId.current = step.id; event.dataTransfer.setData("text/plain", step.id); setDraggingStep(index); } }} aria-label={`步骤 ${index + 1}，拖动可排序`}>
                         <span className="step-grip" aria-hidden="true">⠿</span>
                         <b>{String(index + 1).padStart(2, "0")}</b>
                       </div>
                       <div className="step-main">
                         <div className="step-summary">
-                          <strong>{stepTemplate(step.kind).hint}</strong>
-                          <code>{step.kind}</code>
+                          <div className="step-summary-title">
+                            <strong>{stepTemplate(step.kind).hint}</strong>
+                            <code>{step.kind}</code>
+                          </div>
+                          <div className="step-status-tags">
+                            {isCurrentStep && (
+                              <span className="step-running-tag">
+                                <span className="spinner-mini" /> 执行中...
+                              </span>
+                            )}
+                            {isCompletedStep && <span className="step-done-tag">✓ 已执行</span>}
+                            {isFailedStep && <span className="step-failed-tag">✕ 执行中断</span>}
+                          </div>
                         </div>
                         <div className="step-fields">
                           <label className="step-kind-field">
@@ -1664,7 +1787,8 @@ export default function App() {
                         删除
                       </button>
                     </div>
-                  ))
+                  );
+                })
                 ) : (
                   <div className="step-empty">
                     <b>还没有原子动作</b>
@@ -2464,6 +2588,65 @@ export default function App() {
                   </div>
                 )}
               </div>
+            </section>
+          </div>
+        )}
+        {showErrorModal && (
+          <div className="error-modal-backdrop" role="presentation" onMouseDown={(e) => { if (e.target === e.currentTarget) setShowErrorModal(false); }}>
+            <section className="error-modal" role="dialog" aria-modal="true">
+              <header className="error-modal-header">
+                <div className="error-modal-title">
+                  <span className="error-badge-icon">✕</span>
+                  <div>
+                    <small>EXECUTION INTERRUPTED</small>
+                    <h2>自动化执行失败并中断</h2>
+                  </div>
+                </div>
+                <button type="button" className="secondary" onClick={() => setShowErrorModal(false)}>关闭</button>
+              </header>
+              <div className="error-modal-body">
+                <div className="error-target-card">
+                  <div className="error-target-item">
+                    <span>目标名称</span>
+                    <b>{execStatus.runner_type === "task" ? "任务流水线" : "功能脚本"}「{execStatus.target_name}」</b>
+                  </div>
+                  {execStatus.failed_step_index && (
+                    <div className="error-target-item">
+                      <span>失败步骤</span>
+                      <code>步骤 [{String(execStatus.failed_step_index).padStart(2, "0")}] {execStatus.failed_step_expr}</code>
+                    </div>
+                  )}
+                </div>
+
+                <div className="error-message-box">
+                  <div className="error-message-label">失败原因详情</div>
+                  <div className="error-message-text">{execStatus.error_message || "执行遇到未捕获的错误。"}</div>
+                </div>
+
+                <div className="error-troubleshoot-box">
+                  <b>💡 排查与处理建议：</b>
+                  <ul>
+                    <li>如果提示<b>“等待窗口超时”</b>：请确认游戏进程是否已被启动并拥有前台窗口。</li>
+                    <li>如果游戏以<b>管理员权限运行</b>：请以管理员身份启动命令行重新执行 <code>start_webui.bat</code>。</li>
+                    <li>如果提示<b>“可执行文件不存在”</b>：请在【游戏】页面检查启动路径是否准确。</li>
+                  </ul>
+                </div>
+              </div>
+              <footer className="error-modal-footer">
+                <button
+                  type="button"
+                  className="primary"
+                  onClick={() => {
+                    setShowErrorModal(false);
+                    switchView("日志");
+                  }}
+                >
+                  查看完整日志
+                </button>
+                <button type="button" className="secondary" onClick={() => setShowErrorModal(false)}>
+                  我知道了
+                </button>
+              </footer>
             </section>
           </div>
         )}

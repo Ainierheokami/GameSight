@@ -36,6 +36,70 @@ _KEY_NAME_TO_SCANCODE: dict[str, int] = {
 }
 
 
+import threading
+from dataclasses import asdict, dataclass
+
+
+@dataclass
+class ExecutionStatus:
+    is_running: bool = False
+    runner_type: str = "idle"  # "script" | "task" | "idle"
+    target_id: str = ""
+    target_name: str = ""
+    total_steps: int = 0
+    current_step_index: int = 0
+    current_step_hint: str = ""
+    current_step_expr: str = ""
+    status: str = "idle"  # "idle" | "running" | "completed" | "failed" | "stopped"
+    error_message: str | None = None
+    failed_step_index: int | None = None
+    failed_step_expr: str | None = None
+    started_at: float = 0.0
+    elapsed_seconds: float = 0.0
+
+    def json(self) -> dict[str, Any]:
+        return {
+            "is_running": self.is_running,
+            "runner_type": self.runner_type,
+            "target_id": self.target_id,
+            "target_name": self.target_name,
+            "total_steps": self.total_steps,
+            "current_step_index": self.current_step_index,
+            "current_step_hint": self.current_step_hint,
+            "current_step_expr": self.current_step_expr,
+            "status": self.status,
+            "error_message": self.error_message,
+            "failed_step_index": self.failed_step_index,
+            "failed_step_expr": self.failed_step_expr,
+            "started_at": self.started_at,
+            "elapsed_seconds": self.elapsed_seconds,
+        }
+
+
+def _get_step_hint(step_expr: str) -> str:
+    kind, _ = _parse_step_expression(step_expr)
+    mapping = {
+        "launch_process": "🚀 启动外部程序",
+        "wait_window": "⏳ 等待窗口就绪",
+        "foreground_window": "🎯 聚焦前台窗口",
+        "press_chord": "⌨️ 快捷键组合",
+        "type_text": "💬 输入文本内容",
+        "press_scan_codes": "🔘 敲击单个按键",
+        "input_key_down": "⬇️ 长按键盘按键",
+        "input_key_up": "⬆️ 松开键盘按键",
+        "click": "🖱️ 鼠标点击坐标",
+        "input_move": "📍 鼠标移动坐标",
+        "input_mouse_down": "🔽 按住鼠标按键",
+        "input_mouse_up": "🔼 松开鼠标按键",
+        "input_scroll": "🔄 鼠标滚轮滚动",
+        "find_template": "🖼️ 图像素材匹配",
+        "wait_ocr": "🔤 OCR 文字等待",
+        "sleep": "⏱ 延时等待",
+        "capture_and_verify": "📸 画面校验记录点",
+    }
+    return mapping.get(kind, f"⚙️ {kind}")
+
+
 def _resolve_scancode(key_name: str) -> int:
     clean = key_name.strip().upper()
     if clean in _KEY_NAME_TO_SCANCODE:
@@ -166,6 +230,28 @@ class ScriptRunner:
         self._overlay = overlay
         self._profile_registry = profile_registry
         self._controller: InputController | None = None
+        self._lock = threading.Lock()
+        self._stop_event = Event()
+        self._current_status = ExecutionStatus()
+
+    def get_status(self) -> ExecutionStatus:
+        with self._lock:
+            if self._current_status.is_running:
+                self._current_status.elapsed_seconds = round(time.time() - self._current_status.started_at, 1)
+            return self._current_status
+
+    def stop(self) -> bool:
+        with self._lock:
+            self._stop_event.set()
+            if self._current_status.is_running:
+                self._current_status.is_running = False
+                self._current_status.status = "stopped"
+                self._current_status.error_message = "执行已被用户手动中止。"
+                log_service.warn("SCRIPT", "自动化执行流程已被用户手动中止。")
+                if self._overlay:
+                    self._overlay.write("已中止执行")
+                return True
+            return False
 
     def _get_controller(self) -> InputController:
         if self._controller is None:
@@ -178,7 +264,8 @@ class ScriptRunner:
         game: Any | None = None,
         stop_event: Event | None = None,
     ) -> bool:
-        if stop_event and stop_event.is_set():
+        evt = stop_event or self._stop_event
+        if evt.is_set():
             return False
 
         kind, params = _parse_step_expression(step_expr)
@@ -213,7 +300,7 @@ class ScriptRunner:
             log_service.info("SCRIPT", f"等待窗口就绪: 目标进程「{proc_name or '当前'}」(超时 {timeout:.1f} 秒)")
             start_t = time.monotonic()
             while time.monotonic() - start_t < timeout:
-                if stop_event and stop_event.is_set():
+                if evt.is_set():
                     return False
                 if proc_name:
                     hwnd = _find_window_by_process(proc_name)
@@ -222,8 +309,7 @@ class ScriptRunner:
                         log_service.info("SCRIPT", f"窗口已就绪并置顶: [{hwnd}] (进程: {proc_name})")
                         return True
                 time.sleep(0.5)
-            log_service.warn("SCRIPT", f"等待窗口超时 ({timeout:.1f} 秒): {proc_name}")
-            return True
+            raise TimeoutError(f"等待目标进程「{proc_name or '游戏'}」窗口超时（{timeout:.1f} 秒），未检测到可见主窗口。请检查游戏是否已运行或具有管理员权限。")
 
         elif kind == "launch_process":
             import subprocess
@@ -237,17 +323,18 @@ class ScriptRunner:
                     args = game.launch_args
                 if not cwd and getattr(game, "launch_cwd", None):
                     cwd = game.launch_cwd
-            if executable:
-                exe_p = Path(executable)
-                work_dir = Path(cwd) if cwd else exe_p.parent
-                cmd = [str(exe_p)] + (args.split() if args else [])
-                log_service.info("SCRIPT", f"启动程序: {' '.join(cmd)} (工作目录: {work_dir})")
-                try:
-                    subprocess.Popen(cmd, cwd=str(work_dir) if work_dir.is_dir() else None)
-                except Exception as e:
-                    log_service.error("SCRIPT", f"启动程序失败: {e}")
-            else:
-                log_service.warn("SCRIPT", "启动进程步骤未指定路径，且所属游戏无启动配置。")
+            if not executable:
+                raise ValueError("启动进程步骤未指定路径，且所属游戏档案中未配置启动项。")
+            exe_p = Path(executable)
+            if not exe_p.is_file():
+                raise FileNotFoundError(f"可执行文件不存在: {executable}")
+            work_dir = Path(cwd) if cwd else exe_p.parent
+            cmd = [str(exe_p)] + (args.split() if args else [])
+            log_service.info("SCRIPT", f"启动程序: {' '.join(cmd)} (工作目录: {work_dir})")
+            try:
+                subprocess.Popen(cmd, cwd=str(work_dir) if work_dir.is_dir() else None)
+            except Exception as e:
+                raise RuntimeError(f"启动程序失败: {e}") from e
             return True
 
         elif kind == "capture_and_verify":
@@ -293,7 +380,7 @@ class ScriptRunner:
             log_service.info("SCRIPT", f"延时等待: {secs:.2f} 秒")
             end_t = time.monotonic() + secs
             while time.monotonic() < end_t:
-                if stop_event and stop_event.is_set():
+                if evt.is_set():
                     return False
                 time.sleep(min(0.05, max(0.001, end_t - time.monotonic())))
             return True
@@ -361,21 +448,63 @@ class ScriptRunner:
     ) -> bool:
         resolved_game = _resolve_game_for_script(script, game, self._profile_registry)
         game_desc = f" (所属游戏: {resolved_game.name})" if resolved_game else ""
+        evt = stop_event or self._stop_event
+        evt.clear()
+
+        with self._lock:
+            self._current_status = ExecutionStatus(
+                is_running=True,
+                runner_type="script",
+                target_id=script.id,
+                target_name=script.name,
+                total_steps=len(script.steps),
+                current_step_index=0,
+                status="running",
+                started_at=time.time(),
+            )
+
         log_service.info("SCRIPT", f"====== 开始执行脚本「{script.name}」{game_desc}({len(script.steps)} 个动作) ======")
         if self._overlay:
             self._overlay.write(f"正在执行: {script.name}")
+
         for idx, step_expr in enumerate(script.steps, 1):
-            if stop_event and stop_event.is_set():
+            if evt.is_set():
+                with self._lock:
+                    self._current_status.is_running = False
+                    self._current_status.status = "stopped"
+                    self._current_status.error_message = "执行已被用户手动中止。"
+                    self._current_status.elapsed_seconds = round(time.time() - self._current_status.started_at, 1)
                 log_service.warn("SCRIPT", f"脚本「{script.name}」已由用户中止。")
                 return False
+
+            with self._lock:
+                self._current_status.current_step_index = idx
+                self._current_status.current_step_expr = step_expr
+                self._current_status.current_step_hint = _get_step_hint(step_expr)
+                self._current_status.elapsed_seconds = round(time.time() - self._current_status.started_at, 1)
+
             log_service.debug("SCRIPT", f"[{idx:02d}/{len(script.steps):02d}] {step_expr}")
             try:
-                self.execute_step(step_expr, game=resolved_game, stop_event=stop_event)
+                self.execute_step(step_expr, game=resolved_game, stop_event=evt)
             except Exception as e:
-                log_service.error("SCRIPT", f"步骤 [{idx}] 执行失败: {e}", {"step": step_expr, "error": str(e)})
+                err_text = str(e)
+                with self._lock:
+                    self._current_status.is_running = False
+                    self._current_status.status = "failed"
+                    self._current_status.failed_step_index = idx
+                    self._current_status.failed_step_expr = step_expr
+                    self._current_status.error_message = err_text
+                    self._current_status.elapsed_seconds = round(time.time() - self._current_status.started_at, 1)
+                log_service.error("SCRIPT", f"步骤 [{idx}] 执行失败: {err_text}", {"step": step_expr, "error": err_text})
                 if self._overlay:
-                    self._overlay.write(f"执行失败: {script.name}")
+                    self._overlay.write(f"执行中断: {script.name}")
                 return False
+
+        with self._lock:
+            self._current_status.is_running = False
+            self._current_status.status = "completed"
+            self._current_status.elapsed_seconds = round(time.time() - self._current_status.started_at, 1)
+
         log_service.info("SCRIPT", f"====== 脚本「{script.name}」全部动作执行完成 ======")
         if self._overlay:
             self._overlay.write(f"已完成: {script.name}")
@@ -387,6 +516,22 @@ class ScriptRunner:
         scripts_map: dict[str, ScriptProfile],
         stop_event: Event | None = None,
     ) -> bool:
+        evt = stop_event or self._stop_event
+        evt.clear()
+        active_items = [item for item in task.scripts if (item.get("enabled", True) if isinstance(item, dict) else True)]
+
+        with self._lock:
+            self._current_status = ExecutionStatus(
+                is_running=True,
+                runner_type="task",
+                target_id=task.id,
+                target_name=task.name,
+                total_steps=len(active_items),
+                current_step_index=0,
+                status="running",
+                started_at=time.time(),
+            )
+
         log_service.info("TASK", f"====== 开始执行任务流水线「{task.name}」({len(task.scripts)} 个步骤) ======")
         if self._overlay:
             self._overlay.write(f"流水线启动: {task.name}")
@@ -394,14 +539,23 @@ class ScriptRunner:
         game = None
         if task.game_id:
             try:
-                from gamesight.profiles import profile_registry
-                profile_registry.ensure_defaults()
-                game = next((g for g in profile_registry.games() if g.id == task.game_id), None)
+                registry = self._profile_registry
+                if registry is None:
+                    from gamesight.profiles import profile_registry
+                    registry = profile_registry
+                registry.ensure_defaults()
+                game = next((g for g in registry.games() if g.id == task.game_id), None)
             except Exception:
                 pass
 
+        step_counter = 0
         for idx, item in enumerate(task.scripts, 1):
-            if stop_event and stop_event.is_set():
+            if evt.is_set():
+                with self._lock:
+                    self._current_status.is_running = False
+                    self._current_status.status = "stopped"
+                    self._current_status.error_message = "执行已被用户手动中止。"
+                    self._current_status.elapsed_seconds = round(time.time() - self._current_status.started_at, 1)
                 log_service.warn("TASK", f"任务「{task.name}」已中止。")
                 return False
             script_id = item.get("script_id") if isinstance(item, dict) else str(item)
@@ -413,10 +567,23 @@ class ScriptRunner:
             if not script:
                 log_service.warn("TASK", f"流水线步骤 [{idx:02d}] 引用了不存在的脚本: {script_id}")
                 continue
-            success = self.run_script(script, game=game, stop_event=stop_event)
+
+            step_counter += 1
+            with self._lock:
+                self._current_status.current_step_index = step_counter
+                self._current_status.current_step_hint = f"执行脚本「{script.name}」"
+                self._current_status.current_step_expr = script.id
+                self._current_status.elapsed_seconds = round(time.time() - self._current_status.started_at, 1)
+
+            success = self.run_script(script, game=game, stop_event=evt)
             if not success:
                 log_service.error("TASK", f"任务流水线「{task.name}」在步骤 [{idx}] 失败并终止。")
                 return False
+
+        with self._lock:
+            self._current_status.is_running = False
+            self._current_status.status = "completed"
+            self._current_status.elapsed_seconds = round(time.time() - self._current_status.started_at, 1)
 
         log_service.info("TASK", f"====== 任务流水线「{task.name}」全部步骤执行成功 ======")
         if self._overlay:
