@@ -173,3 +173,26 @@ def test_macro_steps_endpoint_exports_the_latest_recording() -> None:
         }
     finally:
         web_app.macro_runtime = original
+
+
+def test_run_script_and_run_task_endpoints(tmp_path) -> None:
+    original = web_app.profile_registry
+    registry = ProfileRegistry(tmp_path / "local.games.json", tmp_path / "local.tasks.json", tmp_path / "local.scripts.json")
+    registry.ensure_defaults()
+    web_app.profile_registry = registry
+    try:
+        script_res = client.post("/api/scripts/browser-baidu-script/run")
+        assert script_res.status_code == 200
+        assert script_res.json()["success"] is True
+        assert script_res.json()["step_count"] == 5
+
+        task_res = client.post("/api/tasks/browser-baidu/run")
+        assert task_res.status_code == 200
+        assert task_res.json()["success"] is True
+        assert task_res.json()["script_count"] == 1
+
+        assert client.post("/api/scripts/nonexistent/run").status_code == 404
+        assert client.post("/api/tasks/nonexistent/run").status_code == 404
+    finally:
+        web_app.profile_registry = original
+

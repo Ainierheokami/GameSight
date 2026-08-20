@@ -25,13 +25,25 @@ type ApiScript = {
 type Step = { id: string; kind: string; params: Record<string, string> };
 type Script = Omit<ApiScript, "steps"> & { steps: Step[] };
 
+export type PipelineStepItem = {
+  script_id: string;
+  enabled: boolean;
+};
+
+const normalizePipelineItem = (item: string | PipelineStepItem): PipelineStepItem => {
+  if (typeof item === "string") {
+    return { script_id: item, enabled: true };
+  }
+  return { script_id: item.script_id, enabled: item.enabled !== false };
+};
+
 type ApiTask = {
   id: string;
   game_id: string;
   name: string;
   description: string;
   enabled: boolean;
-  scripts: string[];
+  scripts: (string | PipelineStepItem)[];
   steps?: string[];
   scope: "global" | "game";
 };
@@ -561,9 +573,20 @@ export default function App() {
     if (!scriptId) return;
     setTask((current) => ({
       ...current,
-      scripts: [...current.scripts, scriptId],
+      scripts: [...current.scripts, { script_id: scriptId, enabled: true }],
     }));
     setPipelineScriptToAdd("");
+  };
+
+  const togglePipelineStep = (index: number, enabled: boolean) => {
+    setTask((current) => ({
+      ...current,
+      scripts: current.scripts.map((item, i) => {
+        if (i !== index) return item;
+        const norm = normalizePipelineItem(item);
+        return { ...norm, enabled };
+      }),
+    }));
   };
 
   const movePipelineScript = (index: number, direction: -1 | 1) => {
@@ -590,8 +613,37 @@ export default function App() {
     }
   };
 
-  const totalTaskActions = task.scripts.reduce((acc, sid) => {
-    const s = scripts.find((item) => item.id === sid);
+  const runSingleScript = async (scriptId: string, scriptName: string) => {
+    try {
+      setNote(`正在执行脚本「${scriptName}」...`);
+      const res = await api<{ success: boolean; name: string; step_count: number }>(
+        `/api/scripts/${encodeURIComponent(scriptId)}/run`,
+        { method: "POST" }
+      );
+      setNote(`脚本「${res.name}」已执行完毕（包含 ${res.step_count} 个动作）。`);
+    } catch {
+      setNote(`执行脚本「${scriptName}」失败，请检查服务状态。`);
+    }
+  };
+
+  const runTaskPipeline = async (taskId: string, taskName: string) => {
+    try {
+      setNote(`正在执行任务流水线「${taskName}」...`);
+      const res = await api<{ success: boolean; name: string; script_count: number }>(
+        `/api/tasks/${encodeURIComponent(taskId)}/run`,
+        { method: "POST" }
+      );
+      setNote(`任务流水线「${res.name}」已触发执行（共包含 ${res.script_count} 个脚本）。`);
+    } catch {
+      setNote(`执行任务流水线「${taskName}」失败，请检查服务状态。`);
+    }
+  };
+
+  const normalizedPipeline = task.scripts.map(normalizePipelineItem);
+  const enabledPipelineCount = normalizedPipeline.filter((item) => item.enabled).length;
+  const totalTaskActions = normalizedPipeline.reduce((acc, item) => {
+    if (!item.enabled) return acc;
+    const s = scripts.find((script) => script.id === item.script_id);
     return acc + (s ? s.steps.length : 0);
   }, 0);
 
@@ -880,16 +932,27 @@ export default function App() {
                   <small>SCRIPT FLOW</small>
                   <h2>{script.name || "新建脚本"}</h2>
                 </div>
-                <label className="switch">
-                  <input
-                    type="checkbox"
-                    checked={script.enabled}
-                    onChange={(e) =>
-                      setScript({ ...script, enabled: e.target.checked })
-                    }
-                  />
-                  启用
-                </label>
+                <div className="editor-title-actions">
+                  {script.id && script.steps.length > 0 && (
+                    <button
+                      type="button"
+                      className="secondary run-script-btn"
+                      onClick={() => void runSingleScript(script.id, script.name || script.id)}
+                    >
+                      ▶ 执行此脚本
+                    </button>
+                  )}
+                  <label className="switch">
+                    <input
+                      type="checkbox"
+                      checked={script.enabled}
+                      onChange={(e) =>
+                        setScript({ ...script, enabled: e.target.checked })
+                      }
+                    />
+                    启用
+                  </label>
+                </div>
               </div>
               <div className="form-grid">
                 <label>脚本分类<select value={script.scope} onChange={(e) => setScript({ ...script, scope: e.target.value as Script["scope"], game_id: e.target.value === "global" ? "" : games[0]?.id || "" })}><option value="global">通用脚本（不绑定游戏）</option><option value="game">游戏专用脚本</option></select></label>
@@ -1267,48 +1330,62 @@ export default function App() {
                     <small>PIPELINE COMPOSITION</small>
                     <div>
                       <h3>脚本流水线</h3>
-                      <span>{task.scripts.length} 个功能脚本 · 共 {totalTaskActions} 个原子动作</span>
+                      <span>
+                        已启用 {enabledPipelineCount} / {task.scripts.length} 个脚本 · 共 {totalTaskActions} 个原子动作
+                      </span>
                     </div>
                   </div>
-                  <div className="pipeline-add">
-                    <select
-                      aria-label="选择要加入流水线的脚本"
-                      value={pipelineScriptToAdd}
-                      onChange={(e) => setPipelineScriptToAdd(e.target.value)}
-                    >
-                      <option value="">选择要追加的脚本…</option>
-                      {scripts
-                        .filter((s) => task.scope === "global" || s.scope === "global" || s.game_id === task.game_id)
-                        .map((s) => (
-                          <option key={s.id} value={s.id}>
-                            {s.name} ({s.steps.length} 动作)
-                          </option>
-                        ))}
-                    </select>
-                    <button
-                      type="button"
-                      disabled={!pipelineScriptToAdd}
-                      onClick={() => addScriptToPipeline(pipelineScriptToAdd)}
-                    >
-                      + 加入流水线
-                    </button>
+                  <div className="pipeline-actions">
+                    {task.id && task.scripts.length > 0 && (
+                      <button
+                        type="button"
+                        className="pipeline-run-all-btn"
+                        onClick={() => void runTaskPipeline(task.id, task.name || task.id)}
+                      >
+                        ▶ 运行整条流水线
+                      </button>
+                    )}
+                    <div className="pipeline-add">
+                      <select
+                        aria-label="选择要加入流水线的脚本"
+                        value={pipelineScriptToAdd}
+                        onChange={(e) => setPipelineScriptToAdd(e.target.value)}
+                      >
+                        <option value="">选择要追加的脚本…</option>
+                        {scripts
+                          .filter((s) => task.scope === "global" || s.scope === "global" || s.game_id === task.game_id)
+                          .map((s) => (
+                            <option key={s.id} value={s.id}>
+                              {s.name} ({s.steps.length} 动作)
+                            </option>
+                          ))}
+                      </select>
+                      <button
+                        type="button"
+                        disabled={!pipelineScriptToAdd}
+                        onClick={() => addScriptToPipeline(pipelineScriptToAdd)}
+                      >
+                        + 加入流水线
+                      </button>
+                    </div>
                   </div>
                 </div>
 
                 <div className="pipeline-list">
                   {task.scripts.length ? (
-                    task.scripts.map((scriptId, index) => {
-                      const matched = scripts.find((s) => s.id === scriptId);
+                    task.scripts.map((rawItem, index) => {
+                      const item = normalizePipelineItem(rawItem);
+                      const matched = scripts.find((s) => s.id === item.script_id);
                       return (
-                        <div className="pipeline-step-card" key={`${scriptId}-${index}`}>
+                        <div className={`pipeline-step-card ${!item.enabled ? "disabled" : ""}`} key={`${item.script_id}-${index}`}>
                           <div className="pipeline-step-order">
                             <span>STEP</span>
                             <b>{String(index + 1).padStart(2, "0")}</b>
                           </div>
                           <div className="pipeline-step-body">
                             <div className="pipeline-step-title">
-                              <strong>{matched?.name || scriptId}</strong>
-                              <code>{scriptId}</code>
+                              <strong>{matched?.name || item.script_id}</strong>
+                              <code>{item.script_id}</code>
                               {matched ? (
                                 <span className="pipeline-tag">
                                   {matched.scope === "global" ? "通用" : games.find((g) => g.id === matched.game_id)?.name || matched.game_id}
@@ -1316,20 +1393,40 @@ export default function App() {
                               ) : (
                                 <span className="pipeline-tag warning">脚本已丢失</span>
                               )}
+                              {!item.enabled && <span className="pipeline-tag skipped">已跳过</span>}
                             </div>
                             <p>{matched?.description || "暂无描述"}</p>
                             <div className="pipeline-step-meta">
                               <span>包含 <b>{matched?.steps.length ?? 0}</b> 个原子动作</span>
-                              <button
-                                type="button"
-                                className="link-btn"
-                                onClick={() => jumpToScript(scriptId)}
-                              >
-                                编辑该脚本 →
-                              </button>
+                              {matched && (
+                                <button
+                                  type="button"
+                                  className="link-btn"
+                                  onClick={() => jumpToScript(item.script_id)}
+                                >
+                                  编辑该脚本 →
+                                </button>
+                              )}
                             </div>
                           </div>
                           <div className="pipeline-step-ctrls">
+                            <label className="pipeline-step-toggle" title={item.enabled ? "点击在流水线中跳过此脚本" : "点击在流水线中启用此脚本"}>
+                              <input
+                                type="checkbox"
+                                checked={item.enabled}
+                                onChange={(e) => togglePipelineStep(index, e.target.checked)}
+                              />
+                              <span>{item.enabled ? "启用" : "跳过"}</span>
+                            </label>
+                            <button
+                              type="button"
+                              className="icon-btn run-btn"
+                              title="独立执行此脚本"
+                              disabled={!matched}
+                              onClick={() => void runSingleScript(item.script_id, matched?.name || item.script_id)}
+                            >
+                              ▶
+                            </button>
                             <button
                               type="button"
                               className="secondary icon-btn"

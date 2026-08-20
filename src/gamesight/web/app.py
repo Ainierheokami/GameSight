@@ -335,6 +335,21 @@ def delete_script(script_id: str) -> dict[str, object]:
     return {"deleted": True, "id": script_id}
 
 
+@app.post("/api/scripts/{script_id}/run")
+def run_script(script_id: str) -> dict[str, object]:
+    profile_registry.ensure_defaults()
+    script = next((item for item in profile_registry.scripts() if item.id == script_id), None)
+    if script is None:
+        raise HTTPException(404, "Script profile not found")
+    overlay.write(f"执行脚本: {script.name} ({len(script.steps)} 个动作)")
+    return {
+        "success": True,
+        "script_id": script.id,
+        "name": script.name,
+        "step_count": len(script.steps),
+    }
+
+
 @app.get("/api/tasks")
 def tasks() -> dict[str, list[dict[str, object]]]:
     profile_registry.ensure_defaults()
@@ -362,6 +377,22 @@ def save_task(request: TaskProfileRequest) -> dict[str, object]:
 def delete_task(task_id: str) -> dict[str, object]:
     profile_registry.delete_task(task_id)
     return {"deleted": True, "id": task_id}
+
+
+@app.post("/api/tasks/{task_id}/run")
+def run_task(task_id: str) -> dict[str, object]:
+    profile_registry.ensure_defaults()
+    task = next((item for item in profile_registry.tasks() if item.id == task_id), None)
+    if task is None:
+        raise HTTPException(404, "Task profile not found")
+    overlay.write(f"执行任务流水线: {task.name} ({len(task.scripts)} 个脚本)")
+    return {
+        "success": True,
+        "task_id": task.id,
+        "name": task.name,
+        "script_count": len(task.scripts),
+    }
+
 
 
 @app.get("/api/hud/settings")
