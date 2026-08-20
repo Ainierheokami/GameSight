@@ -27,26 +27,35 @@ def test_favicon_is_served_for_the_built_webui() -> None:
 
 def test_dashboard_and_profile_endpoints_seed_the_acceptance_task(tmp_path) -> None:
     original = web_app.profile_registry
-    web_app.profile_registry = ProfileRegistry(tmp_path / "local.games.json", tmp_path / "local.tasks.json")
+    web_app.profile_registry = ProfileRegistry(tmp_path / "local.games.json", tmp_path / "local.tasks.json", tmp_path / "local.scripts.json")
     try:
         assert client.get("/").status_code == 200
         assert "root" in client.get("/").text
         assert client.get("/api/games").json()["games"][0]["id"] == "test"
+        assert client.get("/api/scripts").json()["scripts"][0]["id"] == "browser-baidu-script"
         assert client.get("/api/tasks").json()["tasks"][0]["id"] == "browser-baidu"
+        assert client.get("/api/tasks").json()["tasks"][0]["scripts"] == ["browser-baidu-script"]
     finally:
         web_app.profile_registry = original
 
 
 def test_profile_endpoints_save_user_configuration(tmp_path) -> None:
     original = web_app.profile_registry
-    web_app.profile_registry = ProfileRegistry(tmp_path / "local.games.json", tmp_path / "local.tasks.json")
+    web_app.profile_registry = ProfileRegistry(tmp_path / "local.games.json", tmp_path / "local.tasks.json", tmp_path / "local.scripts.json")
     try:
         client.get("/api/games")
         game = client.put("/api/games", json={"id": "demo", "name": "Demo Game", "process_name": "demo.exe", "assets_dir": "games/demo/assets"})
-        task = client.put("/api/tasks", json={"id": "daily", "game_id": "demo", "name": "Daily run", "description": "demo", "enabled": True, "steps": ["capture"]})
+        script = client.put("/api/scripts", json={"id": "login-flow", "game_id": "demo", "name": "Login Flow", "description": "demo script", "enabled": True, "steps": ["launch_process", "click"]})
+        task = client.put("/api/tasks", json={"id": "daily", "game_id": "demo", "name": "Daily run", "description": "demo", "enabled": True, "scripts": ["login-flow"]})
         assert game.status_code == 200
+        assert script.status_code == 200
+        assert script.json()["script"]["id"] == "login-flow"
         assert task.status_code == 200
         assert task.json()["task"]["game_id"] == "demo"
+        assert task.json()["task"]["scripts"] == ["login-flow"]
+
+        assert client.delete("/api/scripts/login-flow").status_code == 200
+        assert client.delete("/api/tasks/daily").status_code == 200
     finally:
         web_app.profile_registry = original
 
@@ -54,7 +63,7 @@ def test_profile_endpoints_save_user_configuration(tmp_path) -> None:
 def test_asset_library_lists_serves_uploads_and_deletes_game_images(tmp_path) -> None:
     original = web_app.profile_registry
     assets_dir = tmp_path / "demo-assets"
-    web_app.profile_registry = ProfileRegistry(tmp_path / "local.games.json", tmp_path / "local.tasks.json")
+    web_app.profile_registry = ProfileRegistry(tmp_path / "local.games.json", tmp_path / "local.tasks.json", tmp_path / "local.scripts.json")
     try:
         client.get("/api/games")
         game = client.put(

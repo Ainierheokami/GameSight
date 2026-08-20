@@ -13,7 +13,7 @@ type Game = {
   launch_cwd: string;
   launch_wait_seconds: number;
 };
-type ApiTask = {
+type ApiScript = {
   id: string;
   game_id: string;
   name: string;
@@ -23,7 +23,20 @@ type ApiTask = {
   scope: "global" | "game";
 };
 type Step = { id: string; kind: string; params: Record<string, string> };
-type Task = Omit<ApiTask, "steps"> & { steps: Step[] };
+type Script = Omit<ApiScript, "steps"> & { steps: Step[] };
+
+type ApiTask = {
+  id: string;
+  game_id: string;
+  name: string;
+  description: string;
+  enabled: boolean;
+  scripts: string[];
+  steps?: string[];
+  scope: "global" | "game";
+};
+type Task = ApiTask;
+
 type Source = {
   id: string;
   label: string;
@@ -58,12 +71,14 @@ type HudSettings = {
   background_opacity: number;
   blur_strength: number;
 };
-type View = "概览" | "游戏" | "任务" | "进程" | "工具";
+type View = "概览" | "游戏" | "脚本" | "任务" | "进程" | "工具";
+
 const api = async <T,>(url: string, init?: RequestInit) => {
   const r = await fetch(url, init);
   if (!r.ok) throw Error(await r.text());
   return r.json() as Promise<T>;
 };
+
 const blankGame = (): Game => ({
   id: "",
   name: "",
@@ -74,7 +89,8 @@ const blankGame = (): Game => ({
   launch_cwd: "",
   launch_wait_seconds: 8,
 });
-const blankTask = (): Task => ({
+
+const blankScript = (): Script => ({
   id: "",
   game_id: "test",
   name: "",
@@ -83,6 +99,18 @@ const blankTask = (): Task => ({
   scope: "game",
   steps: [],
 });
+
+const blankTask = (): Task => ({
+  id: "",
+  game_id: "test",
+  name: "",
+  description: "",
+  enabled: true,
+  scope: "game",
+  scripts: [],
+  steps: [],
+});
+
 const stepTemplates = [
   {
     id: "launch_process",
@@ -125,13 +153,48 @@ const stepTemplates = [
   { id: "sleep", hint: "延时", fields: [["seconds", "等待秒数", "1"]] },
   { id: "custom", hint: "自定义调用", fields: [["expression", "英文调用", "tool_name(argument=\"value\")"]] },
 ];
+
 const stepTemplate = (kind: string) => stepTemplates.find((item) => item.id === kind) || stepTemplates.at(-1)!;
 const newStep = (kind = "wait_window"): Step => ({ id: `${Date.now()}-${Math.random()}`, kind, params: Object.fromEntries(stepTemplate(kind).fields.map(([name]) => [name, ""])) });
-const decodeStep = (value: string): Step => { const match = value.match(/^(\w+)\((.*)\)$/); const kind = match && stepTemplates.some((item) => item.id === match[1]) ? match[1] : "custom"; const step = newStep(kind); if (kind === "custom") return { ...step, params: { expression: value } }; for (const [, key, quoted, bare] of match![2].matchAll(/(\w+)=(?:"([^"]*)"|([^,)]*))/g)) step.params[key] = (quoted ?? bare ?? "").trim(); return step; };
+const decodeStep = (value: string): Step => {
+  const match = value.match(/^(\w+)\((.*)\)$/);
+  const kind = match && stepTemplates.some((item) => item.id === match[1]) ? match[1] : "custom";
+  const step = newStep(kind);
+  if (kind === "custom") return { ...step, params: { expression: value } };
+  for (const [, key, quoted, bare] of match![2].matchAll(/(\w+)=(?:"([^"]*)"|([^,)]*))/g)) step.params[key] = (quoted ?? bare ?? "").trim();
+  return step;
+};
 const numericStepFields = new Set(["x", "y", "dx", "dy", "scan_code", "confidence"]);
 const encodeStep = (step: Step) => step.kind === "custom" ? step.params.expression || "" : `${step.kind}(${stepTemplate(step.kind).fields.map(([key]) => `${key}=${key.includes("seconds") || numericStepFields.has(key) ? (step.params[key] || "0") : `"${step.params[key] || ""}"`}`).join(", ")})`;
-const fromApiTask = (task: ApiTask): Task => ({ ...task, scope: task.scope || "game", steps: task.steps.map(decodeStep) });
-const toApiTask = (task: Task): ApiTask => ({ ...task, steps: task.steps.map(encodeStep) });
+const fromApiScript = (script: ApiScript): Script => ({ ...script, scope: script.scope || "game", steps: (script.steps || []).map(decodeStep) });
+const toApiScript = (script: Script): ApiScript => ({ ...script, steps: script.steps.map(encodeStep) });
+
+const formatKeyboardChord = (e: React.KeyboardEvent): string | null | "clear" | "cancel" => {
+  if (e.key === "Escape") return "cancel";
+  if ((e.key === "Backspace" || e.key === "Delete") && !e.ctrlKey && !e.altKey && !e.shiftKey && !e.metaKey) {
+    return "clear";
+  }
+  const isModifier = ["Control", "Shift", "Alt", "Meta"].includes(e.key);
+  if (isModifier) return null;
+
+  const parts: string[] = [];
+  if (e.ctrlKey) parts.push("Ctrl");
+  if (e.altKey) parts.push("Alt");
+  if (e.shiftKey) parts.push("Shift");
+  if (e.metaKey) parts.push("Win");
+
+  let mainKey = e.key;
+  if (mainKey === " ") mainKey = "Space";
+  else if (mainKey === "ArrowUp") mainKey = "Up";
+  else if (mainKey === "ArrowDown") mainKey = "Down";
+  else if (mainKey === "ArrowLeft") mainKey = "Left";
+  else if (mainKey === "ArrowRight") mainKey = "Right";
+  else if (mainKey.length === 1) mainKey = mainKey.toUpperCase();
+
+  parts.push(mainKey);
+  return parts.join("+");
+};
+
 const emptyMacroStatus: MacroStatus = {
   state: "idle",
   event_count: 0,
@@ -141,6 +204,7 @@ const emptyMacroStatus: MacroStatus = {
   hotkeys: { record: "F8", play: "F9", stop: "F10" },
   error: null,
 };
+
 const formatDuration = (milliseconds: number) => {
   const totalSeconds = milliseconds / 1000;
   return totalSeconds < 60
@@ -148,43 +212,87 @@ const formatDuration = (milliseconds: number) => {
     : `${Math.floor(totalSeconds / 60)}:${String(Math.floor(totalSeconds % 60)).padStart(2, "0")}`;
 };
 
+const getSavedView = (): View => {
+  try {
+    const saved = localStorage.getItem("gamesight_active_view");
+    if (saved && ["概览", "游戏", "脚本", "任务", "进程", "工具"].includes(saved)) {
+      return saved as View;
+    }
+  } catch {}
+  return "概览";
+};
+
 export default function App() {
   const dragSourceId = useRef<string | null>(null);
   const macroState = useRef<MacroStatus["state"]>("idle");
   const importedMacroRevision = useRef<number | null>(null);
-  const [view, setView] = useState<View>("概览"),
-    [health, setHealth] = useState<Health | null>(null),
-    [games, setGames] = useState<Game[]>([]),
-    [tasks, setTasks] = useState<Task[]>([]),
-    [sources, setSources] = useState<Source[]>([]),
-    [selected, setSelected] = useState<Source | null>(null),
-    [hudTarget, setHudTarget] = useState<number | null>(null),
-    [captureFps, setCaptureFps] = useState(30),
-    [note, setNote] = useState("正在连接本地服务。"),
-    [preview, setPreview] = useState(""),
-    [game, setGame] = useState<Game>(blankGame()),
-    [task, setTask] = useState<Task>(blankTask()),
-    [assets, setAssets] = useState<Asset[]>([]),
-    [assetGameId, setAssetGameId] = useState(""),
-    [assetLoading, setAssetLoading] = useState(false),
-    [assetPickerStep, setAssetPickerStep] = useState<number | null>(null),
-    [dragOverStep, setDragOverStep] = useState<number | null>(null),
-    [draggingStep, setDraggingStep] = useState<number | null>(null),
-    [macroStatus, setMacroStatus] = useState<MacroStatus>(emptyMacroStatus),
-    [osd, setOsd] = useState<Osd>({
-      process_name: "msedge.exe",
-      backend: "d3d11",
-      enabled: false,
-      label: "",
-    }),
-    [hud, setHud] = useState<HudSettings>({
-      width: 340,
-      height: 104,
-      font_size: 16,
-      acrylic_opacity: 10,
-      background_opacity: 78,
-      blur_strength: 1,
-    });
+  const [view, setView] = useState<View>(getSavedView());
+  const [health, setHealth] = useState<Health | null>(null);
+  const [games, setGames] = useState<Game[]>([]);
+  const [scripts, setScripts] = useState<Script[]>([]);
+  const [script, setScript] = useState<Script>(blankScript());
+  const [tasks, setTasks] = useState<Task[]>([]);
+  const [task, setTask] = useState<Task>(blankTask());
+  const [pipelineScriptToAdd, setPipelineScriptToAdd] = useState<string>("");
+  const [sources, setSources] = useState<Source[]>([]);
+  const [selected, setSelected] = useState<Source | null>(null);
+  const [hudTarget, setHudTarget] = useState<number | null>(null);
+  const [captureFps, setCaptureFps] = useState(30);
+  const [note, setNote] = useState("正在连接本地服务。");
+  const [preview, setPreview] = useState("");
+  const [game, setGame] = useState<Game>(blankGame());
+  const [assets, setAssets] = useState<Asset[]>([]);
+  const [assetGameId, setAssetGameId] = useState("");
+  const [assetLoading, setAssetLoading] = useState(false);
+  const [assetPickerStep, setAssetPickerStep] = useState<number | null>(null);
+  const [capturingChordStep, setCapturingChordStep] = useState<number | null>(null);
+  const [dragOverStep, setDragOverStep] = useState<number | null>(null);
+  const [draggingStep, setDraggingStep] = useState<number | null>(null);
+  const [macroStatus, setMacroStatus] = useState<MacroStatus>(emptyMacroStatus);
+  const [osd, setOsd] = useState<Osd>({
+    process_name: "msedge.exe",
+    backend: "d3d11",
+    enabled: false,
+    label: "",
+  });
+  const [hud, setHud] = useState<HudSettings>({
+    width: 340,
+    height: 104,
+    font_size: 16,
+    acrylic_opacity: 10,
+    background_opacity: 78,
+    blur_strength: 1,
+  });
+
+  const switchView = (targetView: View) => {
+    setView(targetView);
+    try {
+      localStorage.setItem("gamesight_active_view", targetView);
+    } catch {}
+    if (targetView === "工具" && !assetGameId && games[0]) void loadAssets(games[0].id);
+  };
+
+  const selectGame = (item: Game) => {
+    setGame(item);
+    try {
+      localStorage.setItem("gamesight_active_game_id", item.id);
+    } catch {}
+  };
+
+  const selectScript = (item: Script) => {
+    setScript(item);
+    try {
+      localStorage.setItem("gamesight_active_script_id", item.id);
+    } catch {}
+  };
+
+  const selectTask = (item: Task) => {
+    setTask(item);
+    try {
+      localStorage.setItem("gamesight_active_task_id", item.id);
+    } catch {}
+  };
+
   const importRecordedSteps = async (expectedRevision?: number) => {
     const recorded = await api<MacroSteps>("/api/macro/steps");
     if (expectedRevision !== undefined && recorded.revision !== expectedRevision) return false;
@@ -193,27 +301,31 @@ export default function App() {
       setNote("本次录制没有可导入的输入事件。");
       return false;
     }
-    setTask((current) => ({ ...current, steps: recorded.steps.map(decodeStep) }));
+    setScript((current) => ({ ...current, steps: recorded.steps.map(decodeStep) }));
     importedMacroRevision.current = recorded.revision;
-    setNote(`已将 ${recorded.steps.length} 个录制事件导入执行步骤，可逐项修改后保存。`);
+    setNote(`已将 ${recorded.steps.length} 个录制事件导入脚本动作流，可逐项修改后保存。`);
     return true;
   };
+
   const refresh = async () => {
     try {
-      const [h, gs, ts, ps, status, overlayStatus, hudSettings, macro] =
+      const [h, gs, ss, ts, ps, status, overlayStatus, hudSettings, macro] =
         await Promise.all([
           api<Health>("/api/health"),
           api<{ games: Game[] }>("/api/games"),
-        api<{ tasks: ApiTask[] }>("/api/tasks"),
+          api<{ scripts: ApiScript[] }>("/api/scripts"),
+          api<{ tasks: ApiTask[] }>("/api/tasks"),
           api<{ processes: Source[] }>("/api/processes"),
-        api<CaptureStatus>("/api/capture/status"),
+          api<CaptureStatus>("/api/capture/status"),
           api<OverlayStatus>("/api/overlay/status"),
           api<{ settings: HudSettings }>("/api/hud/settings"),
           api<MacroStatus>("/api/macro/status"),
         ]);
       setHealth(h);
       setGames(gs.games);
-      setTasks(ts.tasks.map(fromApiTask));
+      const parsedScripts = ss.scripts.map(fromApiScript);
+      setScripts(parsedScripts);
+      setTasks(ts.tasks);
       setSources(ps.processes);
       setSelected(status.selected);
       setCaptureFps(status.fps);
@@ -222,16 +334,29 @@ export default function App() {
       setMacroStatus(macro);
       macroState.current = macro.state;
       if (importedMacroRevision.current === null) importedMacroRevision.current = macro.revision;
-      if (!game.id && gs.games[0]) setGame(gs.games[0]);
-      if (!task.id && ts.tasks[0]) setTask(fromApiTask(ts.tasks[0]));
+
+      const savedGameId = localStorage.getItem("gamesight_active_game_id");
+      const matchedGame = (savedGameId && gs.games.find((g) => g.id === savedGameId)) || gs.games[0];
+      if (matchedGame) setGame(matchedGame);
+
+      const savedScriptId = localStorage.getItem("gamesight_active_script_id");
+      const matchedScript = (savedScriptId && parsedScripts.find((s) => s.id === savedScriptId)) || parsedScripts[0];
+      if (matchedScript) setScript(matchedScript);
+
+      const savedTaskId = localStorage.getItem("gamesight_active_task_id");
+      const matchedTask = (savedTaskId && ts.tasks.find((t) => t.id === savedTaskId)) || ts.tasks[0];
+      if (matchedTask) setTask(matchedTask);
+
       setNote("已同步本地配置与可见窗口。");
     } catch {
       setNote("本地服务不可用。");
     }
   };
+
   useEffect(() => {
     void refresh();
   }, []);
+
   useEffect(() => {
     let active = true;
     const syncMacro = async () => {
@@ -254,6 +379,7 @@ export default function App() {
       window.clearInterval(timer);
     };
   }, [macroStatus.state]);
+
   const saveGame = async (e: FormEvent) => {
     e.preventDefault();
     try {
@@ -268,13 +394,29 @@ export default function App() {
       setNote("保存失败：请检查游戏 ID、进程名和启动设置。");
     }
   };
+
+  const saveScript = async (e: FormEvent) => {
+    e.preventDefault();
+    try {
+      await api("/api/scripts", {
+        method: "PUT",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(toApiScript(script)),
+      });
+      await refresh();
+      setNote(`已保存脚本「${script.name}」。`);
+    } catch {
+      setNote("保存失败：请检查脚本 ID 和所属游戏。");
+    }
+  };
+
   const saveTask = async (e: FormEvent) => {
     e.preventDefault();
     try {
       await api("/api/tasks", {
         method: "PUT",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(toApiTask(task)),
+        body: JSON.stringify(task),
       });
       await refresh();
       setNote(`已保存任务「${task.name}」。`);
@@ -282,6 +424,7 @@ export default function App() {
       setNote("保存失败：任务必须关联已存在的游戏。");
     }
   };
+
   const selectSource = async (source: Source) => {
     try {
       await api(`/api/capture/source/${encodeURIComponent(source.id)}`, {
@@ -294,6 +437,7 @@ export default function App() {
       setNote("捕获源已失效，请重新扫描。");
     }
   };
+
   const launch = async () => {
     try {
       const result = await api<{ pid: number }>(
@@ -305,6 +449,7 @@ export default function App() {
       setNote("启动失败：请在游戏配置中填写存在的可执行文件路径。");
     }
   };
+
   const attachHud = async () => {
     if (!selected) return setNote("请先在进程页选择一个窗口。");
     try {
@@ -317,6 +462,7 @@ export default function App() {
       setNote("HUD 附着失败：当前捕获源必须是窗口。");
     }
   };
+
   const stopCapture = async () => {
     try {
       await api("/api/capture/stop", { method: "POST" });
@@ -327,6 +473,7 @@ export default function App() {
       setNote("关闭捕获失败。");
     }
   };
+
   const detachHud = async () => {
     try {
       await api("/api/overlay/detach", { method: "POST" });
@@ -336,7 +483,9 @@ export default function App() {
       setNote("关闭 HUD 失败。");
     }
   };
-  const addStep = (kind: string) => setTask({ ...task, steps: [...task.steps, newStep(kind)] });
+
+  const addStep = (kind: string) => setScript({ ...script, steps: [...script.steps, newStep(kind)] });
+
   const loadAssets = async (gameId: string) => {
     if (!gameId) return;
     setAssetLoading(true);
@@ -346,26 +495,29 @@ export default function App() {
       setAssetGameId(result.game_id);
     } catch {
       setAssets([]);
-      setNote("素材库读取失败：请检查游戏素材目录。" );
+      setNote("素材库读取失败：请检查游戏素材目录。");
     } finally {
       setAssetLoading(false);
     }
   };
+
   const openAssetPicker = async (index: number) => {
-    const gameId = task.scope === "game" ? task.game_id : assetGameId || games[0]?.id;
-    if (!gameId) return setNote("请先创建游戏并设置素材目录。" );
+    const gameId = script.scope === "game" ? script.game_id : assetGameId || games[0]?.id;
+    if (!gameId) return setNote("请先创建游戏并设置素材目录。");
     setAssetPickerStep(index);
     await loadAssets(gameId);
   };
+
   const chooseAsset = (asset: Asset) => {
     if (assetPickerStep === null) return;
-    setTask((current) => ({
+    setScript((current) => ({
       ...current,
       steps: current.steps.map((item, index) => index === assetPickerStep ? { ...item, params: { ...item.params, path: asset.path } } : item),
     }));
     setAssetPickerStep(null);
     setNote(`已选择素材「${asset.relative_path}」。`);
   };
+
   const uploadAsset = async (file: File | undefined) => {
     if (!file || !assetGameId) return;
     const form = new FormData();
@@ -375,9 +527,10 @@ export default function App() {
       await loadAssets(assetGameId);
       setNote(`已加入素材「${file.name}」。`);
     } catch {
-      setNote("素材上传失败：仅支持 20 MB 以内的 PNG、JPG、BMP 或 WEBP 图片，且名称不能重复。" );
+      setNote("素材上传失败：仅支持 20 MB 以内的 PNG、JPG、BMP 或 WEBP 图片，且名称不能重复。");
     }
   };
+
   const deleteAsset = async (asset: Asset) => {
     if (!assetGameId || !window.confirm(`删除素材「${asset.relative_path}」？`)) return;
     try {
@@ -385,9 +538,10 @@ export default function App() {
       await loadAssets(assetGameId);
       setNote(`已删除素材「${asset.relative_path}」。`);
     } catch {
-      setNote("素材删除失败。" );
+      setNote("素材删除失败。");
     }
   };
+
   const runMacroAction = async (path: string, successNote: string, payload?: object) => {
     try {
       const wasRecording = macroStatus.state === "recording";
@@ -402,7 +556,47 @@ export default function App() {
       setNote("宏操作不可用：请先完成录制，或等待当前操作结束。");
     }
   };
-  const nav: View[] = ["概览", "游戏", "任务", "进程", "工具"];
+
+  const addScriptToPipeline = (scriptId: string) => {
+    if (!scriptId) return;
+    setTask((current) => ({
+      ...current,
+      scripts: [...current.scripts, scriptId],
+    }));
+    setPipelineScriptToAdd("");
+  };
+
+  const movePipelineScript = (index: number, direction: -1 | 1) => {
+    const target = index + direction;
+    if (target < 0 || target >= task.scripts.length) return;
+    const nextScripts = [...task.scripts];
+    const [item] = nextScripts.splice(index, 1);
+    nextScripts.splice(target, 0, item);
+    setTask({ ...task, scripts: nextScripts });
+  };
+
+  const removePipelineScript = (index: number) => {
+    setTask({
+      ...task,
+      scripts: task.scripts.filter((_, i) => i !== index),
+    });
+  };
+
+  const jumpToScript = (scriptId: string) => {
+    const found = scripts.find((s) => s.id === scriptId);
+    if (found) {
+      selectScript(found);
+      switchView("脚本");
+    }
+  };
+
+  const totalTaskActions = task.scripts.reduce((acc, sid) => {
+    const s = scripts.find((item) => item.id === sid);
+    return acc + (s ? s.steps.length : 0);
+  }, 0);
+
+  const nav: View[] = ["概览", "游戏", "脚本", "任务", "进程", "工具"];
+
   return (
     <main className="app">
       <aside>
@@ -416,10 +610,7 @@ export default function App() {
           {nav.map((item) => (
             <button
               className={view === item ? "active" : ""}
-              onClick={() => {
-                setView(item);
-                if (item === "工具" && !assetGameId && games[0]) void loadAssets(games[0].id);
-              }}
+              onClick={() => switchView(item)}
               key={item}
             >
               {item}
@@ -442,12 +633,21 @@ export default function App() {
               重新扫描
             </button>
             {view === "游戏" && (
-              <button onClick={() => setGame(blankGame())}>新建游戏</button>
+              <button onClick={() => selectGame(blankGame())}>新建游戏</button>
+            )}
+            {view === "脚本" && (
+              <button
+                onClick={() =>
+                  selectScript({ ...blankScript(), game_id: games[0]?.id || "" })
+                }
+              >
+                新建脚本
+              </button>
             )}
             {view === "任务" && (
               <button
                 onClick={() =>
-                  setTask({ ...blankTask(), game_id: games[0]?.id || "" })
+                  selectTask({ ...blankTask(), game_id: games[0]?.id || "" })
                 }
               >
                 新建任务
@@ -455,6 +655,7 @@ export default function App() {
             )}
           </div>
         </header>
+
         {view === "概览" && (
           <div className="overview">
             <section className="stat-grid">
@@ -464,17 +665,17 @@ export default function App() {
                 <span>已配置的运行目标</span>
               </article>
               <article>
+                <small>功能脚本库</small>
+                <b>{scripts.length}</b>
+                <span>可复用的原子动作流</span>
+              </article>
+              <article>
                 <small>自动化任务</small>
                 <b>
                   {tasks.filter((item) => item.enabled).length}
                   <em> / {tasks.length}</em>
                 </b>
                 <span>启用 / 全部</span>
-              </article>
-              <article>
-                <small>当前捕获</small>
-                <b>{selected ? "已连接" : "未选择"}</b>
-                <span>{selected?.label || "从进程页选择窗口"}</span>
               </article>
             </section>
             <section className="dashboard">
@@ -502,7 +703,7 @@ export default function App() {
               </div>
               <div className="quick">
                 <h2>快速操作</h2>
-                <button onClick={() => setView("进程")}>选择捕获窗口</button>
+                <button onClick={() => switchView("进程")}>选择捕获窗口</button>
                 <button className="secondary" onClick={() => void attachHud()}>
                   附着屏幕 HUD
                 </button>
@@ -525,6 +726,7 @@ export default function App() {
             </section>
           </div>
         )}
+
         {view === "游戏" && (
           <div className="split">
             <section className="list">
@@ -534,7 +736,7 @@ export default function App() {
               {games.map((item) => (
                 <button
                   className={game.id === item.id ? "selected" : ""}
-                  onClick={() => setGame(item)}
+                  onClick={() => selectGame(item)}
                   key={item.id}
                 >
                   <b>{item.name}</b>
@@ -649,16 +851,17 @@ export default function App() {
             </form>
           </div>
         )}
-        {view === "任务" && (
+
+        {view === "脚本" && (
           <div className="split">
             <section className="list">
               <div className="list-title">
-                任务列表 <span>{tasks.length}</span>
+                脚本库 <span>{scripts.length}</span>
               </div>
-              {tasks.map((item) => (
+              {scripts.map((item) => (
                 <button
-                  className={task.id === item.id ? "selected" : ""}
-                  onClick={() => setTask(item)}
+                  className={script.id === item.id ? "selected" : ""}
+                  onClick={() => selectScript(item)}
                   key={item.id}
                 >
                   <b>
@@ -666,44 +869,44 @@ export default function App() {
                     {item.name}
                   </b>
                   <small>
-                    {item.scope === "global" ? "通用任务" : games.find((game) => game.id === item.game_id)?.name || item.game_id} · {item.steps.length} 个步骤
+                    {item.scope === "global" ? "通用脚本" : games.find((g) => g.id === item.game_id)?.name || item.game_id} · {item.steps.length} 个动作
                   </small>
                 </button>
               ))}
             </section>
-            <form className="editor" onSubmit={saveTask}>
+            <form className="editor" onSubmit={saveScript}>
               <div className="editor-title">
                 <div>
-                  <small>任务流程</small>
-                  <h2>{task.name || "新建任务"}</h2>
+                  <small>SCRIPT FLOW</small>
+                  <h2>{script.name || "新建脚本"}</h2>
                 </div>
                 <label className="switch">
                   <input
                     type="checkbox"
-                    checked={task.enabled}
+                    checked={script.enabled}
                     onChange={(e) =>
-                      setTask({ ...task, enabled: e.target.checked })
+                      setScript({ ...script, enabled: e.target.checked })
                     }
                   />
                   启用
                 </label>
               </div>
               <div className="form-grid">
-                <label>任务分类<select value={task.scope} onChange={(e) => setTask({ ...task, scope: e.target.value as Task["scope"], game_id: e.target.value === "global" ? "" : games[0]?.id || "" })}><option value="global">通用任务（不绑定游戏）</option><option value="game">游戏专用任务</option></select></label>
+                <label>脚本分类<select value={script.scope} onChange={(e) => setScript({ ...script, scope: e.target.value as Script["scope"], game_id: e.target.value === "global" ? "" : games[0]?.id || "" })}><option value="global">通用脚本（不绑定游戏）</option><option value="game">游戏专用脚本</option></select></label>
                 <label>
-                  任务 ID
+                  脚本 ID
                   <input
-                    value={task.id}
-                    onChange={(e) => setTask({ ...task, id: e.target.value })}
-                    placeholder="daily-reward"
+                    value={script.id}
+                    onChange={(e) => setScript({ ...script, id: e.target.value })}
+                    placeholder="open-game"
                   />
                 </label>
-                {task.scope === "game" && <label>
+                {script.scope === "game" && <label>
                   所属游戏
                   <select
-                    value={task.game_id}
+                    value={script.game_id}
                     onChange={(e) =>
-                      setTask({ ...task, game_id: e.target.value })
+                      setScript({ ...script, game_id: e.target.value })
                     }
                   >
                     {games.map((item) => (
@@ -715,19 +918,21 @@ export default function App() {
                 </label>}
               </div>
               <label>
-                任务名称
+                脚本名称
                 <input
-                  value={task.name}
-                  onChange={(e) => setTask({ ...task, name: e.target.value })}
+                  value={script.name}
+                  onChange={(e) => setScript({ ...script, name: e.target.value })}
+                  placeholder="例如：打开游戏主程序并就绪"
                 />
               </label>
               <label>
-                说明
+                功能说明
                 <textarea
-                  value={task.description}
+                  value={script.description}
                   onChange={(e) =>
-                    setTask({ ...task, description: e.target.value })
+                    setScript({ ...script, description: e.target.value })
                   }
+                  placeholder="描述此脚本负责的独立自动化原子行为..."
                 />
               </label>
               <div className="steps">
@@ -736,7 +941,7 @@ export default function App() {
                     <small>FLOW BUILDER</small>
                     <div>
                       <h3>执行步骤</h3>
-                      <span>{task.steps.length} 个动作</span>
+                      <span>{script.steps.length} 个动作</span>
                     </div>
                   </div>
                   <label className="step-add">
@@ -807,7 +1012,7 @@ export default function App() {
                       disabled={!macroStatus.event_count || macroStatus.state !== "idle"}
                       onClick={() => void importRecordedSteps()}
                     >
-                      导入执行步骤
+                      导入动作流
                     </button>
                   </div>
                   <p>{macroStatus.error || <>
@@ -816,9 +1021,9 @@ export default function App() {
                   </>}</p>
                 </section>
                 <div className="step-list">
-                {task.steps.length ? (
-                  task.steps.map((step, index) => (
-                    <div className={`step ${step.kind.startsWith("input_") ? "recorded-input-step" : ""} ${dragOverStep === index ? "drop-target" : ""} ${draggingStep === index ? "dragging" : ""}`} key={step.id} onDragOver={(event) => { event.preventDefault(); event.dataTransfer.dropEffect = "move"; setDragOverStep(index); }} onDragEnd={() => { dragSourceId.current = null; setDragOverStep(null); setDraggingStep(null); }} onDrop={(event) => { event.preventDefault(); const draggedId = dragSourceId.current || event.dataTransfer.getData("text/plain"); const steps = [...task.steps]; const from = steps.findIndex((item) => item.id === draggedId); if (from >= 0 && from !== index) { const [moved] = steps.splice(from, 1); const insertAt = from < index ? index - 1 : index; steps.splice(insertAt, 0, moved); setTask({ ...task, steps }); } dragSourceId.current = null; setDragOverStep(null); setDraggingStep(null); }}>
+                {script.steps.length ? (
+                  script.steps.map((step, index) => (
+                    <div className={`step ${step.kind.startsWith("input_") ? "recorded-input-step" : ""} ${dragOverStep === index ? "drop-target" : ""} ${draggingStep === index ? "dragging" : ""}`} key={step.id} onDragOver={(event) => { event.preventDefault(); event.dataTransfer.dropEffect = "move"; setDragOverStep(index); }} onDragEnd={() => { dragSourceId.current = null; setDragOverStep(null); setDraggingStep(null); }} onDrop={(event) => { event.preventDefault(); const draggedId = dragSourceId.current || event.dataTransfer.getData("text/plain"); const steps = [...script.steps]; const from = steps.findIndex((item) => item.id === draggedId); if (from >= 0 && from !== index) { const [moved] = steps.splice(from, 1); const insertAt = from < index ? index - 1 : index; steps.splice(insertAt, 0, moved); setScript({ ...script, steps }); } dragSourceId.current = null; setDragOverStep(null); setDraggingStep(null); }}>
                       <div className="step-rail" draggable onDragStart={(event) => { event.dataTransfer.effectAllowed = "move"; if (!dragSourceId.current) { dragSourceId.current = step.id; event.dataTransfer.setData("text/plain", step.id); setDraggingStep(index); } }} aria-label={`步骤 ${index + 1}，拖动可排序`}>
                         <span className="step-grip" aria-hidden="true">⠿</span>
                         <b>{String(index + 1).padStart(2, "0")}</b>
@@ -831,7 +1036,7 @@ export default function App() {
                         <div className="step-fields">
                           <label className="step-kind-field">
                             <span>动作类型</span>
-                            <select value={step.kind} onChange={(event) => setTask({ ...task, steps: task.steps.map((item, i) => i === index ? newStep(event.target.value) : item) })}>
+                            <select value={step.kind} onChange={(event) => setScript({ ...script, steps: script.steps.map((item, i) => i === index ? newStep(event.target.value) : item) })}>
                               {stepTemplates.map((template) => <option key={template.id} value={template.id}>{template.hint}</option>)}
                             </select>
                           </label>
@@ -849,10 +1054,92 @@ export default function App() {
                                 </label>
                               );
                             }
+                            if (step.kind === "press_chord" && key === "keys") {
+                              const isCapturing = capturingChordStep === index;
+                              const chordValue = step.params.keys || "";
+                              const keyTokens = chordValue ? chordValue.split("+") : [];
+                              return (
+                                <label className="chord-step-field" key={key}>
+                                  <span>按键组合 (点击直接在键盘上敲击快捷键)</span>
+                                  <div
+                                    tabIndex={0}
+                                    role="button"
+                                    aria-label="按键组合快捷键捕获框，点击后直接按下键盘按键"
+                                    className={`chord-capture-box ${isCapturing ? "capturing" : ""}`}
+                                    onFocus={() => setCapturingChordStep(index)}
+                                    onBlur={() => setCapturingChordStep(null)}
+                                    onKeyDown={(e) => {
+                                      e.preventDefault();
+                                      e.stopPropagation();
+                                      const chord = formatKeyboardChord(e);
+                                      if (chord === "cancel") {
+                                        setCapturingChordStep(null);
+                                        (e.target as HTMLElement).blur();
+                                      } else if (chord === "clear") {
+                                        setScript({
+                                          ...script,
+                                          steps: script.steps.map((item, i) =>
+                                            i === index ? { ...item, params: { ...item.params, keys: "" } } : item
+                                          ),
+                                        });
+                                        setNote("已清空按键组合。");
+                                      } else if (chord) {
+                                        setScript({
+                                          ...script,
+                                          steps: script.steps.map((item, i) =>
+                                            i === index ? { ...item, params: { ...item.params, keys: chord } } : item
+                                          ),
+                                        });
+                                        setCapturingChordStep(null);
+                                        (e.target as HTMLElement).blur();
+                                        setNote(`已捕获按键组合「${chord}」。`);
+                                      }
+                                    }}
+                                  >
+                                    <div className="chord-display">
+                                      {isCapturing ? (
+                                        <span className="chord-prompt">
+                                          <span className="chord-rec-dot" /> 按下目标快捷键组合（按 Esc 取消）...
+                                        </span>
+                                      ) : keyTokens.length ? (
+                                        <div className="chord-badges">
+                                          {keyTokens.map((token, i) => (
+                                            <span key={i} className="chord-token-wrap">
+                                              {i > 0 && <b className="chord-plus">+</b>}
+                                              <kbd>{token}</kbd>
+                                            </span>
+                                          ))}
+                                        </div>
+                                      ) : (
+                                        <span className="chord-placeholder">点击后直接在键盘上按下快捷键（例如 Ctrl+L）</span>
+                                      )}
+                                    </div>
+                                    {chordValue && !isCapturing && (
+                                      <button
+                                        type="button"
+                                        className="chord-clear-btn"
+                                        title="清空快捷键"
+                                        onClick={(e) => {
+                                          e.stopPropagation();
+                                          setScript({
+                                            ...script,
+                                            steps: script.steps.map((item, i) =>
+                                              i === index ? { ...item, params: { ...item.params, keys: "" } } : item
+                                            ),
+                                          });
+                                        }}
+                                      >
+                                        ✕
+                                      </button>
+                                    )}
+                                  </div>
+                                </label>
+                              );
+                            }
                             return (
                               <label key={key}>
                                 <span>{label}</span>
-                                <input value={step.params[key] || ""} placeholder={placeholder} list={key === "process_name" ? "process-suggestions" : undefined} onChange={(event) => setTask({ ...task, steps: task.steps.map((item, i) => i === index ? { ...item, params: { ...item.params, [key]: event.target.value } } : item) })} />
+                                <input value={step.params[key] || ""} placeholder={placeholder} list={key === "process_name" ? "process-suggestions" : undefined} onChange={(event) => setScript({ ...script, steps: script.steps.map((item, i) => i === index ? { ...item, params: { ...item.params, [key]: event.target.value } } : item) })} />
                               </label>
                             );
                           })}
@@ -861,11 +1148,11 @@ export default function App() {
                       <button
                         type="button"
                         className="step-delete"
-                        aria-label={`删除步骤 ${index + 1}`}
+                        aria-label={`删除动作 ${index + 1}`}
                         onClick={() =>
-                          setTask({
-                            ...task,
-                            steps: task.steps.filter((_, i) => i !== index),
+                          setScript({
+                            ...script,
+                            steps: script.steps.filter((_, i) => i !== index),
                           })
                         }
                       >
@@ -875,20 +1162,221 @@ export default function App() {
                   ))
                 ) : (
                   <div className="step-empty">
-                    <b>还没有执行步骤</b>
-                    <span>从上方选择一个动作，之后可拖动左侧序号调整顺序。</span>
+                    <b>还没有原子动作</b>
+                    <span>从上方选择动作或录制鼠标键盘输入，之后可拖动左侧序号调整顺序。</span>
                   </div>
                 )}
                 </div>
               </div>
-              <datalist id="process-suggestions">{games.filter((game) => game.process_name).map((game) => <option key={game.id} value={game.process_name}>{game.name}</option>)}</datalist>
+              <datalist id="process-suggestions">{games.filter((g) => g.process_name).map((g) => <option key={g.id} value={g.process_name}>{g.name}</option>)}</datalist>
               <footer>
                 <span>{note}</span>
-                <button type="submit">保存任务</button>
+                <button type="submit">保存脚本</button>
               </footer>
             </form>
           </div>
         )}
+
+        {view === "任务" && (
+          <div className="split">
+            <section className="list">
+              <div className="list-title">
+                任务列表 <span>{tasks.length}</span>
+              </div>
+              {tasks.map((item) => (
+                <button
+                  className={task.id === item.id ? "selected" : ""}
+                  onClick={() => selectTask(item)}
+                  key={item.id}
+                >
+                  <b>
+                    {item.enabled ? "● " : "○ "}
+                    {item.name}
+                  </b>
+                  <small>
+                    {item.scope === "global" ? "通用任务" : games.find((g) => g.id === item.game_id)?.name || item.game_id} · {item.scripts.length} 个脚本
+                  </small>
+                </button>
+              ))}
+            </section>
+            <form className="editor" onSubmit={saveTask}>
+              <div className="editor-title">
+                <div>
+                  <small>TASK PIPELINE</small>
+                  <h2>{task.name || "新建任务"}</h2>
+                </div>
+                <label className="switch">
+                  <input
+                    type="checkbox"
+                    checked={task.enabled}
+                    onChange={(e) =>
+                      setTask({ ...task, enabled: e.target.checked })
+                    }
+                  />
+                  启用
+                </label>
+              </div>
+              <div className="form-grid">
+                <label>任务分类<select value={task.scope} onChange={(e) => setTask({ ...task, scope: e.target.value as Task["scope"], game_id: e.target.value === "global" ? "" : games[0]?.id || "" })}><option value="global">通用任务（不绑定游戏）</option><option value="game">游戏专用任务</option></select></label>
+                <label>
+                  任务 ID
+                  <input
+                    value={task.id}
+                    onChange={(e) => setTask({ ...task, id: e.target.value })}
+                    placeholder="daily-reward"
+                  />
+                </label>
+                {task.scope === "game" && <label>
+                  所属游戏
+                  <select
+                    value={task.game_id}
+                    onChange={(e) =>
+                      setTask({ ...task, game_id: e.target.value })
+                    }
+                  >
+                    {games.map((item) => (
+                      <option key={item.id} value={item.id}>
+                        {item.name}
+                      </option>
+                    ))}
+                  </select>
+                </label>}
+              </div>
+              <label>
+                任务名称
+                <input
+                  value={task.name}
+                  onChange={(e) => setTask({ ...task, name: e.target.value })}
+                  placeholder="例如：每日自动签到与清理"
+                />
+              </label>
+              <label>
+                说明
+                <textarea
+                  value={task.description}
+                  onChange={(e) =>
+                    setTask({ ...task, description: e.target.value })
+                  }
+                  placeholder="描述此任务聚合的业务流程与执行目标..."
+                />
+              </label>
+
+              <div className="pipeline-builder">
+                <div className="pipeline-toolbar">
+                  <div className="pipeline-heading">
+                    <small>PIPELINE COMPOSITION</small>
+                    <div>
+                      <h3>脚本流水线</h3>
+                      <span>{task.scripts.length} 个功能脚本 · 共 {totalTaskActions} 个原子动作</span>
+                    </div>
+                  </div>
+                  <div className="pipeline-add">
+                    <select
+                      aria-label="选择要加入流水线的脚本"
+                      value={pipelineScriptToAdd}
+                      onChange={(e) => setPipelineScriptToAdd(e.target.value)}
+                    >
+                      <option value="">选择要追加的脚本…</option>
+                      {scripts
+                        .filter((s) => task.scope === "global" || s.scope === "global" || s.game_id === task.game_id)
+                        .map((s) => (
+                          <option key={s.id} value={s.id}>
+                            {s.name} ({s.steps.length} 动作)
+                          </option>
+                        ))}
+                    </select>
+                    <button
+                      type="button"
+                      disabled={!pipelineScriptToAdd}
+                      onClick={() => addScriptToPipeline(pipelineScriptToAdd)}
+                    >
+                      + 加入流水线
+                    </button>
+                  </div>
+                </div>
+
+                <div className="pipeline-list">
+                  {task.scripts.length ? (
+                    task.scripts.map((scriptId, index) => {
+                      const matched = scripts.find((s) => s.id === scriptId);
+                      return (
+                        <div className="pipeline-step-card" key={`${scriptId}-${index}`}>
+                          <div className="pipeline-step-order">
+                            <span>STEP</span>
+                            <b>{String(index + 1).padStart(2, "0")}</b>
+                          </div>
+                          <div className="pipeline-step-body">
+                            <div className="pipeline-step-title">
+                              <strong>{matched?.name || scriptId}</strong>
+                              <code>{scriptId}</code>
+                              {matched ? (
+                                <span className="pipeline-tag">
+                                  {matched.scope === "global" ? "通用" : games.find((g) => g.id === matched.game_id)?.name || matched.game_id}
+                                </span>
+                              ) : (
+                                <span className="pipeline-tag warning">脚本已丢失</span>
+                              )}
+                            </div>
+                            <p>{matched?.description || "暂无描述"}</p>
+                            <div className="pipeline-step-meta">
+                              <span>包含 <b>{matched?.steps.length ?? 0}</b> 个原子动作</span>
+                              <button
+                                type="button"
+                                className="link-btn"
+                                onClick={() => jumpToScript(scriptId)}
+                              >
+                                编辑该脚本 →
+                              </button>
+                            </div>
+                          </div>
+                          <div className="pipeline-step-ctrls">
+                            <button
+                              type="button"
+                              className="secondary icon-btn"
+                              disabled={index === 0}
+                              title="上移"
+                              onClick={() => movePipelineScript(index, -1)}
+                            >
+                              ↑
+                            </button>
+                            <button
+                              type="button"
+                              className="secondary icon-btn"
+                              disabled={index === task.scripts.length - 1}
+                              title="下移"
+                              onClick={() => movePipelineScript(index, 1)}
+                            >
+                              ↓
+                            </button>
+                            <button
+                              type="button"
+                              className="step-delete"
+                              title="从流水线中移除"
+                              onClick={() => removePipelineScript(index)}
+                            >
+                              移除
+                            </button>
+                          </div>
+                        </div>
+                      );
+                    })
+                  ) : (
+                    <div className="pipeline-empty">
+                      <b>当前任务流水线尚未添加脚本</b>
+                      <span>从上方选择已创建的功能脚本（如「启动程序」、「识图签到」、「关闭程序」），点击“加入流水线”进行顺序编排。</span>
+                    </div>
+                  )}
+                </div>
+              </div>
+
+              <footer>
+                <span>{note}</span>
+                <button type="submit">保存任务流水线</button>
+              </footer>
+            </form>
+          </div>
+        )}
+
         {view === "进程" && (
           <div className="process-layout">
             <section className="process-list">
@@ -956,6 +1444,7 @@ export default function App() {
             </section>
           </div>
         )}
+
         {view === "工具" && (
           <div className="tools">
             <section className="tool-card asset-library">
@@ -1142,6 +1631,7 @@ export default function App() {
             </section>
           </div>
         )}
+
         {assetPickerStep !== null && (
           <div className="asset-picker-backdrop" role="presentation" onMouseDown={(event) => { if (event.target === event.currentTarget) setAssetPickerStep(null); }}>
             <section className="asset-picker" role="dialog" aria-modal="true" aria-labelledby="asset-picker-title">
@@ -1151,16 +1641,16 @@ export default function App() {
               </header>
               <p>素材来自当前游戏配置的素材目录，选中后会自动写入该图像识别步骤。</p>
               <div className="asset-picker-controls">
-                {task.scope === "global" ? (
+                {script.scope === "global" ? (
                   <select aria-label="选择素材游戏" value={assetGameId} onChange={(event) => void loadAssets(event.target.value)}>
                     {games.map((item) => <option value={item.id} key={item.id}>{item.name}</option>)}
                   </select>
-                ) : <span>当前游戏：{games.find((item) => item.id === task.game_id)?.name || task.game_id}</span>}
+                ) : <span>当前游戏：{games.find((item) => item.id === script.game_id)?.name || script.game_id}</span>}
                 <button type="button" className="secondary" onClick={() => void loadAssets(assetGameId)} disabled={assetLoading}>重新读取</button>
               </div>
               <div className="asset-picker-grid">
                 {assetLoading ? <p className="asset-empty">正在读取素材…</p> : assets.length ? assets.map((asset) => (
-                  <button type="button" className={task.steps[assetPickerStep]?.params.path === asset.path ? "asset-choice selected" : "asset-choice"} key={asset.path} onClick={() => chooseAsset(asset)}>
+                  <button type="button" className={script.steps[assetPickerStep]?.params.path === asset.path ? "asset-choice selected" : "asset-choice"} key={asset.path} onClick={() => chooseAsset(asset)}>
                     <img src={asset.url} alt="" />
                     <span>{asset.relative_path}</span>
                   </button>
@@ -1173,3 +1663,4 @@ export default function App() {
     </main>
   );
 }
+

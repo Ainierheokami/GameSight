@@ -25,7 +25,7 @@ from gamesight.hud import HudSettingsRegistry
 from gamesight.core.overlay import HudStyle
 from gamesight.input.macro_runtime import MacroRuntime
 from gamesight.osd import OsdRegistry, OsdTarget
-from gamesight.profiles import GameProfile, ProfileRegistry, TaskProfile
+from gamesight.profiles import GameProfile, ProfileRegistry, ScriptProfile, TaskProfile
 
 WEB_DIR = Path(__file__).parent
 PROJECT_DIR = WEB_DIR.parents[2]
@@ -96,12 +96,23 @@ class GameProfileRequest(BaseModel):
     launch_wait_seconds: int = 8
 
 
-class TaskProfileRequest(BaseModel):
+class ScriptProfileRequest(BaseModel):
     id: str
-    game_id: str
+    game_id: str = ""
     name: str
     description: str = ""
     enabled: bool = True
+    steps: list[str] = Field(default_factory=list)
+    scope: str = "game"
+
+
+class TaskProfileRequest(BaseModel):
+    id: str
+    game_id: str = ""
+    name: str
+    description: str = ""
+    enabled: bool = True
+    scripts: list[str] = Field(default_factory=list)
     steps: list[str] = Field(default_factory=list)
     scope: str = "game"
 
@@ -303,6 +314,27 @@ def launch_game(game_id: str) -> dict[str, object]:
     return {"started": True, "pid": process.pid, "wait_seconds": game.launch_wait_seconds}
 
 
+@app.get("/api/scripts")
+def scripts() -> dict[str, list[dict[str, object]]]:
+    profile_registry.ensure_defaults()
+    return {"scripts": [profile.json() for profile in profile_registry.scripts()]}
+
+
+@app.put("/api/scripts")
+def save_script(request: ScriptProfileRequest) -> dict[str, object]:
+    try:
+        profile = profile_registry.upsert_script(ScriptProfile(**{**request.model_dump(), "steps": tuple(request.steps)}))
+    except ValueError as error:
+        raise HTTPException(422, str(error)) from error
+    return {"script": profile.json()}
+
+
+@app.delete("/api/scripts/{script_id}")
+def delete_script(script_id: str) -> dict[str, object]:
+    profile_registry.delete_script(script_id)
+    return {"deleted": True, "id": script_id}
+
+
 @app.get("/api/tasks")
 def tasks() -> dict[str, list[dict[str, object]]]:
     profile_registry.ensure_defaults()
@@ -312,10 +344,24 @@ def tasks() -> dict[str, list[dict[str, object]]]:
 @app.put("/api/tasks")
 def save_task(request: TaskProfileRequest) -> dict[str, object]:
     try:
-        profile = profile_registry.upsert_task(TaskProfile(**{**request.model_dump(), "steps": tuple(request.steps)}))
+        profile = profile_registry.upsert_task(
+            TaskProfile(
+                **{
+                    **request.model_dump(),
+                    "scripts": tuple(request.scripts),
+                    "steps": tuple(request.steps),
+                }
+            )
+        )
     except ValueError as error:
         raise HTTPException(422, str(error)) from error
     return {"task": profile.json()}
+
+
+@app.delete("/api/tasks/{task_id}")
+def delete_task(task_id: str) -> dict[str, object]:
+    profile_registry.delete_task(task_id)
+    return {"deleted": True, "id": task_id}
 
 
 @app.get("/api/hud/settings")
@@ -465,3 +511,8 @@ def run() -> None:
     """Launch the console on localhost only."""
 
     uvicorn.run("gamesight.web.app:app", host="127.0.0.1", port=8787, reload=False)
+
+
+if __name__ == "__main__":
+    run()
+
