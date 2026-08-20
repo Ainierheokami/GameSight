@@ -38,6 +38,21 @@ _KEY_NAME_TO_SCANCODE: dict[str, int] = {
     "INSERT": 0xE052, "DELETE": 0xE053, "WIN": 0xE05B,
 }
 
+_INPUT_STEP_KINDS = {
+    "press_chord",
+    "type_text",
+    "press_scan_codes",
+    "click",
+    "input_click",
+    "input_move",
+    "input_mouse_down",
+    "input_mouse_up",
+    "input_scroll",
+    "input_key_down",
+    "input_key_up",
+    "find_template",
+}
+
 
 import threading
 from dataclasses import asdict, dataclass
@@ -231,6 +246,65 @@ def _find_window_by_process(process_name: str, window_title: str = "") -> int | 
     except Exception:
         pass
     return found_hwnd
+
+
+def _process_is_elevated(process_id: int | None = None) -> bool | None:
+    """Return a Windows process elevation state, or None when it cannot be queried."""
+
+    if sys.platform != "win32":
+        return None
+    kernel32 = ctypes.windll.kernel32
+    advapi32 = ctypes.windll.advapi32
+    kernel32.GetCurrentProcess.restype = wintypes.HANDLE
+    kernel32.OpenProcess.argtypes = (wintypes.DWORD, wintypes.BOOL, wintypes.DWORD)
+    kernel32.OpenProcess.restype = wintypes.HANDLE
+    advapi32.OpenProcessToken.argtypes = (wintypes.HANDLE, wintypes.DWORD, ctypes.POINTER(wintypes.HANDLE))
+    advapi32.OpenProcessToken.restype = wintypes.BOOL
+
+    process = kernel32.GetCurrentProcess() if process_id is None else kernel32.OpenProcess(0x1000, False, process_id)
+    if not process:
+        return None
+    token = wintypes.HANDLE()
+    try:
+        if not advapi32.OpenProcessToken(process, 0x0008, ctypes.byref(token)):
+            return None
+        elevated = wintypes.DWORD()
+        size = wintypes.DWORD()
+        if not advapi32.GetTokenInformation(
+            token,
+            20,  # TokenElevation
+            ctypes.byref(elevated),
+            ctypes.sizeof(elevated),
+            ctypes.byref(size),
+        ):
+            return None
+        return bool(elevated.value)
+    finally:
+        if token:
+            kernel32.CloseHandle(token)
+        if process_id is not None:
+            kernel32.CloseHandle(process)
+
+
+def _window_process_id(hwnd: int) -> int | None:
+    if sys.platform != "win32" or not hwnd:
+        return None
+    process_id = wintypes.DWORD()
+    ctypes.windll.user32.GetWindowThreadProcessId(hwnd, ctypes.byref(process_id))
+    return process_id.value or None
+
+
+def _ensure_input_access(hwnd: int) -> None:
+    """Reject input that Windows UIPI will silently drop across integrity levels."""
+
+    process_id = _window_process_id(hwnd)
+    if process_id is None:
+        return
+    if _process_is_elevated(process_id) is True and _process_is_elevated() is False:
+        raise PermissionError(
+            "目标游戏正在以管理员权限运行，但 GameSight 当前是普通权限。Windows 会拦截鼠标和键盘输入，"
+            "请关闭当前 GameSight 服务，并以管理员身份启动 start_webui.bat 后重试。"
+        )
 
 
 def launch_executable(
@@ -433,6 +507,13 @@ class ScriptRunner:
 
         kind, params = _parse_step_expression(step_expr)
         controller = self._get_controller()
+
+        if kind in _INPUT_STEP_KINDS and game and sys.platform == "win32":
+            process_name = getattr(game, "process_name", "")
+            game_title = getattr(game, "name", "")
+            input_hwnd = _find_window_by_process(process_name, game_title)
+            if input_hwnd:
+                _ensure_input_access(input_hwnd)
 
         if kind == "foreground_window":
             proc_name = params.get("process_name", "").strip()
