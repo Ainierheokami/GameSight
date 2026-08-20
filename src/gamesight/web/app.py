@@ -425,6 +425,81 @@ def stop_execution() -> dict[str, object]:
     return {"stopped": stopped}
 
 
+class TemplateTestRequest(BaseModel):
+    game_id: str = ""
+    path: str
+    confidence: float = 0.85
+    anchor: str = "center"
+    offset_x: int = 0
+    offset_y: int = 0
+
+
+@app.post("/api/vision/test-template")
+def test_template_match_api(request: TemplateTestRequest) -> dict[str, object]:
+    import base64
+    import cv2
+    from gamesight.vision.template import TemplateMatcher, annotate_match_on_image
+    from gamesight.core.script_runner import _calculate_anchor_point
+
+    raw_path = request.path.strip()
+    if not raw_path:
+        raise HTTPException(422, "Template path cannot be empty")
+
+    candidate_p = Path(raw_path)
+    if not candidate_p.is_file():
+        if request.game_id:
+            try:
+                g = _game_profile(request.game_id)
+                if g.assets_dir:
+                    p = (Path(g.assets_dir) / raw_path).resolve()
+                    if p.is_file():
+                        candidate_p = p
+                if not candidate_p.is_file():
+                    p = (PROJECT_DIR / "games" / request.game_id / "assets" / raw_path).resolve()
+                    if p.is_file():
+                        candidate_p = p
+            except Exception:
+                pass
+        if not candidate_p.is_file():
+            p = (PROJECT_DIR / raw_path).resolve()
+            if p.is_file():
+                candidate_p = p
+
+    if not candidate_p.is_file():
+        raise HTTPException(404, f"Template file not found: {raw_path}")
+
+    frame = capture_manager.latest_frame()
+    if frame is None:
+        frame = capture_screen()
+
+    matcher = TemplateMatcher()
+    is_matched, score, box, _ = matcher.locate_detailed(frame, candidate_p, threshold=request.confidence)
+    target_point = None
+    if box:
+        target_point = _calculate_anchor_point(box, request.anchor, request.offset_x, request.offset_y)
+
+    annotated = annotate_match_on_image(frame, box, score, target_point=target_point, matched=is_matched)
+    _, encoded = cv2.imencode(".jpg", annotated, [cv2.IMWRITE_JPEG_QUALITY, 85])
+    b64_img = base64.b64encode(encoded.tobytes()).decode("ascii")
+
+    return {
+        "matched": is_matched,
+        "score": round(score, 4),
+        "threshold": request.confidence,
+        "rect": {
+            "x": box.x,
+            "y": box.y,
+            "width": box.width,
+            "height": box.height,
+        } if box else None,
+        "target_point": {
+            "x": target_point[0],
+            "y": target_point[1],
+        } if target_point else None,
+        "preview_data_url": f"data:image/jpeg;base64,{b64_img}",
+    }
+
+
 @app.get("/api/logs")
 def get_logs(
     since_id: int = 0,

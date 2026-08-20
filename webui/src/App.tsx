@@ -433,6 +433,16 @@ const emptyExecStatus: ExecutionStatus = {
   elapsed_seconds: 0,
 };
 
+interface TemplateTestResult {
+  matched: boolean;
+  score: number;
+  threshold: number;
+  rect: { x: number; y: number; width: number; height: number } | null;
+  target_point: { x: number; y: number } | null;
+  preview_data_url: string;
+  template_path: string;
+}
+
 export default function App() {
   const dragSourceId = useRef<string | null>(null);
   const macroState = useRef<MacroStatus["state"]>("idle");
@@ -442,6 +452,8 @@ export default function App() {
   const [view, setView] = useState<View>(getSavedView());
   const [execStatus, setExecStatus] = useState<ExecutionStatus>(emptyExecStatus);
   const [showErrorModal, setShowErrorModal] = useState<boolean>(false);
+  const [testingTemplateIndex, setTestingTemplateIndex] = useState<number | null>(null);
+  const [templateTestResult, setTemplateTestResult] = useState<TemplateTestResult | null>(null);
   const [health, setHealth] = useState<Health | null>(null);
   const [games, setGames] = useState<Game[]>([]);
   const [scripts, setScripts] = useState<Script[]>([]);
@@ -658,6 +670,36 @@ export default function App() {
       setNote("已请求中止自动化流程。");
     } catch {
       setNote("中止执行请求失败。");
+    }
+  };
+
+  const runTemplateTest = async (stepIndex: number, step: Step) => {
+    if (!step.params.path) return setNote("请先选择识别素材。");
+    setTestingTemplateIndex(stepIndex);
+    try {
+      const gid = script.scope === "game" ? script.game_id : assetGameId || games[0]?.id;
+      const res = await api<TemplateTestResult>("/api/vision/test-template", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          game_id: gid,
+          path: step.params.path,
+          confidence: parseFloat(step.params.confidence || "0.85") || 0.85,
+          anchor: step.params.anchor || "center",
+          offset_x: parseInt(step.params.offset_x || "0") || 0,
+          offset_y: parseInt(step.params.offset_y || "0") || 0,
+        }),
+      });
+      setTemplateTestResult({ ...res, template_path: step.params.path });
+      if (res.matched) {
+        setNote(`✅ 图像匹配成功：相似度 ${(res.score * 100).toFixed(1)}%`);
+      } else {
+        setNote(`⚠️ 图像未达阈值：最高相似度 ${(res.score * 100).toFixed(1)}% < ${(res.threshold * 100).toFixed(1)}%`);
+      }
+    } catch (e: any) {
+      setNote(`测试匹配失败: ${e?.message || "请检查捕获源或素材路径"}`);
+    } finally {
+      setTestingTemplateIndex(null);
     }
   };
 
@@ -1695,11 +1737,73 @@ export default function App() {
                               return (
                                 <label className="asset-step-field" key={key}>
                                   <span>识别素材</span>
-                                  <button type="button" className="asset-select-button" onClick={() => void openAssetPicker(index)}>
-                                    {selectedAsset && <img src={selectedAsset.url} alt="" />}
-                                    <span>{selectedAsset?.relative_path || step.params.path || "从素材库选择图片"}</span>
-                                    <b>选择</b>
-                                  </button>
+                                  <div className="asset-select-with-test">
+                                    <button type="button" className="asset-select-button" onClick={() => void openAssetPicker(index)}>
+                                      {selectedAsset && <img src={selectedAsset.url} alt="" />}
+                                      <span>{selectedAsset?.relative_path || step.params.path || "从素材库选择图片"}</span>
+                                      <b>选择</b>
+                                    </button>
+                                    <button
+                                      type="button"
+                                      className="secondary test-template-btn"
+                                      disabled={!step.params.path || testingTemplateIndex === index}
+                                      onClick={() => void runTemplateTest(index, step)}
+                                    >
+                                      {testingTemplateIndex === index ? "测试中..." : "🔍 测试匹配"}
+                                    </button>
+                                  </div>
+                                </label>
+                              );
+                            }
+                            if (step.kind === "find_template" && key === "action") {
+                              return (
+                                <label key={key}>
+                                  <span>{label}</span>
+                                  <select
+                                    value={step.params.action || "click"}
+                                    onChange={(event) =>
+                                      setScript({
+                                        ...script,
+                                        steps: script.steps.map((item, i) =>
+                                          i === index ? { ...item, params: { ...item.params, action: event.target.value } } : item
+                                        ),
+                                      })
+                                    }
+                                  >
+                                    <option value="click">🖱️ 自动点击目标 (默认)</option>
+                                    <option value="double_click">✌️ 快速双击目标</option>
+                                    <option value="right_click">🖱️ 右键点击目标</option>
+                                    <option value="move">👆 仅移动鼠标到目标</option>
+                                    <option value="none">🔍 仅校验存在性 (不执行键鼠)</option>
+                                  </select>
+                                </label>
+                              );
+                            }
+                            if (step.kind === "find_template" && key === "anchor") {
+                              return (
+                                <label key={key}>
+                                  <span>{label}</span>
+                                  <select
+                                    value={step.params.anchor || "center"}
+                                    onChange={(event) =>
+                                      setScript({
+                                        ...script,
+                                        steps: script.steps.map((item, i) =>
+                                          i === index ? { ...item, params: { ...item.params, anchor: event.target.value } } : item
+                                        ),
+                                      })
+                                    }
+                                  >
+                                    <option value="center">🎯 中心点 (默认)</option>
+                                    <option value="top_left">↖ 左上角</option>
+                                    <option value="top_center">↑ 中上边缘</option>
+                                    <option value="top_right">↗ 右上角</option>
+                                    <option value="left_center">← 中左边缘</option>
+                                    <option value="right_center">→ 中右边缘</option>
+                                    <option value="bottom_left">↙ 左下角</option>
+                                    <option value="bottom_center">↓ 中下边缘</option>
+                                    <option value="bottom_right">↘ 右下角</option>
+                                  </select>
                                 </label>
                               );
                             }
@@ -2666,6 +2770,44 @@ export default function App() {
                 </button>
                 <button type="button" className="secondary" onClick={() => setShowErrorModal(false)}>
                   我知道了
+                </button>
+              </footer>
+            </section>
+          </div>
+        )}
+        {templateTestResult && (
+          <div className="test-modal-backdrop" role="presentation" onMouseDown={(e) => { if (e.target === e.currentTarget) setTemplateTestResult(null); }}>
+            <section className="test-modal" role="dialog" aria-modal="true">
+              <header className="test-modal-header">
+                <div>
+                  <small>TEMPLATE MATCH TEST</small>
+                  <h2>图像识别即时测试结果</h2>
+                </div>
+                <button type="button" className="secondary" onClick={() => setTemplateTestResult(null)}>关闭</button>
+              </header>
+              <div className="test-modal-body">
+                <div className="test-stat-row">
+                  <div className={`test-stat-badge ${templateTestResult.matched ? "success" : "failed"}`}>
+                    {templateTestResult.matched ? "✅ 匹配成功" : "⚠️ 未达阈值"}
+                  </div>
+                  <div className="test-stat-info">
+                    <span>当前最高相似度: <b>{(templateTestResult.score * 100).toFixed(2)}%</b></span>
+                    <small>（设定阈值: {(templateTestResult.threshold * 100).toFixed(0)}%）</small>
+                  </div>
+                  {templateTestResult.target_point && (
+                    <div className="test-point-info">
+                      <span>联动目标点: <code>({templateTestResult.target_point.x}, {templateTestResult.target_point.y})</code></span>
+                    </div>
+                  )}
+                </div>
+
+                <div className="test-image-preview-wrapper">
+                  <img src={templateTestResult.preview_data_url} alt="测试识别标注画面" />
+                </div>
+              </div>
+              <footer className="test-modal-footer">
+                <button type="button" className="primary" onClick={() => setTemplateTestResult(null)}>
+                  确定
                 </button>
               </footer>
             </section>

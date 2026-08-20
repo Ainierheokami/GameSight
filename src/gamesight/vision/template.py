@@ -37,3 +37,46 @@ class TemplateMatcher:
         if confidence < threshold:
             return None
         return Match(box=Rect(point[0] + offset_x, point[1] + offset_y, width, height), confidence=float(confidence))
+
+    def locate_detailed(
+        self,
+        image: np.ndarray,
+        template: str | Path,
+        *,
+        threshold: float = 0.85,
+    ) -> tuple[bool, float, Rect | None, tuple[int, int]]:
+        target = cv2.imread(str(template), cv2.IMREAD_COLOR)
+        if target is None:
+            raise FileNotFoundError(f"Template image not found or unreadable: {template}")
+        source_bgr = image if image.shape[2] == 3 else cv2.cvtColor(image, cv2.COLOR_BGRA2BGR)
+        height, width = target.shape[:2]
+        if height > source_bgr.shape[0] or width > source_bgr.shape[1]:
+            return False, 0.0, None, (0, 0)
+        _, max_val, _, max_loc = cv2.minMaxLoc(cv2.matchTemplate(source_bgr, target, cv2.TM_CCOEFF_NORMED))
+        score = float(max_val)
+        box = Rect(max_loc[0], max_loc[1], width, height)
+        center = (max_loc[0] + width // 2, max_loc[1] + height // 2)
+        return (score >= threshold), score, box, center
+
+
+def annotate_match_on_image(
+    image: np.ndarray,
+    box: Rect | None,
+    confidence: float,
+    target_point: tuple[int, int] | None = None,
+    matched: bool = True,
+) -> np.ndarray:
+    annotated = image.copy()
+    if annotated.shape[2] == 4:
+        annotated = cv2.cvtColor(annotated, cv2.COLOR_BGRA2BGR)
+    if box:
+        x, y, w, h = box.x, box.y, box.width, box.height
+        color = (0, 230, 0) if matched else (0, 0, 255)  # BGR: Green / Red
+        cv2.rectangle(annotated, (x, y), (x + w, y + h), color, 2)
+        label = f"Score: {confidence:.3f}"
+        cv2.putText(annotated, label, (x, max(18, y - 6)), cv2.FONT_HERSHEY_SIMPLEX, 0.55, color, 2)
+        if target_point:
+            tx, ty = target_point
+            cv2.drawMarker(annotated, (tx, ty), (0, 255, 255), markerType=cv2.MARKER_CROSS, markerSize=16, thickness=2)
+            cv2.circle(annotated, (tx, ty), 4, (0, 0, 255), -1)
+    return annotated

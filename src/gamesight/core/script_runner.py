@@ -148,6 +148,30 @@ def _parse_step_expression(expr: str) -> tuple[str, dict[str, str]]:
     return kind, params
 
 
+def _calculate_anchor_point(box: Rect, anchor: str = "center", offset_x: int = 0, offset_y: int = 0) -> tuple[int, int]:
+    a = (anchor or "center").strip().lower()
+    x, y, w, h = box.x, box.y, box.width, box.height
+    if a == "top_left":
+        px, py = x, y
+    elif a in {"top", "top_center"}:
+        px, py = x + w // 2, y
+    elif a == "top_right":
+        px, py = x + w, y
+    elif a in {"left", "left_center"}:
+        px, py = x, y + h // 2
+    elif a in {"right", "right_center"}:
+        px, py = x + w, y + h // 2
+    elif a == "bottom_left":
+        px, py = x, y + h
+    elif a in {"bottom", "bottom_center"}:
+        px, py = x + w // 2, y + h
+    elif a == "bottom_right":
+        px, py = x + w, y + h
+    else:  # "center"
+        px, py = x + w // 2, y + h // 2
+    return px + offset_x, py + offset_y
+
+
 def _find_window_by_process(process_name: str, window_title: str = "") -> int | None:
     if sys.platform != "win32" or (not process_name and not window_title):
         return None
@@ -549,6 +573,99 @@ class ScriptRunner:
             if sc > 0 and controller:
                 controller.key_down(sc)
             return True
+
+        elif kind == "find_template":
+            from pathlib import Path
+            from gamesight.core.capture import capture_screen
+            from gamesight.vision.template import TemplateMatcher
+
+            raw_path = params.get("path", "").strip()
+            confidence = float(params.get("confidence", "0.85"))
+            action = params.get("action", "click").strip().lower()
+            anchor = params.get("anchor", "center").strip().lower()
+            offset_x = int(params.get("offset_x", "0"))
+            offset_y = int(params.get("offset_y", "0"))
+            raw_timeout = params.get("timeout_seconds", "").strip()
+            timeout = float(raw_timeout) if (raw_timeout and float(raw_timeout) > 0) else 0.0
+
+            candidate_p = Path(raw_path)
+            if not candidate_p.is_file():
+                if game and getattr(game, "assets_dir", None):
+                    p = (Path(game.assets_dir) / raw_path).resolve()
+                    if p.is_file():
+                        candidate_p = p
+                if not candidate_p.is_file() and game and getattr(game, "id", None):
+                    p = (Path.cwd() / "games" / game.id / "assets" / raw_path).resolve()
+                    if p.is_file():
+                        candidate_p = p
+                if not candidate_p.is_file():
+                    p = (Path.cwd() / raw_path).resolve()
+                    if p.is_file():
+                        candidate_p = p
+
+            if not candidate_p.is_file():
+                raise FileNotFoundError(f"图像素材文件不存在: {raw_path}")
+
+            matcher = TemplateMatcher()
+            start_t = time.monotonic()
+            log_service.info("SCRIPT", f"图像识别匹配「{candidate_p.name}」(阈值: {confidence:.2f}, 动作: {action}, 锚点: {anchor}, 偏移: {offset_x},{offset_y})")
+
+            while True:
+                if evt.is_set():
+                    return False
+                frame = None
+                hwnd_target = None
+                if self._capture_manager:
+                    frame = self._capture_manager.latest_frame()
+                    if self._capture_manager._selected and self._capture_manager._selected.hwnd:
+                        hwnd_target = self._capture_manager._selected.hwnd
+                if frame is None:
+                    frame = capture_screen()
+
+                is_matched, score, box, _ = matcher.locate_detailed(frame, candidate_p, threshold=confidence)
+                if is_matched and box:
+                    local_x, local_y = _calculate_anchor_point(box, anchor, offset_x, offset_y)
+                    screen_x, screen_y = local_x, local_y
+                    if hwnd_target and sys.platform == "win32":
+                        pt = wintypes.POINT(local_x, local_y)
+                        ctypes.windll.user32.ClientToScreen(hwnd_target, ctypes.byref(pt))
+                        screen_x, screen_y = pt.x, pt.y
+
+                    log_service.info("SCRIPT", f"✅ 图像匹配成功 (相似度: {score:.3f}): 命中区域 [{box.x},{box.y} {box.width}x{box.height}] -> 联动目标点: ({screen_x}, {screen_y})")
+
+                    if controller and action != "none":
+                        if action in {"click", "click_left"}:
+                            controller.move_to(screen_x, screen_y)
+                            time.sleep(0.04)
+                            controller.mouse_down("left")
+                            time.sleep(0.03)
+                            controller.mouse_up("left")
+                        elif action == "double_click":
+                            controller.move_to(screen_x, screen_y)
+                            time.sleep(0.04)
+                            controller.mouse_down("left")
+                            time.sleep(0.02)
+                            controller.mouse_up("left")
+                            time.sleep(0.08)
+                            controller.mouse_down("left")
+                            time.sleep(0.02)
+                            controller.mouse_up("left")
+                        elif action in {"right_click", "click_right"}:
+                            controller.move_to(screen_x, screen_y)
+                            time.sleep(0.04)
+                            controller.mouse_down("right")
+                            time.sleep(0.03)
+                            controller.mouse_up("right")
+                        elif action == "move":
+                            controller.move_to(screen_x, screen_y)
+                    return True
+
+                if timeout > 0:
+                    if time.monotonic() - start_t >= timeout:
+                        raise TimeoutError(f"在 {timeout:.1f} 秒内未能在画面中匹配到素材「{candidate_p.name}」（最高相似度: {score:.3f} < {confidence:.2f}）")
+                    time.sleep(0.3)
+                else:
+                    raise RuntimeError(f"画面中未匹配到素材「{candidate_p.name}」（最高相似度: {score:.3f} < {confidence:.2f}）")
 
         elif kind == "input_key_up":
             sc = _resolve_scancode(params.get("scan_code", "0"))
