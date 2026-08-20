@@ -322,6 +322,26 @@ button:disabled {
   background: #eaf0ff;
   box-shadow: inset 3px 0 #657ce0;
 }
+.list button.draft-item {
+  background: #f4f7ff !important;
+  border-bottom: 1px dashed #b9c8eb !important;
+  box-shadow: inset 3px 0 #566fd5 !important;
+}
+.list button.draft-item b {
+  color: #31489e;
+}
+.draft-badge {
+  display: inline-block;
+  padding: 1px 5px;
+  border-radius: 3px;
+  background: #526bd6;
+  color: #fff;
+  font-size: 10px;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  margin-right: 6px;
+  vertical-align: 1px;
+}
 .list button b,
 .process-list b {
   font-size: 14px;

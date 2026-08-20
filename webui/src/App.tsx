@@ -432,6 +432,7 @@ export default function App() {
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify(game),
       });
+      if (game.id) localStorage.setItem("gamesight_active_game_id", game.id);
       await refresh();
       setNote(`已保存游戏「${game.name}」。`);
     } catch {
@@ -447,6 +448,7 @@ export default function App() {
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify(toApiScript(script)),
       });
+      if (script.id) localStorage.setItem("gamesight_active_script_id", script.id);
       await refresh();
       setNote(`已保存脚本「${script.name}」。`);
     } catch {
@@ -462,6 +464,7 @@ export default function App() {
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify(task),
       });
+      if (task.id) localStorage.setItem("gamesight_active_task_id", task.id);
       await refresh();
       setNote(`已保存任务「${task.name}」。`);
     } catch {
@@ -694,6 +697,10 @@ export default function App() {
     }
   }, [logs, autoScrollLogs]);
 
+  const isCreatingGame = !games.some((g) => g.id === game.id);
+  const isCreatingScript = !scripts.some((s) => s.id === script.id);
+  const isCreatingTask = !tasks.some((t) => t.id === task.id);
+
   const nav: View[] = ["概览", "游戏", "脚本", "任务", "进程", "工具", "日志"];
 
   return (
@@ -830,11 +837,20 @@ export default function App() {
           <div className="split">
             <section className="list">
               <div className="list-title">
-                游戏档案 <span>{games.length}</span>
+                游戏档案 <span>{games.length + (isCreatingGame ? 1 : 0)}</span>
               </div>
+              {isCreatingGame && (
+                <button className="selected draft-item" key="draft-game" type="button">
+                  <b>
+                    <span className="draft-badge">＋ 新建</span>
+                    {game.name || "新建游戏..."}
+                  </b>
+                  <small>{game.id ? `ID: ${game.id}` : "配置中..."}</small>
+                </button>
+              )}
               {games.map((item) => (
                 <button
-                  className={game.id === item.id ? "selected" : ""}
+                  className={game.id === item.id && !isCreatingGame ? "selected" : ""}
                   onClick={() => selectGame(item)}
                   key={item.id}
                 >
@@ -955,11 +971,22 @@ export default function App() {
           <div className="split">
             <section className="list">
               <div className="list-title">
-                脚本库 <span>{scripts.length}</span>
+                脚本库 <span>{scripts.length + (isCreatingScript ? 1 : 0)}</span>
               </div>
+              {isCreatingScript && (
+                <button className="selected draft-item" key="draft-script" type="button">
+                  <b>
+                    <span className="draft-badge">＋ 新建</span>
+                    {script.name || "新建脚本..."}
+                  </b>
+                  <small>
+                    {script.scope === "global" ? "通用脚本" : games.find((g) => g.id === script.game_id)?.name || script.game_id || "未选游戏"} · {script.steps.length} 个动作
+                  </small>
+                </button>
+              )}
               {scripts.map((item) => (
                 <button
-                  className={script.id === item.id ? "selected" : ""}
+                  className={script.id === item.id && !isCreatingScript ? "selected" : ""}
                   onClick={() => selectScript(item)}
                   key={item.id}
                 >
@@ -1291,11 +1318,22 @@ export default function App() {
           <div className="split">
             <section className="list">
               <div className="list-title">
-                任务列表 <span>{tasks.length}</span>
+                任务列表 <span>{tasks.length + (isCreatingTask ? 1 : 0)}</span>
               </div>
+              {isCreatingTask && (
+                <button className="selected draft-item" key="draft-task" type="button">
+                  <b>
+                    <span className="draft-badge">＋ 新建</span>
+                    {task.name || "新建任务..."}
+                  </b>
+                  <small>
+                    {task.scope === "global" ? "通用任务" : games.find((g) => g.id === task.game_id)?.name || task.game_id || "未选游戏"} · {task.scripts.length} 个脚本
+                  </small>
+                </button>
+              )}
               {tasks.map((item) => (
                 <button
-                  className={task.id === item.id ? "selected" : ""}
+                  className={task.id === item.id && !isCreatingTask ? "selected" : ""}
                   onClick={() => selectTask(item)}
                   key={item.id}
                 >
