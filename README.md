@@ -36,6 +36,12 @@ pytest
 
 当前初始化版本不会控制任何游戏；它只提供可扩展的项目边界和最小自检命令。
 
+## 自动化基础能力
+
+- `capture_screen()`：按绝对桌面像素捕获全屏或指定区域。
+- `TemplateMatcher.locate()`：使用 OpenCV 模板匹配返回命中位置和置信度。
+- `LogOverlay`：Windows 上的置顶半透明日志层；将 `OverlayLogHandler` 加入 Python logger 后即可显示。
+
 ## 本地 Web 控制台
 
 ```powershell
