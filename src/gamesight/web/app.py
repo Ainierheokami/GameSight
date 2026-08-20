@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from contextlib import asynccontextmanager
 from pathlib import Path
 import subprocess
 
@@ -24,10 +25,17 @@ STATIC_DIR = WEB_DIR / "static"
 WEBUI_DIST_DIR = WEB_DIR.parents[2] / "webui" / "dist"
 FRONTEND_DIR = WEBUI_DIST_DIR if WEBUI_DIST_DIR.is_dir() else STATIC_DIR
 
+@asynccontextmanager
+async def lifespan(_app: FastAPI):
+    yield
+    capture_manager.close()
+
+
 app = FastAPI(
     title="GameSight Local API",
     version=__version__,
     description="Local control surface for GameSight automation.",
+    lifespan=lifespan,
 )
 capture_manager = CaptureManager()
 overlay = LogOverlay(lines=4)
@@ -145,17 +153,27 @@ def capture_preview() -> Response:
     if source is None: raise HTTPException(409, "Select a capture source first")
     from io import BytesIO
     from PIL import Image
-    # Window frames can extend a few pixels beyond a monitor. DXcam rejects
-    # negative/out-of-output regions, so clip before asking the GPU backend.
-    import ctypes
-    user32 = ctypes.windll.user32
-    screen_width, screen_height = user32.GetSystemMetrics(0), user32.GetSystemMetrics(1)
-    left, top = max(0, source.bounds.x), max(0, source.bounds.y)
-    right, bottom = min(screen_width, source.bounds.x + source.bounds.width), min(screen_height, source.bounds.y + source.bounds.height)
-    if right <= left or bottom <= top:
-        raise HTTPException(422, "Selected window is outside the visible desktop")
-    with overlay.hidden_during_capture():
-        image = Image.fromarray(capture_screen(Rect(left, top, right - left, bottom - top))[:, :, ::-1])
+    if source.hwnd is not None:
+        # WGC captures the target HWND itself, excluding our external HUD and
+        # any other top-level desktop window.
+        try:
+            frame = capture_manager.grab(timeout=2.0)
+        except TimeoutError as error:
+            raise HTTPException(504, "Timed out waiting for a window frame") from error
+        except RuntimeError as error:
+            raise HTTPException(503, str(error)) from error
+    else:
+        # Window frames can extend outside a monitor; DXcam needs a valid crop.
+        import ctypes
+        user32 = ctypes.windll.user32
+        screen_width, screen_height = user32.GetSystemMetrics(0), user32.GetSystemMetrics(1)
+        left, top = max(0, source.bounds.x), max(0, source.bounds.y)
+        right, bottom = min(screen_width, source.bounds.x + source.bounds.width), min(screen_height, source.bounds.y + source.bounds.height)
+        if right <= left or bottom <= top:
+            raise HTTPException(422, "Selected window is outside the visible desktop")
+        with overlay.hidden_during_capture():
+            frame = capture_screen(Rect(left, top, right - left, bottom - top))
+    image = Image.fromarray(frame[:, :, ::-1])
     image.thumbnail((640, 360)); data = BytesIO(); image.save(data, "JPEG", quality=70)
     return Response(data.getvalue(), media_type="image/jpeg")
 

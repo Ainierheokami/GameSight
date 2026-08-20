@@ -19,6 +19,7 @@ dependencies = [
   "Pillow>=10.0,<12.0",
   "pywin32>=310,<400",
   "pynput>=1.8,<2.0",
+  "windows-capture>=2.0,<3.0; sys_platform == 'win32'",
   "uvicorn[standard]>=0.30,<1.0",
 ]
 

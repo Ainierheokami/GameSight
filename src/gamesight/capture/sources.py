@@ -4,7 +4,9 @@ import ctypes
 import sys
 from ctypes import wintypes
 from dataclasses import asdict, dataclass
+from gamesight.core.capture import capture_screen
 from gamesight.core.contracts import Rect
+from gamesight.core.window_capture import WindowGraphicsCapture
 
 @dataclass(frozen=True, slots=True)
 class CaptureSource:
@@ -51,11 +53,40 @@ def discover_sources() -> list[CaptureSource]:
     return result
 
 class CaptureManager:
-    def __init__(self) -> None: self._selected: CaptureSource | None = None
+    def __init__(self) -> None:
+        self._selected: CaptureSource | None = None
+        self._window_capture: WindowGraphicsCapture | None = None
     def sources(self) -> list[CaptureSource]: return discover_sources()
     def select(self, source_id: str) -> CaptureSource:
         source = next((item for item in self.sources() if item.id == source_id), None)
         if source is None: raise KeyError(source_id)
-        self._selected = source; return source
+        if self._window_capture is not None:
+            self._window_capture.close()
+            self._window_capture = None
+        self._selected = source
+        if source.hwnd is not None:
+            try:
+                self._window_capture = WindowGraphicsCapture(source.hwnd)
+            except Exception:
+                # Some protected/minimized apps deny WGC. Keep the source
+                # selectable so the caller can report that limitation.
+                self._window_capture = None
+        return source
     @property
     def selected(self) -> CaptureSource | None: return self._selected
+
+    def grab(self, timeout: float = 1.0):
+        """Capture only the selected target window whenever WGC is available."""
+
+        if self._selected is None:
+            raise RuntimeError("No capture source selected")
+        if self._window_capture is not None:
+            return self._window_capture.grab(timeout)
+        if self._selected.hwnd is not None:
+            raise RuntimeError("Window Graphics Capture is unavailable for this target")
+        return capture_screen(self._selected.bounds)
+
+    def close(self) -> None:
+        if self._window_capture is not None:
+            self._window_capture.close()
+            self._window_capture = None
