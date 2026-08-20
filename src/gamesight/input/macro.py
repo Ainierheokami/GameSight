@@ -6,7 +6,8 @@ import json
 import time
 from dataclasses import asdict, dataclass
 from pathlib import Path
-from threading import Event
+from threading import Event, Lock
+from typing import Callable
 
 from gamesight.input.contracts import InputController
 
@@ -18,15 +19,36 @@ class MacroEvent:
 @dataclass(frozen=True, slots=True)
 class Macro:
     events: tuple[MacroEvent, ...]
+
+    @property
+    def duration_ms(self) -> int:
+        return self.events[-1].t_ms if self.events else 0
+
     def save(self, path: str | Path) -> Path:
         target = Path(path); target.write_text(json.dumps({"version": 1, "events": [asdict(e) for e in self.events]}, ensure_ascii=False, indent=2), encoding="utf-8"); return target
     @classmethod
     def load(cls, path: str | Path) -> "Macro":
         data = json.loads(Path(path).read_text(encoding="utf-8")); return cls(tuple(MacroEvent(**e) for e in data["events"]))
 class MacroRecorder:
-    def __init__(self) -> None: self._start = time.monotonic(); self._events: list[MacroEvent] = []
-    def record(self, kind: str, value: int | str | tuple[int, int]) -> None: self._events.append(MacroEvent(round((time.monotonic() - self._start) * 1000), kind, value))
-    def finish(self) -> Macro: return Macro(tuple(self._events))
+    def __init__(self, clock: Callable[[], float] | None = None) -> None:
+        self._clock = clock or time.monotonic
+        self._start = self._clock()
+        self._events: list[MacroEvent] = []
+        self._lock = Lock()
+
+    def elapsed_ms(self) -> int:
+        return max(0, round((self._clock() - self._start) * 1000))
+
+    def record(self, kind: str, value: int | str | tuple[int, int], *, t_ms: int | None = None) -> MacroEvent:
+        event = MacroEvent(self.elapsed_ms() if t_ms is None else max(0, t_ms), kind, value)
+        with self._lock:
+            self._events.append(event)
+        return event
+
+    def finish(self) -> Macro:
+        with self._lock:
+            return Macro(tuple(self._events))
+
 class MacroReplayer:
     def play(self, macro: Macro, controller: InputController, stop: Event | None = None) -> bool:
         stop = stop or Event(); start = time.monotonic(); keys: set[int] = set(); buttons: set[str] = set()
@@ -39,6 +61,7 @@ class MacroReplayer:
                 elif event.kind == "move": controller.move_to(*event.value)  # type: ignore[arg-type]
                 elif event.kind == "mouse_down": controller.mouse_down(str(event.value)); buttons.add(str(event.value))
                 elif event.kind == "mouse_up": controller.mouse_up(str(event.value)); buttons.discard(str(event.value))
+                elif event.kind == "scroll": controller.scroll(*event.value)  # type: ignore[arg-type]
             return True
         finally:
             for key in keys: controller.key_up(key)

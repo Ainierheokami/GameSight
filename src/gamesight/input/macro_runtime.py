@@ -1,0 +1,253 @@
+"""Global input recording, hotkey dispatch, and asynchronous macro playback."""
+
+from __future__ import annotations
+
+import ctypes
+import sys
+from dataclasses import asdict, dataclass
+from threading import Event, RLock, Thread, current_thread
+from typing import Callable, Literal
+
+from gamesight.input.contracts import InputController
+from gamesight.input.hotkeys import HotkeyService
+from gamesight.input.macro import Macro, MacroRecorder, MacroReplayer
+from gamesight.input.sendinput import SendInputController
+
+MacroState = Literal["idle", "recording", "playing"]
+_HOTKEY_BINDINGS = {"<f8>": "record", "<f9>": "play", "<f10>": "stop"}
+_HOTKEY_LABELS = {"record": "F8", "play": "F9", "stop": "F10"}
+_HOTKEY_VIRTUAL_KEYS = frozenset((0x77, 0x78, 0x79))
+
+
+@dataclass(frozen=True, slots=True)
+class MacroRuntimeStatus:
+    state: MacroState
+    event_count: int
+    duration_ms: int
+    hotkeys: dict[str, str]
+    error: str | None = None
+
+    def json(self) -> dict[str, object]:
+        return asdict(self)
+
+
+class MacroRuntime:
+    """Own the latest in-memory macro and its opt-in global input hooks."""
+
+    def __init__(
+        self,
+        *,
+        controller_factory: Callable[[], InputController] = SendInputController,
+        install_input_hooks: bool = True,
+        move_interval_ms: int = 16,
+    ) -> None:
+        self._controller_factory = controller_factory
+        self._install_input_hooks = install_input_hooks
+        self._move_interval_ms = max(1, move_interval_ms)
+        self._lock = RLock()
+        self._state: MacroState = "idle"
+        self._recorder: MacroRecorder | None = None
+        self._latest: Macro | None = None
+        self._last_move_ms = -self._move_interval_ms
+        self._keyboard_listener = None
+        self._mouse_listener = None
+        self._play_stop = Event()
+        self._play_thread: Thread | None = None
+        self._last_error: str | None = None
+        self._hotkeys: HotkeyService | None = None
+        self._dispatch_stop = Event()
+        self._dispatch_thread: Thread | None = None
+
+    def start(self) -> None:
+        """Install global control hotkeys for the lifetime of the application."""
+
+        with self._lock:
+            if self._hotkeys is not None:
+                return
+            hotkeys = HotkeyService(_HOTKEY_BINDINGS)
+            self._hotkeys = hotkeys
+            self._dispatch_stop.clear()
+            self._dispatch_thread = Thread(target=self._dispatch_hotkeys, name="gamesight-macro-hotkeys", daemon=True)
+            hotkeys.start()
+            self._dispatch_thread.start()
+
+    def close(self) -> None:
+        with self._lock:
+            recording = self._state == "recording"
+        if recording:
+            self.stop_recording()
+        self.stop_playback()
+        self.wait_for_playback(1.0)
+        with self._lock:
+            hotkeys, dispatcher = self._hotkeys, self._dispatch_thread
+            self._hotkeys = None
+            self._dispatch_thread = None
+            self._dispatch_stop.set()
+        if hotkeys is not None:
+            hotkeys.events.put("shutdown")
+            hotkeys.stop()
+        if dispatcher is not None and dispatcher is not current_thread():
+            dispatcher.join(timeout=1.0)
+
+    def status(self) -> MacroRuntimeStatus:
+        with self._lock:
+            macro = self._recorder.finish() if self._state == "recording" and self._recorder else self._latest
+            duration_ms = self._recorder.elapsed_ms() if self._state == "recording" and self._recorder else (macro.duration_ms if macro else 0)
+            return MacroRuntimeStatus(
+                state=self._state,
+                event_count=len(macro.events) if macro else 0,
+                duration_ms=duration_ms,
+                hotkeys=dict(_HOTKEY_LABELS),
+                error=self._last_error,
+            )
+
+    def toggle_recording(self) -> MacroRuntimeStatus:
+        with self._lock:
+            recording = self._state == "recording"
+        if recording:
+            self.stop_recording()
+        else:
+            self.start_recording()
+        return self.status()
+
+    def start_recording(self) -> None:
+        with self._lock:
+            if self._state != "idle":
+                raise RuntimeError(f"Cannot record while macro state is {self._state}")
+            self._recorder = MacroRecorder()
+            self._latest = None
+            self._last_error = None
+            self._last_move_ms = -self._move_interval_ms
+            self._state = "recording"
+        if self._install_input_hooks:
+            try:
+                self._start_input_hooks()
+            except Exception:
+                with self._lock:
+                    self._state = "idle"
+                    self._recorder = None
+                raise
+
+    def stop_recording(self) -> Macro:
+        with self._lock:
+            if self._state != "recording" or self._recorder is None:
+                raise RuntimeError("Macro recording is not active")
+            recorder = self._recorder
+            self._recorder = None
+            self._latest = recorder.finish()
+            self._state = "idle"
+            keyboard_listener, mouse_listener = self._keyboard_listener, self._mouse_listener
+            self._keyboard_listener = None
+            self._mouse_listener = None
+        for listener in (keyboard_listener, mouse_listener):
+            if listener is not None:
+                listener.stop()
+        return self._latest
+
+    def record_event(self, kind: str, value: int | str | tuple[int, int], *, force: bool = False) -> bool:
+        with self._lock:
+            if self._state != "recording" or self._recorder is None:
+                return False
+            event_time = self._recorder.elapsed_ms()
+            if kind == "move" and not force and event_time - self._last_move_ms < self._move_interval_ms:
+                return False
+            if kind == "move":
+                self._last_move_ms = event_time
+            self._recorder.record(kind, value, t_ms=event_time)
+            return True
+
+    def play(self) -> bool:
+        with self._lock:
+            if self._state != "idle" or self._latest is None or not self._latest.events:
+                return False
+            macro = self._latest
+            self._state = "playing"
+            self._last_error = None
+            self._play_stop.clear()
+            self._play_thread = Thread(target=self._run_playback, args=(macro,), name="gamesight-macro-playback", daemon=True)
+            self._play_thread.start()
+            return True
+
+    def stop_playback(self) -> bool:
+        with self._lock:
+            playing = self._state == "playing"
+            if playing:
+                self._play_stop.set()
+            return playing
+
+    def wait_for_playback(self, timeout: float | None = None) -> bool:
+        with self._lock:
+            thread = self._play_thread
+        if thread is None:
+            return True
+        thread.join(timeout)
+        return not thread.is_alive()
+
+    def _run_playback(self, macro: Macro) -> None:
+        try:
+            MacroReplayer().play(macro, self._controller_factory(), self._play_stop)
+        except Exception as error:
+            with self._lock:
+                self._last_error = str(error)
+        finally:
+            with self._lock:
+                self._state = "idle"
+
+    def _dispatch_hotkeys(self) -> None:
+        while not self._dispatch_stop.is_set():
+            hotkeys = self._hotkeys
+            if hotkeys is None:
+                return
+            command = hotkeys.events.get()
+            if command == "shutdown":
+                return
+            try:
+                if command == "record":
+                    self.toggle_recording()
+                elif command == "play":
+                    self.play()
+                elif command == "stop":
+                    self.stop_playback()
+            except Exception as error:
+                with self._lock:
+                    self._last_error = str(error)
+
+    def _start_input_hooks(self) -> None:
+        from pynput import keyboard, mouse
+
+        keyboard_listener = keyboard.Listener(
+            on_press=lambda key: self._capture_key(key, "key_down"),
+            on_release=lambda key: self._capture_key(key, "key_up"),
+        )
+        mouse_listener = mouse.Listener(
+            on_move=lambda x, y: self.record_event("move", (round(x), round(y))),
+            on_click=self._capture_click,
+            on_scroll=self._capture_scroll,
+        )
+        with self._lock:
+            self._keyboard_listener = keyboard_listener
+            self._mouse_listener = mouse_listener
+        keyboard_listener.start()
+        mouse_listener.start()
+
+    def _capture_key(self, key, kind: str) -> None:
+        virtual_key = getattr(key, "vk", None) or getattr(getattr(key, "value", None), "vk", None)
+        if virtual_key is None or virtual_key in _HOTKEY_VIRTUAL_KEYS:
+            return
+        scan_code = self._virtual_key_to_scan_code(int(virtual_key))
+        if scan_code:
+            self.record_event(kind, scan_code)
+
+    def _capture_click(self, x: int, y: int, button, pressed: bool) -> None:
+        self.record_event("move", (round(x), round(y)), force=True)
+        self.record_event("mouse_down" if pressed else "mouse_up", getattr(button, "name", str(button)))
+
+    def _capture_scroll(self, x: int, y: int, dx: int, dy: int) -> None:
+        self.record_event("move", (round(x), round(y)), force=True)
+        self.record_event("scroll", (round(dx), round(dy)))
+
+    @staticmethod
+    def _virtual_key_to_scan_code(virtual_key: int) -> int:
+        if sys.platform != "win32":
+            return virtual_key
+        return int(ctypes.windll.user32.MapVirtualKeyW(virtual_key, 4))

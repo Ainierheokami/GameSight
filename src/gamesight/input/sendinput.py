@@ -17,8 +17,8 @@ class _Input(ctypes.Structure):
     _fields_ = [("type", wintypes.DWORD), ("union", _InputUnion)]
 
 _INPUT_MOUSE, _INPUT_KEYBOARD = 0, 1
-_KEY_SCANCODE, _KEY_UP, _KEY_UNICODE = 0x0008, 0x0002, 0x0004
-_MOUSE_MOVE, _MOUSE_ABSOLUTE = 0x0001, 0x8000
+_KEY_SCANCODE, _KEY_UP, _KEY_UNICODE, _KEY_EXTENDED = 0x0008, 0x0002, 0x0004, 0x0001
+_MOUSE_MOVE, _MOUSE_ABSOLUTE, _MOUSE_WHEEL, _MOUSE_HWHEEL = 0x0001, 0x8000, 0x0800, 0x1000
 _BUTTONS = {"left": (0x0002, 0x0004), "right": (0x0008, 0x0010), "middle": (0x0020, 0x0040)}
 
 
@@ -35,10 +35,16 @@ class SendInputController:
             raise OSError("SendInput failed; check desktop focus and privilege level")
 
     def key_down(self, scan_code: int) -> None:
-        self._send_one(_Input(_INPUT_KEYBOARD, _InputUnion(ki=_KeyInput(0, scan_code, _KEY_SCANCODE, 0, None))))
+        self._send_scan_code(scan_code, key_up=False)
 
     def key_up(self, scan_code: int) -> None:
-        self._send_one(_Input(_INPUT_KEYBOARD, _InputUnion(ki=_KeyInput(0, scan_code, _KEY_SCANCODE | _KEY_UP, 0, None))))
+        self._send_scan_code(scan_code, key_up=True)
+
+    def _send_scan_code(self, scan_code: int, *, key_up: bool) -> None:
+        flags = _KEY_SCANCODE | (_KEY_UP if key_up else 0)
+        if scan_code & 0xFF00:
+            flags |= _KEY_EXTENDED
+        self._send_one(_Input(_INPUT_KEYBOARD, _InputUnion(ki=_KeyInput(0, scan_code & 0xFF, flags, 0, None))))
 
     def type_text(self, text: str) -> None:
         for index in range(0, len(text.encode("utf-16-le")), 2):
@@ -53,6 +59,13 @@ class SendInputController:
 
     def mouse_down(self, button: str) -> None: self._button(button, 0)
     def mouse_up(self, button: str) -> None: self._button(button, 1)
+
+    def scroll(self, dx: int, dy: int) -> None:
+        if dy:
+            self._send_one(_Input(_INPUT_MOUSE, _InputUnion(mi=_MouseInput(0, 0, (dy * 120) & 0xFFFFFFFF, _MOUSE_WHEEL, 0, None))))
+        if dx:
+            self._send_one(_Input(_INPUT_MOUSE, _InputUnion(mi=_MouseInput(0, 0, (dx * 120) & 0xFFFFFFFF, _MOUSE_HWHEEL, 0, None))))
+
     def _button(self, button: str, index: int) -> None:
         try: flag = _BUTTONS[button][index]
         except KeyError as error: raise ValueError(f"Unsupported mouse button: {button}") from error

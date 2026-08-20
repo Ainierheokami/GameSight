@@ -20,6 +20,7 @@ from gamesight.core.contracts import Rect
 from gamesight.core.overlay import LogOverlay
 from gamesight.hud import HudSettingsRegistry
 from gamesight.core.overlay import HudStyle
+from gamesight.input.macro_runtime import MacroRuntime
 from gamesight.osd import OsdRegistry, OsdTarget
 from gamesight.profiles import GameProfile, ProfileRegistry, TaskProfile
 
@@ -30,8 +31,12 @@ FRONTEND_DIR = WEBUI_DIST_DIR if WEBUI_DIST_DIR.is_dir() else STATIC_DIR
 
 @asynccontextmanager
 async def lifespan(_app: FastAPI):
-    yield
-    capture_manager.close()
+    macro_runtime.start()
+    try:
+        yield
+    finally:
+        macro_runtime.close()
+        capture_manager.close()
 
 
 app = FastAPI(
@@ -41,6 +46,7 @@ app = FastAPI(
     lifespan=lifespan,
 )
 capture_manager = CaptureManager()
+macro_runtime = MacroRuntime()
 hud_registry = HudSettingsRegistry()
 overlay = LogOverlay(lines=4, style=hud_registry.load())
 osd_registry = OsdRegistry()
@@ -96,6 +102,32 @@ class HudSettingsRequest(BaseModel):
 
 class CaptureSettingsRequest(BaseModel):
     fps: int = 30
+
+
+@app.get("/api/macro/status")
+def macro_status() -> dict[str, object]:
+    return macro_runtime.status().json()
+
+
+@app.post("/api/macro/record/toggle")
+def toggle_macro_recording() -> dict[str, object]:
+    try:
+        return macro_runtime.toggle_recording().json()
+    except RuntimeError as error:
+        raise HTTPException(409, str(error)) from error
+
+
+@app.post("/api/macro/play")
+def play_macro() -> dict[str, object]:
+    if not macro_runtime.play():
+        raise HTTPException(409, "Record a macro first, or wait for the current operation to finish")
+    return macro_runtime.status().json()
+
+
+@app.post("/api/macro/stop")
+def stop_macro() -> dict[str, object]:
+    macro_runtime.stop_playback()
+    return macro_runtime.status().json()
 
 
 @app.get("/api/games")
