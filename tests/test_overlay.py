@@ -1,6 +1,7 @@
 from datetime import datetime
 
 from gamesight.core.overlay import LogOverlay
+from gamesight.core import overlay as overlay_module
 from gamesight.overlay_app import _format_audit_event
 
 
@@ -15,3 +16,17 @@ def test_overlay_formats_legacy_input_audit_record() -> None:
 def test_overlay_adds_timestamp_and_keeps_structured_log_line() -> None:
     assert LogOverlay._format_line("HUD attached", now=datetime(2026, 8, 20, 12, 34, 56)) == "12:34:56 | INFO  | HUD attached"
     assert LogOverlay._format_line("12:34:56 | ERROR | capture failed") == "12:34:56 | ERROR | capture failed"
+
+
+def test_detach_hides_an_existing_hud_window(monkeypatch) -> None:
+    overlay = LogOverlay()
+    overlay._target_hwnd = 111
+    overlay._hwnd = 222
+    hidden: list[tuple[int, int]] = []
+    monkeypatch.setattr(overlay_module.ctypes.windll.user32, "IsWindow", lambda hwnd: True)
+    monkeypatch.setattr(overlay_module.win32gui, "ShowWindow", lambda hwnd, command: hidden.append((hwnd, command)))
+
+    overlay.detach()
+
+    assert overlay.target_hwnd is None
+    assert hidden == [(222, overlay_module.win32con.SW_HIDE)]

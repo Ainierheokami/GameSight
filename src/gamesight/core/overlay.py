@@ -81,6 +81,11 @@ class LogOverlay:
 
         with self._lock:
             self._target_hwnd = None
+        # A detached HUD must never remain at its previous desktop position.
+        # The UI loop will show it again when a new target is attached.
+        hwnd = self._hwnd
+        if hwnd is not None and ctypes.windll.user32.IsWindow(hwnd):
+            win32gui.ShowWindow(hwnd, win32con.SW_HIDE)
 
     @property
     def target_hwnd(self) -> int | None:
