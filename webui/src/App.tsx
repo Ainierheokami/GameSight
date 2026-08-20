@@ -270,7 +270,7 @@ export default function App() {
       </aside>
       <section className="content">
         <header>
-          <div>
+          <div className="page-heading">
             <small>工作区</small>
             <h1>{view}</h1>
           </div>
