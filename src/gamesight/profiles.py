@@ -17,6 +17,10 @@ class GameProfile:
     name: str
     process_name: str = ""
     assets_dir: str = ""
+    launch_path: str = ""
+    launch_args: str = ""
+    launch_cwd: str = ""
+    launch_wait_seconds: int = 8
 
     def json(self) -> dict[str, object]:
         return asdict(self)
@@ -80,7 +84,8 @@ class ProfileRegistry:
         process_name = Path(profile.process_name).name.lower() if profile.process_name.strip() else ""
         if process_name and not process_name.endswith(".exe"):
             raise ValueError("Process name must be an .exe filename")
-        normalized = GameProfile(normalized_id, name, process_name, profile.assets_dir.strip())
+        wait_seconds = max(0, min(120, int(profile.launch_wait_seconds)))
+        normalized = GameProfile(normalized_id, name, process_name, profile.assets_dir.strip(), profile.launch_path.strip(), profile.launch_args.strip(), profile.launch_cwd.strip(), wait_seconds)
         games = {item.id: item for item in self.games()}
         games[normalized.id] = normalized
         self._write(self.games_path, "games", [item.json() for item in games.values()])

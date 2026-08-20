@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from pathlib import Path
+import subprocess
 
 import uvicorn
 from fastapi import FastAPI, HTTPException
@@ -55,6 +56,10 @@ class GameProfileRequest(BaseModel):
     name: str
     process_name: str = ""
     assets_dir: str = ""
+    launch_path: str = ""
+    launch_args: str = ""
+    launch_cwd: str = ""
+    launch_wait_seconds: int = 8
 
 
 class TaskProfileRequest(BaseModel):
@@ -79,6 +84,31 @@ def save_game(request: GameProfileRequest) -> dict[str, object]:
     except ValueError as error:
         raise HTTPException(422, str(error)) from error
     return {"game": profile.json()}
+
+
+@app.get("/api/processes")
+def processes() -> dict[str, list[dict[str, object]]]:
+    """Visible top-level windows; the user chooses which one to bind."""
+
+    return {"processes": [source.json() for source in capture_manager.sources() if source.kind == "window"]}
+
+
+@app.post("/api/games/{game_id}/launch")
+def launch_game(game_id: str) -> dict[str, object]:
+    profile_registry.ensure_defaults()
+    game = next((item for item in profile_registry.games() if item.id == game_id), None)
+    if game is None:
+        raise HTTPException(404, "Game profile not found")
+    if not game.launch_path:
+        raise HTTPException(409, "Set an executable path in the game profile first")
+    executable = Path(game.launch_path)
+    if not executable.is_file():
+        raise HTTPException(422, "Configured executable path does not exist")
+    cwd = Path(game.launch_cwd) if game.launch_cwd else executable.parent
+    if not cwd.is_dir():
+        raise HTTPException(422, "Configured working directory does not exist")
+    process = subprocess.Popen([str(executable), *game.launch_args.split()], cwd=cwd)
+    return {"started": True, "pid": process.pid, "wait_seconds": game.launch_wait_seconds}
 
 
 @app.get("/api/tasks")

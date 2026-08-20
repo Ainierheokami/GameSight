@@ -22,6 +22,22 @@ def discover_sources() -> list[CaptureSource]:
     width, height = user32.GetSystemMetrics(0), user32.GetSystemMetrics(1)
     result = [CaptureSource("monitor:0", "monitor", "主显示器", Rect(0, 0, width, height))]
     callback_type = ctypes.WINFUNCTYPE(ctypes.c_bool, ctypes.c_void_p, ctypes.c_void_p)
+
+    def process_name(hwnd: int) -> str | None:
+        process_id = wintypes.DWORD()
+        user32.GetWindowThreadProcessId(hwnd, ctypes.byref(process_id))
+        handle = ctypes.windll.kernel32.OpenProcess(0x1000, False, process_id.value)
+        if not handle:
+            return None
+        try:
+            path = ctypes.create_unicode_buffer(32768)
+            size = wintypes.DWORD(len(path))
+            if ctypes.windll.kernel32.QueryFullProcessImageNameW(handle, 0, path, ctypes.byref(size)):
+                return path.value.rsplit("\\", 1)[-1].lower()
+        finally:
+            ctypes.windll.kernel32.CloseHandle(handle)
+        return None
+
     def each(hwnd: int, _: int) -> bool:
         if not user32.IsWindowVisible(hwnd) or user32.IsIconic(hwnd): return True
         length = user32.GetWindowTextLengthW(hwnd)
@@ -29,7 +45,7 @@ def discover_sources() -> list[CaptureSource]:
         title = ctypes.create_unicode_buffer(length + 1); user32.GetWindowTextW(hwnd, title, len(title))
         rect = wintypes.RECT(); user32.GetWindowRect(hwnd, ctypes.byref(rect))
         if rect.right - rect.left < 160 or rect.bottom - rect.top < 100: return True
-        result.append(CaptureSource(f"window:{hwnd}", "window", title.value, Rect(rect.left, rect.top, rect.right-rect.left, rect.bottom-rect.top), hwnd=hwnd))
+        result.append(CaptureSource(f"window:{hwnd}", "window", title.value, Rect(rect.left, rect.top, rect.right-rect.left, rect.bottom-rect.top), hwnd=hwnd, process_name=process_name(hwnd)))
         return True
     user32.EnumWindows(callback_type(each), 0)
     return result
