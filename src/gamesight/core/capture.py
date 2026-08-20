@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import sys
+from functools import lru_cache
+from threading import Lock
 from typing import Protocol
 
 import numpy as np
@@ -39,15 +41,20 @@ class DxcamCapture:
         import dxcam
 
         self._camera = dxcam.create(device_idx=0, output_idx=output_index, output_color="BGR", backend=backend)
+        self._lock = Lock()
 
     def grab(self, region: Rect | None = None) -> np.ndarray:
         bounds = None if region is None else (region.x, region.y, region.x + region.width, region.y + region.height)
-        frame = self._camera.grab(region=bounds, new_frame_only=False)
+        # DXcam owns a persistent Desktop Duplication session. Serialize access
+        # because FastAPI may run preview requests on multiple worker threads.
+        with self._lock:
+            frame = self._camera.grab(region=bounds, new_frame_only=False)
         if frame is None:
             raise CaptureError("DXcam returned no frame.")
         return frame
 
 
+@lru_cache(maxsize=1)
 def default_capture() -> FrameCapture:
     """Use GPU-backed capture where available, falling back safely elsewhere."""
 

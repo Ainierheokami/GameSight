@@ -31,9 +31,12 @@ class WindowGraphicsCapture:
         @capture.event
         def on_frame_arrived(frame, _control) -> None:
             # The library's mapped buffer is valid only for this callback. Copy
-            # before handing the frame to another thread, and discard alpha.
+            # once before handing it to another thread, discard alpha, and mark
+            # the published snapshot immutable so readers can safely share it.
+            latest = frame.frame_buffer[:, :, :3].copy()
+            latest.setflags(write=False)
             with self._lock:
-                self._frame = frame.frame_buffer[:, :, :3].copy()
+                self._frame = latest
             self._frame_ready.set()
 
         @capture.event
@@ -50,7 +53,9 @@ class WindowGraphicsCapture:
         with self._lock:
             if self._frame is None:
                 raise RuntimeError("Window capture returned no frame")
-            return self._frame.copy()
+            # The callback replaces (rather than mutates) this immutable array,
+            # so a reader can retain it without a second full-frame copy.
+            return self._frame
 
     def close(self) -> None:
         self._control.stop()

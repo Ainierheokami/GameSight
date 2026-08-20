@@ -16,6 +16,8 @@ logs/
 captures/
 profiles/local.*
 assets/private/
+output/playwright/
+.playwright-cli/
 
 # Editors and operating systems
 .vscode/

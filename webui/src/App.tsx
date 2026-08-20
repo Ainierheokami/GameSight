@@ -646,7 +646,7 @@ export default function App() {
             <section className="preview large">
               <div className="panel-title">
                 <span>{selected ? selected.label : "请选择窗口"}</span>
-                <div>
+                <div className="capture-actions">
                   <button
                     className="link"
                     onClick={() =>

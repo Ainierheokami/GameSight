@@ -6,6 +6,7 @@ from contextlib import asynccontextmanager
 from pathlib import Path
 import subprocess
 
+import numpy as np
 import uvicorn
 from fastapi import FastAPI, HTTPException
 from pydantic import BaseModel, Field
@@ -204,8 +205,6 @@ def stop_capture() -> dict[str, bool]:
 def capture_preview() -> Response:
     source = capture_manager.selected
     if source is None: raise HTTPException(409, "Select a capture source first")
-    from io import BytesIO
-    from PIL import Image
     if source.hwnd is not None:
         # WGC captures the target HWND itself, excluding our external HUD and
         # any other top-level desktop window.
@@ -226,9 +225,26 @@ def capture_preview() -> Response:
             raise HTTPException(422, "Selected window is outside the visible desktop")
         with overlay.hidden_during_capture():
             frame = capture_screen(Rect(left, top, right - left, bottom - top))
-    image = Image.fromarray(frame[:, :, ::-1])
-    image.thumbnail((640, 360)); data = BytesIO(); image.save(data, "JPEG", quality=70)
-    return Response(data.getvalue(), media_type="image/jpeg")
+    return Response(_encode_preview_jpeg(frame), media_type="image/jpeg")
+
+
+def _encode_preview_jpeg(frame: np.ndarray) -> bytes:
+    """Resize and encode a BGR frame without an intermediate RGB copy."""
+
+    import cv2
+
+    height, width = frame.shape[:2]
+    scale = min(640 / width, 360 / height, 1.0)
+    if scale < 1.0:
+        frame = cv2.resize(
+            frame,
+            (max(1, round(width * scale)), max(1, round(height * scale))),
+            interpolation=cv2.INTER_AREA,
+        )
+    success, encoded = cv2.imencode(".jpg", frame, [cv2.IMWRITE_JPEG_QUALITY, 70])
+    if not success:
+        raise HTTPException(500, "Unable to encode capture preview")
+    return encoded.tobytes()
 
 
 @app.post("/api/overlay/attach/{source_id:path}")

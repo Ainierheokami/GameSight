@@ -228,6 +228,16 @@ button.secondary {
   margin-right: 12px;
   padding: 8px 4px;
 }
+.capture-actions {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: 8px;
+}
+.capture-actions .link {
+  padding: 8px 4px;
+}
 button:disabled {
   cursor: not-allowed;
   filter: grayscale(0.4);

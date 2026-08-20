@@ -1,4 +1,6 @@
 from fastapi.testclient import TestClient
+import cv2
+import numpy as np
 
 from gamesight.osd import OsdRegistry
 from gamesight.profiles import ProfileRegistry
@@ -70,3 +72,14 @@ def test_stop_capture_releases_the_selected_capture_session() -> None:
         assert capture_manager.cleared
     finally:
         web_app.capture_manager = original
+
+
+def test_preview_encoder_downscales_bgr_frames_without_changing_aspect_ratio() -> None:
+    frame = np.zeros((1080, 1920, 3), dtype=np.uint8)
+    frame[:, :, 2] = 255
+
+    encoded = web_app._encode_preview_jpeg(frame)
+    decoded = cv2.imdecode(np.frombuffer(encoded, dtype=np.uint8), cv2.IMREAD_COLOR)
+
+    assert decoded.shape == (360, 640, 3)
+    assert decoded[0, 0, 2] > 240
