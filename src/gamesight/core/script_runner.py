@@ -9,6 +9,9 @@ import time
 from threading import Event, Thread
 from typing import Any
 
+if sys.platform == "win32":
+    from ctypes import wintypes
+
 from gamesight.core.logging_service import log_service
 from gamesight.core.overlay import LogOverlay
 from gamesight.input.contracts import InputController
@@ -657,9 +660,12 @@ class ScriptRunner:
                     local_x, local_y = _calculate_anchor_point(box, anchor, offset_x, offset_y)
                     screen_x, screen_y = local_x, local_y
                     if hwnd_target and sys.platform == "win32":
-                        pt = wintypes.POINT(local_x, local_y)
-                        ctypes.windll.user32.ClientToScreen(hwnd_target, ctypes.byref(pt))
-                        screen_x, screen_y = pt.x, pt.y
+                        try:
+                            pt = wintypes.POINT(local_x, local_y)
+                            ctypes.windll.user32.ClientToScreen(hwnd_target, ctypes.byref(pt))
+                            screen_x, screen_y = pt.x, pt.y
+                        except Exception as e:
+                            log_service.debug("SCRIPT", f"窗口坐标转换失败: {e}")
 
                     log_service.info("SCRIPT", f"✅ 图像匹配成功 (相似度: {score:.3f}): 命中区域 [{box.x},{box.y} {box.width}x{box.height}] -> 联动目标点: ({screen_x}, {screen_y})")
 
