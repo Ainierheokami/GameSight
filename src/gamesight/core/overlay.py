@@ -95,6 +95,13 @@ class LogOverlay:
         with self._lock:
             self._target_hwnd = hwnd
             self.target_lost.clear()
+            # A new target starts a new HUD session. Retaining old target logs
+            # makes a fast reattach look like multiple overlapping HUDs.
+            self._lines.clear()
+            while not self._queue.empty():
+                self._queue.get()
+        if self._hwnd is not None and ctypes.windll.user32.IsWindow(self._hwnd):
+            win32gui.ShowWindow(self._hwnd, win32con.SW_HIDE)
         self.start()
 
     def detach(self) -> None:

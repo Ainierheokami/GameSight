@@ -30,3 +30,17 @@ def test_detach_hides_an_existing_hud_window(monkeypatch) -> None:
 
     assert overlay.target_hwnd is None
     assert hidden == [(222, overlay_module.win32con.SW_HIDE)]
+
+
+def test_attach_starts_a_fresh_log_session(monkeypatch) -> None:
+    overlay = LogOverlay()
+    overlay._lines.append("old target log")
+    overlay.write("old queued log")
+    monkeypatch.setattr(overlay_module.ctypes.windll.user32, "IsWindow", lambda hwnd: True)
+    monkeypatch.setattr(overlay, "start", lambda: None)
+
+    overlay.attach_to_window(123)
+
+    assert overlay.target_hwnd == 123
+    assert list(overlay._lines) == []
+    assert overlay._queue.empty()
