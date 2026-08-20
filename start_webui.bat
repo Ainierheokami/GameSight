@@ -3,6 +3,24 @@ chcp 65001 >nul
 title GameSight 控制台
 
 cd /d "%~dp0"
+
+rem Input injection into elevated games requires GameSight at the same integrity level.
+rem Relaunch this bootstrap with RunAs before touching the existing service port.
+set "GAMESIGHT_BOOTSTRAP=%~f0"
+set "GAMESIGHT_ROOT=%~dp0"
+powershell -NoProfile -Command "if ((New-Object Security.Principal.WindowsPrincipal([Security.Principal.WindowsIdentity]::GetCurrent())).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)) { exit 0 } else { exit 1 }" >nul 2>nul
+if errorlevel 1 (
+    echo [权限] GameSight 需要管理员权限以控制管理员权限运行的游戏。
+    echo [权限] 请在接下来的 UAC 窗口中选择“是”...
+    powershell -NoProfile -Command "try { Start-Process -FilePath $env:GAMESIGHT_BOOTSTRAP -Verb RunAs -WorkingDirectory $env:GAMESIGHT_ROOT -ErrorAction Stop; exit 0 } catch { exit 1 }"
+    if errorlevel 1 (
+        echo [错误] 未获得管理员权限，GameSight 未启动。
+        pause
+        exit /b 1
+    )
+    exit /b 0
+)
+
 set "PYTHONPATH=%~dp0src;%PYTHONPATH%"
 
 echo ===================================================
