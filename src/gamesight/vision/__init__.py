@@ -1,0 +1,1 @@
+"""Recognition contracts and implementations."""

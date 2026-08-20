@@ -1,0 +1,37 @@
+# GameSight
+
+个人维护的多游戏视觉自动化工具箱。项目以 Python 为主，按“通用能力”和“游戏适配”分层：游戏 UI 更新时，只改对应游戏的素材、流程或配置，不改核心模块。
+
+## 目录
+
+```text
+src/gamesight/
+  core/       截图、输入、日志、重试等与游戏无关的能力
+  vision/     OCR、模板匹配、颜色/特征识别的抽象接口
+  games/      每款游戏独立的流程、素材引用和配置
+assets/       共用图片等静态资源
+profiles/     本机显示、窗口和任务方案配置
+tests/        不依赖实际游戏窗口的单元测试
+```
+
+## 原则
+
+- `core` 不得包含游戏名称、坐标或图片素材。
+- 游戏专用坐标、识别条件和流程只放在 `games/<game>/`。
+- 复杂判断可写 Python；可调参数应留在配置或游戏模块中。
+- 不提交账号、密码、令牌、截图录像等个人数据。
+
+## 快速开始
+
+需要 Python 3.11 或更高版本：
+
+```powershell
+cd D:\autogame\GameSight
+python -m venv .venv
+.\.venv\Scripts\Activate.ps1
+python -m pip install -e .[dev]
+python -m gamesight
+pytest
+```
+
+当前初始化版本不会控制任何游戏；它只提供可扩展的项目边界和最小自检命令。
