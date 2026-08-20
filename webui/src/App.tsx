@@ -132,60 +132,196 @@ const blankTask = (): Task => ({
 });
 
 const stepTemplates = [
+  // 窗口与流程控制
   {
-    id: "launch_process",
-    hint: "启动进程",
-    fields: [["executable", "程序路径", "可留空，使用游戏启动配置"], ["args", "启动参数", "例如 --windowed"], ["cwd", "工作目录", "可留空"]],
+    id: "foreground_window",
+    category: "窗口与流程",
+    hint: "🎯 聚焦前台窗口",
+    fields: [["process_name", "进程名(可选)", "留空自动聚焦当前活动窗口"]],
   },
   {
     id: "wait_window",
-    hint: "等待窗口",
-    fields: [["process_name", "进程名", "例如 game.exe"], ["timeout_seconds", "超时（秒）", "15"]],
+    category: "窗口与流程",
+    hint: "⏳ 等待窗口就绪",
+    fields: [["process_name", "目标进程名", "例如 msedge.exe 或 game.exe"], ["timeout_seconds", "超时（秒）", "15"]],
   },
   {
-    id: "select_capture",
-    hint: "选择捕获源",
-    fields: [["process_name", "进程名", "从下方建议中选择"]],
+    id: "sleep",
+    category: "窗口与流程",
+    hint: "⏱ 延时等待",
+    fields: [["seconds", "等待秒数", "1.0"]],
   },
-  { id: "preview_frame", hint: "刷新预览", fields: [] },
+  {
+    id: "launch_process",
+    category: "窗口与流程",
+    hint: "🚀 启动外部程序",
+    fields: [["executable", "程序路径", "可留空，使用游戏启动配置"], ["args", "启动参数", "例如 --windowed"], ["cwd", "工作目录", "可留空"]],
+  },
+  {
+    id: "capture_and_verify",
+    category: "窗口与流程",
+    hint: "📸 画面校验记录点",
+    fields: [["tag", "校验标签(可选)", "checkpoint_1"]],
+  },
+
+  // 键盘交互
   {
     id: "press_chord",
-    hint: "键盘快捷键",
-    fields: [["keys", "按键组合", "例如 CTRL+L"]],
+    category: "键盘交互",
+    hint: "⌨️ 快捷键组合",
+    fields: [["keys", "按键组合", "例如 Ctrl+L, Alt+F4, Enter"]],
   },
-  { id: "click", hint: "鼠标点击", fields: [["x", "X 坐标", "0"], ["y", "Y 坐标", "0"]] },
-  { id: "input_move", hint: "录制 · 鼠标移动", fields: [["x", "X 坐标", "0"], ["y", "Y 坐标", "0"]] },
-  { id: "input_mouse_down", hint: "录制 · 鼠标按下", fields: [["button", "鼠标键", "left"]] },
-  { id: "input_mouse_up", hint: "录制 · 鼠标抬起", fields: [["button", "鼠标键", "left"]] },
-  { id: "input_scroll", hint: "录制 · 鼠标滚轮", fields: [["dx", "水平滚动", "0"], ["dy", "垂直滚动", "0"]] },
-  { id: "input_key_down", hint: "录制 · 键盘按下", fields: [["scan_code", "扫描码", "0"]] },
-  { id: "input_key_up", hint: "录制 · 键盘抬起", fields: [["scan_code", "扫描码", "0"]] },
+  {
+    id: "type_text",
+    category: "键盘交互",
+    hint: "💬 输入文本内容",
+    fields: [["text", "输入文本", "例如 https://www.baidu.com"]],
+  },
+  {
+    id: "press_scan_codes",
+    category: "键盘交互",
+    hint: "🔘 敲击单个按键",
+    fields: [["scan_code", "按键名或扫描码", "例如 Enter, Escape, Space, Tab"]],
+  },
+  {
+    id: "input_key_down",
+    category: "键盘交互",
+    hint: "⬇️ 长按键盘按键",
+    fields: [["scan_code", "按键名或扫描码", "例如 Shift, W, Ctrl"]],
+  },
+  {
+    id: "input_key_up",
+    category: "键盘交互",
+    hint: "⬆️ 松开键盘按键",
+    fields: [["scan_code", "按键名或扫描码", "例如 Shift, W, Ctrl"]],
+  },
+
+  // 鼠标交互
+  {
+    id: "click",
+    category: "鼠标交互",
+    hint: "🖱️ 鼠标点击坐标",
+    fields: [["x", "X 坐标", "0"], ["y", "Y 坐标", "0"], ["button", "按键(left/right/middle)", "left"]],
+  },
+  {
+    id: "input_move",
+    category: "鼠标交互",
+    hint: "📍 鼠标移动坐标",
+    fields: [["x", "目标 X 坐标", "0"], ["y", "目标 Y 坐标", "0"]],
+  },
+  {
+    id: "input_mouse_down",
+    category: "鼠标交互",
+    hint: "🔽 按住鼠标按键",
+    fields: [["button", "鼠标按键(left/right/middle)", "left"]],
+  },
+  {
+    id: "input_mouse_up",
+    category: "鼠标交互",
+    hint: "🔼 松开鼠标按键",
+    fields: [["button", "鼠标按键(left/right/middle)", "left"]],
+  },
+  {
+    id: "input_scroll",
+    category: "鼠标交互",
+    hint: "🔄 鼠标滚轮滚动",
+    fields: [["dx", "水平滚动", "0"], ["dy", "垂直滚动(正上负下)", "-1"]],
+  },
+
+  // 图像识别与 OCR
   {
     id: "find_template",
-    hint: "图像识别",
-    fields: [["path", "素材路径", "games/<游戏>/assets/button.png"], ["confidence", "置信度", "0.85"]],
+    category: "图像与识别",
+    hint: "🖼️ 图像素材匹配",
+    fields: [["path", "素材路径", "games/<游戏>/assets/button.png"], ["confidence", "相似度阈值", "0.85"]],
   },
   {
     id: "wait_ocr",
-    hint: "OCR 条件",
+    category: "图像与识别",
+    hint: "🔤 OCR 文字识别等待",
     fields: [["text", "目标文字", "例如 领取奖励"], ["timeout_seconds", "超时（秒）", "10"]],
   },
-  { id: "sleep", hint: "延时", fields: [["seconds", "等待秒数", "1"]] },
-  { id: "custom", hint: "自定义调用", fields: [["expression", "英文调用", "tool_name(argument=\"value\")"]] },
+
+  // 高级与扩展
+  {
+    id: "select_capture",
+    category: "高级与扩展",
+    hint: "🎯 切换捕获源",
+    fields: [["process_name", "进程名", "从下方建议中选择"]],
+  },
+  {
+    id: "preview_frame",
+    category: "高级与扩展",
+    hint: "🖼️ 刷新预览帧",
+    fields: [],
+  },
+  {
+    id: "custom",
+    category: "高级与扩展",
+    hint: "⚙️ 自定义表达式调用",
+    fields: [["expression", "英文调用", "tool_name(argument=\"value\")"]],
+  },
 ];
 
 const stepTemplate = (kind: string) => stepTemplates.find((item) => item.id === kind) || stepTemplates.at(-1)!;
-const newStep = (kind = "wait_window"): Step => ({ id: `${Date.now()}-${Math.random()}`, kind, params: Object.fromEntries(stepTemplate(kind).fields.map(([name]) => [name, ""])) });
+const newStep = (kind = "wait_window"): Step => ({
+  id: `${Date.now()}-${Math.random()}`,
+  kind,
+  params: Object.fromEntries(stepTemplate(kind).fields.map(([name]) => [name, ""])),
+});
 const decodeStep = (value: string): Step => {
-  const match = value.match(/^(\w+)\((.*)\)$/);
-  const kind = match && stepTemplates.some((item) => item.id === match[1]) ? match[1] : "custom";
-  const step = newStep(kind);
-  if (kind === "custom") return { ...step, params: { expression: value } };
-  for (const [, key, quoted, bare] of match![2].matchAll(/(\w+)=(?:"([^"]*)"|([^,)]*))/g)) step.params[key] = (quoted ?? bare ?? "").trim();
+  const trimmed = value.trim();
+  const match = trimmed.match(/^(\w+)(?:\((.*)\))?$/);
+  if (!match) {
+    const step = newStep("custom");
+    return { ...step, params: { expression: trimmed } };
+  }
+  const kindName = match[1];
+  const rawArgs = match[2] || "";
+  const tpl = stepTemplates.find((item) => item.id === kindName);
+  if (!tpl) {
+    const step = newStep("custom");
+    return { ...step, params: { expression: trimmed } };
+  }
+  const step = newStep(kindName);
+  if (!rawArgs) return step;
+
+  const parts = rawArgs.split(",");
+  for (let i = 0; i < parts.length; i++) {
+    const part = parts[i].trim();
+    if (!part) continue;
+    if (part.includes("=")) {
+      const [k, ...rest] = part.split("=");
+      const v = rest.join("=").trim().replace(/^["']|["']$/g, "");
+      step.params[k.trim()] = v;
+    } else {
+      const v = part.replace(/^["']|["']$/g, "");
+      const fieldDef = tpl.fields[i];
+      if (fieldDef) {
+        step.params[fieldDef[0]] = v;
+      }
+    }
+  }
   return step;
 };
-const numericStepFields = new Set(["x", "y", "dx", "dy", "scan_code", "confidence"]);
-const encodeStep = (step: Step) => step.kind === "custom" ? step.params.expression || "" : `${step.kind}(${stepTemplate(step.kind).fields.map(([key]) => `${key}=${key.includes("seconds") || numericStepFields.has(key) ? (step.params[key] || "0") : `"${step.params[key] || ""}"`}`).join(", ")})`;
+const numericStepFields = new Set(["x", "y", "dx", "dy", "scan_code", "confidence", "timeout_seconds", "seconds"]);
+const encodeStep = (step: Step): string => {
+  if (step.kind === "custom") return step.params.expression || "";
+  const tpl = stepTemplate(step.kind);
+  if (!tpl.fields.length) return step.kind;
+  const args = tpl.fields
+    .map(([key]) => {
+      const val = step.params[key];
+      if (val === undefined || val === "") return "";
+      const isNum = numericStepFields.has(key);
+      return `${key}=${isNum ? val : `"${val}"`}`;
+    })
+    .filter(Boolean);
+  if (!args.length && (step.kind === "foreground_window" || step.kind === "capture_and_verify" || step.kind === "preview_frame")) {
+    return step.kind;
+  }
+  return `${step.kind}(${args.join(", ")})`;
+};
 const fromApiScript = (script: ApiScript): Script => ({ ...script, scope: script.scope || "game", steps: (script.steps || []).map(decodeStep) });
 const toApiScript = (script: Script): ApiScript => ({ ...script, steps: script.steps.map(encodeStep) });
 
@@ -1272,18 +1408,41 @@ export default function App() {
                       }}
                       defaultValue=""
                     >
-                      <option value="">选择要插入的步骤…</option>
-                      {stepTemplates.map((template) => (
-                        <option key={template.id} value={template.id}>{template.hint}</option>
+                      <option value="">选择要插入的动作类型…</option>
+                      {Array.from(new Set(stepTemplates.map((t) => t.category))).map((cat) => (
+                        <optgroup label={cat} key={cat}>
+                          {stepTemplates
+                            .filter((t) => t.category === cat)
+                            .map((template) => (
+                              <option key={template.id} value={template.id}>
+                                {template.hint}
+                              </option>
+                            ))}
+                        </optgroup>
                       ))}
                     </select>
                   </label>
                 </div>
                 <div className="step-shortcuts" aria-label="常用步骤">
-                  <span>常用</span>
-                  {stepTemplates.filter((item) => ["wait_window", "select_capture", "press_chord", "click", "find_template"].includes(item.id)).map((template) => (
-                    <button type="button" key={template.id} onClick={() => addStep(template.id)}>+ {template.hint}</button>
-                  ))}
+                  <span>常用动作</span>
+                  {[
+                    "foreground_window",
+                    "press_chord",
+                    "type_text",
+                    "press_scan_codes",
+                    "click",
+                    "sleep",
+                    "find_template",
+                    "wait_window",
+                  ].map((tplId) => {
+                    const tpl = stepTemplates.find((t) => t.id === tplId);
+                    if (!tpl) return null;
+                    return (
+                      <button type="button" key={tpl.id} onClick={() => addStep(tpl.id)}>
+                        + {tpl.hint}
+                      </button>
+                    );
+                  })}
                 </div>
                 <section className={`macro-console ${macroStatus.state}`} aria-live="polite">
                   <div className="macro-status">
