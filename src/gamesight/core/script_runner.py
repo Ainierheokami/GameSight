@@ -98,6 +98,7 @@ def _get_step_hint(step_expr: str) -> str:
         "attach_hud": "🪟 附着 HUD 叠加层",
         "detach_hud": "🚫 关闭 HUD 叠加层",
         "bind_capture": "📷 绑定画面捕获源",
+        "check_process": "🔍 检查进程运行状态",
         "capture_and_verify": "📸 画面校验记录点",
     }
     return mapping.get(kind, f"⚙️ {kind}")
@@ -467,6 +468,21 @@ class ScriptRunner:
             return True
 
         elif kind == "launch_process":
+            proc_name = params.get("process_name", "").strip()
+            if not proc_name and game and getattr(game, "process_name", None):
+                proc_name = game.process_name
+            game_title = getattr(game, "name", "") if game else ""
+            skip_if_running = params.get("skip_if_running", "true").lower() in {"true", "1", "yes"}
+
+            # 智能防重开：若目标游戏已在运行，自动跳过启动并聚焦窗口
+            if skip_if_running and (proc_name or game_title):
+                hwnd = _find_window_by_process(proc_name, game_title)
+                if hwnd:
+                    log_service.info("SCRIPT", f"💡 检测到游戏「{game_title or proc_name}」已在运行中 (窗口: [{hwnd}])，自动跳过启动并聚焦窗口。")
+                    _bring_to_foreground(hwnd)
+                    self._sync_capture_and_overlay(hwnd, proc_name)
+                    return True
+
             executable = params.get("executable", "").strip()
             args = params.get("args", "").strip()
             cwd = params.get("cwd", "").strip()
@@ -479,6 +495,20 @@ class ScriptRunner:
             if not executable:
                 raise ValueError("启动进程步骤未指定路径，且所属游戏档案中未配置启动项。")
             launch_executable(executable, args=args, cwd=cwd, auto_elevate=True)
+            return True
+
+        elif kind in {"check_process", "is_running"}:
+            proc_name = params.get("process_name", "").strip()
+            if not proc_name and game and getattr(game, "process_name", None):
+                proc_name = game.process_name
+            game_title = getattr(game, "name", "") if game else ""
+            hwnd = _find_window_by_process(proc_name, game_title) if (proc_name or game_title) else None
+            if hwnd:
+                log_service.info("SCRIPT", f"✅ 进程状态检测: 目标「{game_title or proc_name}」正在运行 (窗口: [{hwnd}])")
+                _bring_to_foreground(hwnd)
+                self._sync_capture_and_overlay(hwnd, proc_name)
+            else:
+                log_service.warn("SCRIPT", f"⚠️ 进程状态检测: 目标「{game_title or proc_name}」当前未在运行。")
             return True
 
         elif kind == "capture_and_verify":

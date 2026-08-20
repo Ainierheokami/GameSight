@@ -154,8 +154,19 @@ const stepTemplates = [
   {
     id: "launch_process",
     category: "窗口与流程",
-    hint: "🚀 启动外部程序",
-    fields: [["executable", "程序路径", "留空自动使用所属游戏启动配置"], ["args", "启动参数", "留空使用所属游戏参数"], ["cwd", "工作目录", "留空自动使用程序目录"]],
+    hint: "🚀 启动外部程序 (支持已运行时自动跳过)",
+    fields: [
+      ["executable", "程序路径", "留空自动使用所属游戏启动配置"],
+      ["args", "启动参数", "留空使用所属游戏参数"],
+      ["cwd", "工作目录", "留空自动使用程序目录"],
+      ["skip_if_running", "已运行时跳过", "true"],
+    ],
+  },
+  {
+    id: "check_process",
+    category: "窗口与流程",
+    hint: "🔍 检查进程运行状态",
+    fields: [["process_name", "进程名(可选)", "留空自动检查所属游戏"]],
   },
   {
     id: "capture_and_verify",
@@ -325,7 +336,7 @@ const decodeStep = (value: string): Step => {
   return step;
 };
 const numericStepFields = new Set(["x", "y", "dx", "dy", "scan_code", "confidence", "timeout_seconds", "seconds"]);
-const noArgStepKinds = new Set(["foreground_window", "capture_and_verify", "preview_frame", "attach_hud", "detach_hud", "bind_capture"]);
+const noArgStepKinds = new Set(["foreground_window", "capture_and_verify", "preview_frame", "attach_hud", "detach_hud", "bind_capture", "check_process"]);
 const encodeStep = (step: Step): string => {
   if (step.kind === "custom") return step.params.expression || "";
   const tpl = stepTemplate(step.kind);
