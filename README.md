@@ -52,7 +52,7 @@ gamesight-web
 
 ## MCP 智能体接入
 
-运行 `gamesight-mcp` 可启动标准 MCP stdio Server。它提供 `gamesight_status`、`list_capture_sources`、`select_capture_source` 与 `selected_capture_source` 工具。首版仅开放发现与选择能力，不开放键鼠注入。
+运行 `gamesight-mcp` 可启动标准 MCP stdio Server。它提供 `gamesight_status`、`list_capture_sources`、`select_capture_source`、`selected_capture_source`、`foreground_window`、`press_scan_codes`、`move_mouse` 与 `click_screen_position` 工具。键鼠操作仅作用于前台窗口，并写入 `logs/mcp-input.jsonl` 审计日志。
 
 示例 MCP 配置：
 
