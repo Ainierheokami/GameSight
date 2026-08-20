@@ -12,11 +12,14 @@ import ctypes
 import queue
 import re
 import sys
-import tkinter as tk
 from collections import deque
 from ctypes import wintypes
 from datetime import datetime
 from threading import Event, Lock, Thread
+
+import win32api
+import win32con
+import win32gui
 
 
 class OverlayLogHandler(logging.Handler):
@@ -48,6 +51,8 @@ class LogOverlay:
         self.target_lost = Event()
         self._lock = Lock()
         self._window_procs: list[object] = []
+        self._hwnd: int | None = None
+        self._hud_size = (440, 130)
 
     def start(self) -> None:
         with self._lock:
@@ -92,59 +97,84 @@ class LogOverlay:
         return f"{timestamp} | INFO  | {message}"
 
     def _run(self) -> None:
-        root = tk.Tk()
-        root.overrideredirect(True)
-        root.attributes("-topmost", True)
-        root.attributes("-alpha", 0.58)
-        root.geometry(f"440x130+{self._x}+{self._y}")
-        log_view = tk.Text(root, padx=10, pady=8, bg="#101514", fg="#dcfce7", font=("Consolas", 9), wrap="word", borderwidth=0, highlightthickness=0, state="disabled")
-        for level, color in {"TRACE": "#94a3b8", "DEBUG": "#93c5fd", "INFO": "#dcfce7", "WARNING": "#fde68a", "ERROR": "#fecaca"}.items():
-            log_view.tag_configure(level, foreground=color)
-        log_view.pack(fill="both", expand=True)
-        # Applying extended styles before Tk maps the window can keep it hidden
-        # on some Windows builds.  Map it first, then enable click-through.
-        root.update_idletasks()
-        root.deiconify()
-        root.after(100, lambda: self._make_click_through(root))
+        self._hwnd = self._create_native_window()
         self._ready.set()
-
-        def pump() -> None:
+        while True:
             changed = False
             while not self._queue.empty():
                 self._lines.append(self._queue.get())
                 changed = True
             if changed:
-                log_view.configure(state="normal")
-                log_view.delete("1.0", "end")
-                for line in self._lines:
-                    level_match = re.match(r"^\d{2}:\d{2}:\d{2}\s+\|\s+([A-Z]+)\s+\|", line)
-                    log_view.insert("end", f"{line}\n", level_match.group(1) if level_match else "INFO")
-                log_view.configure(state="disabled")
-            root.after(100, pump)
-
-        def follow_target() -> None:
+                win32gui.InvalidateRect(self._hwnd, None, False)
+                win32gui.UpdateWindow(self._hwnd)
             hwnd = self.target_hwnd
             bounds = self._client_bounds(hwnd) if hwnd else None
             if bounds is not None:
-                root.deiconify()
                 left, top, width, height = bounds
                 hud_width = min(440, max(220, width - 32))
                 hud_height = min(130, max(50, height - 32))
-                root.geometry(f"{hud_width}x{hud_height}+{left + 16}+{top + 16}")
+                self._hud_size = hud_width, hud_height
+                win32gui.SetWindowPos(self._hwnd, win32con.HWND_TOPMOST, left + 16, top + 16, hud_width, hud_height, win32con.SWP_NOACTIVATE | win32con.SWP_SHOWWINDOW)
             elif hwnd is not None:
                 # Never leave an orphaned HUD on the desktop after its game
                 # process/window exits. The web host can attach it again later.
                 self.detach()
                 self.target_lost.set()
-                root.withdraw()
+                win32gui.ShowWindow(self._hwnd, win32con.SW_HIDE)
                 if self._close_when_target_lost:
-                    root.destroy()
-                    return
-            root.after(200, follow_target)
+                    break
+            win32gui.PumpWaitingMessages()
+            Event().wait(0.05)
+        win32gui.DestroyWindow(self._hwnd)
 
-        pump()
-        follow_target()
-        root.mainloop()
+    def _create_native_window(self) -> int:
+        """Create a transparent-text native Acrylic HUD, without Tk widgets."""
+
+        instance = win32api.GetModuleHandle(None)
+        class_name = f"GameSightHud{ id(self) }"
+        self._window_procs.append(self._window_proc)
+        window_class = win32gui.WNDCLASS()
+        window_class.hInstance = instance
+        window_class.lpszClassName = class_name
+        window_class.lpfnWndProc = self._window_proc
+        win32gui.RegisterClass(window_class)
+        style = win32con.WS_POPUP
+        ex_style = win32con.WS_EX_TOPMOST | win32con.WS_EX_TOOLWINDOW | win32con.WS_EX_NOACTIVATE | win32con.WS_EX_LAYERED | win32con.WS_EX_TRANSPARENT
+        hwnd = win32gui.CreateWindowEx(ex_style, class_name, "", style, self._x, self._y, *self._hud_size, 0, 0, instance, None)
+        self._enable_acrylic(hwnd)
+        win32gui.ShowWindow(hwnd, win32con.SW_SHOWNOACTIVATE)
+        return hwnd
+
+    def _window_proc(self, hwnd: int, message: int, wparam: int, lparam: int) -> int:
+        if message == win32con.WM_NCHITTEST:
+            return win32con.HTTRANSPARENT
+        if message == win32con.WM_ERASEBKGND:
+            return 1
+        if message == win32con.WM_PAINT:
+            hdc, paint = win32gui.BeginPaint(hwnd)
+            font = win32gui.CreateFont(-16, 0, 0, 0, win32con.FW_NORMAL, False, False, False, win32con.DEFAULT_CHARSET, win32con.OUT_DEFAULT_PRECIS, win32con.CLIP_DEFAULT_PRECIS, win32con.CLEARTYPE_QUALITY, win32con.FF_MODERN, "Consolas")
+            previous_font = win32gui.SelectObject(hdc, font)
+            win32gui.SetBkMode(hdc, win32con.TRANSPARENT)
+            colors = {"TRACE": 0xB8A394, "DEBUG": 0xFDC593, "INFO": 0xE7FCDC, "WARNING": 0x8AFDDE, "ERROR": 0xCACAFE}
+            for index, line in enumerate(self._lines):
+                level = (re.match(r"^\d{2}:\d{2}:\d{2}\s+\|\s+([A-Z]+)\s+\|", line) or [None, "INFO"])[1]
+                win32gui.SetTextColor(hdc, colors.get(level, colors["INFO"]))
+                win32gui.DrawText(hdc, line, (10, 8 + index * 21, self._hud_size[0] - 10, 29 + index * 21), win32con.DT_LEFT | win32con.DT_SINGLELINE | win32con.DT_END_ELLIPSIS)
+            win32gui.SelectObject(hdc, previous_font)
+            win32gui.DeleteObject(font)
+            win32gui.EndPaint(hwnd, paint)
+            return 0
+        return win32gui.DefWindowProc(hwnd, message, wparam, lparam)
+
+    @staticmethod
+    def _enable_acrylic(hwnd: int) -> None:
+        class AccentPolicy(ctypes.Structure):
+            _fields_ = [("state", ctypes.c_int), ("flags", ctypes.c_int), ("color", ctypes.c_uint), ("animation", ctypes.c_int)]
+        class CompositionAttributeData(ctypes.Structure):
+            _fields_ = [("attribute", ctypes.c_int), ("data", ctypes.c_void_p), ("size", ctypes.c_size_t)]
+        accent = AccentPolicy(4, 0, 0x1A14202A, 0)  # Acrylic blur, 10% dark blue-grey tint.
+        data = CompositionAttributeData(19, ctypes.cast(ctypes.pointer(accent), ctypes.c_void_p), ctypes.sizeof(accent))
+        ctypes.windll.user32.SetWindowCompositionAttribute(hwnd, ctypes.byref(data))
 
     @staticmethod
     def _client_bounds(hwnd: int) -> tuple[int, int, int, int] | None:
@@ -160,33 +190,3 @@ class LogOverlay:
         if not user32.ClientToScreen(hwnd, ctypes.byref(point)):
             return None
         return point.x, point.y, rect.right - rect.left, rect.bottom - rect.top
-
-    def _make_click_through(self, root: tk.Tk) -> None:
-        """Make the HUD genuinely transparent to mouse hit testing on Windows."""
-
-        if sys.platform != "win32":
-            return
-        # WS_EX_LAYERED | WS_EX_TRANSPARENT | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE
-        ex_style = 0x00080000 | 0x00000020 | 0x00000080 | 0x08000000
-        # Tk exposes an inner child HWND on Windows; hit testing happens on
-        # the top-level wrapper, so style/subclass that root window instead.
-        inner_hwnd = root.winfo_id()
-        user32 = ctypes.windll.user32
-        hwnd = user32.GetAncestor(inner_hwnd, 2) or inner_hwnd  # GA_ROOT
-        current = user32.GetWindowLongW(hwnd, -20)
-        user32.SetWindowLongW(hwnd, -20, current | ex_style)
-        # WS_EX_TRANSPARENT only influences paint ordering. Returning
-        # HTTRANSPARENT for WM_NCHITTEST is what makes clicks reach the game.
-        window_proc_type = ctypes.WINFUNCTYPE(ctypes.c_ssize_t, ctypes.c_void_p, wintypes.UINT, ctypes.c_size_t, ctypes.c_ssize_t)
-        user32.GetWindowLongPtrW.restype = ctypes.c_ssize_t
-        previous = user32.GetWindowLongPtrW(hwnd, -4)
-
-        @window_proc_type
-        def window_proc(window: int, message: int, wparam: int, lparam: int) -> int:
-            if message == 0x0084:  # WM_NCHITTEST
-                return -1  # HTTRANSPARENT
-            return user32.CallWindowProcW(ctypes.c_void_p(previous), window, message, wparam, lparam)
-
-        user32.SetWindowLongPtrW(hwnd, -4, ctypes.cast(window_proc, ctypes.c_void_p).value)
-        self._window_procs.append(window_proc)
-        user32.SetWindowPos(hwnd, -1, 0, 0, 0, 0, 0x0001 | 0x0002 | 0x0004 | 0x0010)
