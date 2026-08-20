@@ -7,6 +7,7 @@ def main() -> None:
     print(f"GameSight {__version__}")
     print(f"Registered games: {games}")
     print("Add a game adapter under src/gamesight/games/.")
+    print("Run `gamesight-web` to start the local web console.")
 
 
 if __name__ == "__main__":

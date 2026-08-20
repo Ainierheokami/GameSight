@@ -1,0 +1,101 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="theme-color" content="#101514" />
+    <title>GameSight · Local Console</title>
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+    <link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;500;600&family=Space+Grotesk:wght@400;500;600;700&display=swap" rel="stylesheet" />
+    <link rel="stylesheet" href="/static/styles.css" />
+    <script defer src="/static/app.js"></script>
+  </head>
+  <body>
+    <main class="app-shell">
+      <aside class="sidebar" aria-label="主导航">
+        <div class="brand">
+          <span class="brand-mark" aria-hidden="true">GS</span>
+          <div>
+            <p class="eyebrow">LOCAL AUTOMATION</p>
+            <h1>GameSight</h1>
+          </div>
+        </div>
+        <nav class="nav-list" aria-label="控制台页面">
+          <a class="nav-item active" href="#overview" aria-current="page"><span>01</span>总览</a>
+          <a class="nav-item" href="#games"><span>02</span>游戏</a>
+          <a class="nav-item" href="#tasks"><span>03</span>任务</a>
+          <a class="nav-item" href="#logs"><span>04</span>日志</a>
+          <a class="nav-item" href="#settings"><span>05</span>设置</a>
+        </nav>
+        <div class="sidebar-footer">
+          <span class="status-dot" aria-hidden="true"></span>
+          <span id="service-state">正在连接本地服务</span>
+        </div>
+      </aside>
+
+      <section class="workspace" id="overview">
+        <header class="topbar">
+          <div>
+            <p class="eyebrow">CONTROL ROOM / <span id="version">—</span></p>
+            <h2>Automation, kept observable.</h2>
+          </div>
+          <button class="refresh-button" id="refresh" type="button">刷新状态</button>
+        </header>
+
+        <section class="intro" aria-labelledby="intro-title">
+          <p class="section-label">系统状态</p>
+          <h3 id="intro-title">本地控制台已就绪</h3>
+          <p>这里将集中查看游戏适配、任务执行和本地日志。当前版本尚未注册任何游戏，核心与界面可以独立迭代。</p>
+        </section>
+
+        <section class="metrics" aria-label="运行概览">
+          <article class="metric-card">
+            <p>服务状态</p>
+            <strong id="health-status">检查中</strong>
+            <span>只监听 127.0.0.1</span>
+          </article>
+          <article class="metric-card">
+            <p>已注册游戏</p>
+            <strong id="game-count">—</strong>
+            <span>来自游戏适配器注册表</span>
+          </article>
+          <article class="metric-card">
+            <p>任务队列</p>
+            <strong id="task-count">—</strong>
+            <span>调度能力将在后续接入</span>
+          </article>
+        </section>
+
+        <section class="console-grid">
+          <article class="panel" id="games">
+            <div class="panel-heading">
+              <div><p class="section-label">GAME ADAPTERS</p><h3>游戏适配</h3></div>
+              <span class="counter" id="game-badge">0</span>
+            </div>
+            <div class="empty-state" id="game-list">
+              <p>尚无已注册的游戏适配。</p>
+              <code>src/gamesight/games/</code>
+            </div>
+          </article>
+          <article class="panel" id="tasks">
+            <div class="panel-heading">
+              <div><p class="section-label">TASK QUEUE</p><h3>任务队列</h3></div>
+              <span class="counter" id="task-badge">0</span>
+            </div>
+            <div class="empty-state" id="task-list">
+              <p>没有等待或运行中的任务。</p>
+              <code>/api/tasks</code>
+            </div>
+          </article>
+        </section>
+
+        <section class="panel activity" id="logs">
+          <div class="panel-heading"><div><p class="section-label">LOCAL EVENT</p><h3>连接记录</h3></div></div>
+          <div class="event-line"><time id="checked-at">等待响应</time><span></span><p id="event-message">正在请求本地 API。</p></div>
+        </section>
+        <footer id="settings">GameSight runs locally. No account data is exposed by this console.</footer>
+      </section>
+    </main>
+  </body>
+</html>
