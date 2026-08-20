@@ -54,6 +54,8 @@ gamesight-overlay --hwnd 123456
 
 真正覆盖独占全屏的 Steam 式 OSD 必须在游戏进程内挂接 DirectX/OpenGL/Vulkan 的呈现过程。它和外置 HUD 是不同的高风险能力（也可能触发游戏反作弊），因此不会默认启用或注入；当前稳定路径是无边框窗口化 + 外置 HUD。
 
+OSD 目标只能由用户填写并写入 `profiles/local.osd.json`（该文件不提交）。每一项需明确进程名、图形后端与是否启用；可参考 [osd.example.json](profiles/osd.example.json)。本地 API 提供 `GET/PUT /api/osd/targets` 供 WebUI 保存这份白名单。
+
 ## 通用窗口快捷操作
 
 无需模拟鼠标拖拽。`gamesight-window` 会按窗口边框与客户区的实际差值，精确调整前台窗口的内容分辨率，并保持窗口中心位置：

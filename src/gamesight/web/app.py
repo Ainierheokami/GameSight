@@ -6,6 +6,7 @@ from pathlib import Path
 
 import uvicorn
 from fastapi import FastAPI, HTTPException
+from pydantic import BaseModel
 from fastapi.responses import FileResponse, Response
 from fastapi.staticfiles import StaticFiles
 
@@ -14,6 +15,7 @@ from gamesight.capture import CaptureManager
 from gamesight.core.capture import capture_screen
 from gamesight.core.overlay import LogOverlay
 from gamesight.games import available_games
+from gamesight.osd import OsdRegistry, OsdTarget
 
 WEB_DIR = Path(__file__).parent
 STATIC_DIR = WEB_DIR / "static"
@@ -25,6 +27,7 @@ app = FastAPI(
 )
 capture_manager = CaptureManager()
 overlay = LogOverlay(lines=9)
+osd_registry = OsdRegistry()
 app.mount("/static", StaticFiles(directory=STATIC_DIR), name="static")
 
 
@@ -103,6 +106,29 @@ def detach_overlay() -> dict[str, object]:
 @app.get("/api/overlay/status")
 def overlay_status() -> dict[str, int | None]:
     return {"target_hwnd": overlay.target_hwnd}
+
+
+class OsdTargetRequest(BaseModel):
+    process_name: str
+    backend: str
+    enabled: bool = False
+    label: str = ""
+
+
+@app.get("/api/osd/targets")
+def osd_targets() -> dict[str, list[dict[str, object]]]:
+    return {"targets": [target.json() for target in osd_registry.list()]}
+
+
+@app.put("/api/osd/targets")
+def save_osd_target(request: OsdTargetRequest) -> dict[str, object]:
+    """Persist one explicit, user-entered process whitelist target."""
+
+    try:
+        target = osd_registry.upsert(OsdTarget(**request.model_dump()))
+    except ValueError as error:
+        raise HTTPException(422, str(error)) from error
+    return {"target": target.json()}
 
 
 def run() -> None:

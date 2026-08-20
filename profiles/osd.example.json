@@ -1,0 +1,10 @@
+{
+  "targets": [
+    {
+      "process_name": "msedge.exe",
+      "backend": "d3d11",
+      "enabled": false,
+      "label": "Browser OSD simulation"
+    }
+  ]
+}
