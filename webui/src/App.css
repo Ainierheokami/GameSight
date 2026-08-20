@@ -156,6 +156,13 @@ button {
 button:hover {
   filter: brightness(0.96);
 }
+button:focus-visible,
+input:focus-visible,
+select:focus-visible,
+textarea:focus-visible {
+  outline: 2px solid rgba(86, 111, 213, 0.28);
+  outline-offset: 2px;
+}
 button.secondary {
   border-color: #d6deea;
   background: #fff;
@@ -462,6 +469,120 @@ textarea {
   border-color: #bac7ef;
   background: #f2f5ff;
 }
+.macro-console {
+  display: grid;
+  grid-template-columns: minmax(170px, 1fr) auto auto;
+  gap: 16px;
+  align-items: center;
+  padding: 13px 18px 12px;
+  border-bottom: 1px solid #e1e7f0;
+  background: #f2f5fa;
+}
+.macro-status {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+}
+.macro-status > div {
+  display: grid;
+  gap: 2px;
+}
+.macro-status small {
+  color: #8b97a9;
+  font: 9px "JetBrains Mono";
+  letter-spacing: 0.06em;
+}
+.macro-status strong {
+  color: #445168;
+  font-size: 12px;
+}
+.macro-state-dot {
+  width: 9px;
+  height: 9px;
+  flex: 0 0 auto;
+  border: 2px solid #abb6c5;
+  border-radius: 50%;
+  background: #fff;
+}
+.macro-console.recording .macro-state-dot {
+  border-color: #bf5252;
+  background: #bf5252;
+  box-shadow: 0 0 0 4px rgba(191, 82, 82, 0.12);
+  animation: recorder-pulse 1.3s ease-in-out infinite;
+}
+.macro-console.playing .macro-state-dot {
+  border-color: var(--indigo);
+  background: var(--indigo);
+  box-shadow: 0 0 0 4px rgba(86, 111, 213, 0.12);
+}
+.macro-metrics {
+  display: flex;
+  gap: 15px;
+  color: #8793a4;
+  font-size: 10px;
+  white-space: nowrap;
+}
+.macro-metrics span {
+  display: grid;
+  gap: 2px;
+}
+.macro-metrics b {
+  color: #536078;
+  font: 11px "JetBrains Mono";
+  font-weight: 500;
+}
+.macro-actions {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 6px;
+}
+.macro-actions button {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  min-height: 32px;
+  padding: 5px 8px;
+  box-shadow: none;
+  font-size: 11px;
+  white-space: nowrap;
+}
+.macro-actions .record {
+  border-color: #d9c8cb;
+  background: #fff;
+  color: #94515a;
+}
+.macro-actions .record.active {
+  border-color: #bf5252;
+  background: #bf5252;
+  color: #fff;
+}
+.macro-actions kbd {
+  min-width: 24px;
+  border: 1px solid rgba(115, 128, 149, 0.22);
+  border-bottom-width: 2px;
+  border-radius: 4px;
+  padding: 1px 4px;
+  background: rgba(255, 255, 255, 0.72);
+  color: #68758b;
+  font: 9px "JetBrains Mono";
+}
+.macro-actions .active kbd {
+  border-color: rgba(255, 255, 255, 0.35);
+  background: rgba(255, 255, 255, 0.12);
+  color: #fff;
+}
+.macro-console > p {
+  grid-column: 1 / -1;
+  margin: -3px 0 0 19px;
+  color: #8a96a8;
+  font-size: 10px;
+  text-wrap: pretty;
+}
+@keyframes recorder-pulse {
+  50% { box-shadow: 0 0 0 7px rgba(191, 82, 82, 0.04); }
+}
 .step-list {
   display: grid;
   gap: 9px;
@@ -491,6 +612,10 @@ textarea {
   box-shadow: 0 -3px 0 #566fd5, 0 6px 16px rgba(67, 88, 177, 0.1);
   transform: translateY(2px);
 }
+.step.dragging {
+  opacity: 0.48;
+  transform: scale(0.992);
+}
 .step-rail {
   display: flex;
   flex-direction: column;
@@ -500,7 +625,9 @@ textarea {
   border-right: 1px solid #edf0f5;
   color: #93a0b3;
   cursor: grab;
+  user-select: none;
 }
+.step-rail:active { cursor: grabbing; }
 .step-grip {
   height: 17px;
   color: #aab4c4;
@@ -600,6 +727,21 @@ textarea {
     grid-template-columns: 1fr;
     gap: 5px !important;
   }
+  .macro-console {
+    grid-template-columns: 1fr auto;
+    gap: 10px;
+  }
+  .macro-metrics {
+    justify-self: end;
+  }
+  .macro-actions {
+    grid-column: 1 / -1;
+    justify-content: stretch;
+  }
+  .macro-actions button {
+    flex: 1;
+    justify-content: center;
+  }
   .step {
     grid-template-columns: 40px minmax(0, 1fr);
   }
@@ -610,6 +752,13 @@ textarea {
     position: absolute;
     top: 10px;
     right: 10px;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .macro-state-dot,
+  .step {
+    animation: none;
+    transition: none;
   }
 }
 .danger {

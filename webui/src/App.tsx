@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import type { FormEvent } from "react";
 import "./App.css";
 
@@ -39,6 +39,13 @@ type Osd = {
 };
 type OverlayStatus = { target_hwnd: number | null };
 type CaptureStatus = { selected: Source | null; fps: number; gpu_accelerated: boolean };
+type MacroStatus = {
+  state: "idle" | "recording" | "playing";
+  event_count: number;
+  duration_ms: number;
+  hotkeys: { record: string; play: string; stop: string };
+  error: string | null;
+};
 type HudSettings = {
   width: number;
   height: number;
@@ -114,8 +121,22 @@ const decodeStep = (value: string): Step => { const match = value.match(/^(\\w+)
 const encodeStep = (step: Step) => step.kind === "custom" ? step.params.expression || "" : `${step.kind}(${stepTemplate(step.kind).fields.map(([key]) => `${key}=${key.includes("seconds") || ["x", "y", "confidence"].includes(key) ? (step.params[key] || "0") : `\"${step.params[key] || ""}\"`}`).join(", ")})`;
 const fromApiTask = (task: ApiTask): Task => ({ ...task, scope: task.scope || "game", steps: task.steps.map(decodeStep) });
 const toApiTask = (task: Task): ApiTask => ({ ...task, steps: task.steps.map(encodeStep) });
+const emptyMacroStatus: MacroStatus = {
+  state: "idle",
+  event_count: 0,
+  duration_ms: 0,
+  hotkeys: { record: "F8", play: "F9", stop: "F10" },
+  error: null,
+};
+const formatDuration = (milliseconds: number) => {
+  const totalSeconds = milliseconds / 1000;
+  return totalSeconds < 60
+    ? `${totalSeconds.toFixed(1)} 秒`
+    : `${Math.floor(totalSeconds / 60)}:${String(Math.floor(totalSeconds % 60)).padStart(2, "0")}`;
+};
 
 export default function App() {
+  const dragSourceId = useRef<string | null>(null);
   const [view, setView] = useState<View>("概览"),
     [health, setHealth] = useState<Health | null>(null),
     [games, setGames] = useState<Game[]>([]),
@@ -129,6 +150,8 @@ export default function App() {
     [game, setGame] = useState<Game>(blankGame()),
     [task, setTask] = useState<Task>(blankTask()),
     [dragOverStep, setDragOverStep] = useState<number | null>(null),
+    [draggingStep, setDraggingStep] = useState<number | null>(null),
+    [macroStatus, setMacroStatus] = useState<MacroStatus>(emptyMacroStatus),
     [osd, setOsd] = useState<Osd>({
       process_name: "msedge.exe",
       backend: "d3d11",
@@ -145,7 +168,7 @@ export default function App() {
     });
   const refresh = async () => {
     try {
-      const [h, gs, ts, ps, status, overlayStatus, hudSettings] =
+      const [h, gs, ts, ps, status, overlayStatus, hudSettings, macro] =
         await Promise.all([
           api<Health>("/api/health"),
           api<{ games: Game[] }>("/api/games"),
@@ -154,6 +177,7 @@ export default function App() {
         api<CaptureStatus>("/api/capture/status"),
           api<OverlayStatus>("/api/overlay/status"),
           api<{ settings: HudSettings }>("/api/hud/settings"),
+          api<MacroStatus>("/api/macro/status"),
         ]);
       setHealth(h);
       setGames(gs.games);
@@ -163,6 +187,7 @@ export default function App() {
       setCaptureFps(status.fps);
       setHudTarget(overlayStatus.target_hwnd);
       setHud(hudSettings.settings);
+      setMacroStatus(macro);
       if (!game.id && gs.games[0]) setGame(gs.games[0]);
       if (!task.id && ts.tasks[0]) setTask(fromApiTask(ts.tasks[0]));
       setNote("已同步本地配置与可见窗口。");
@@ -173,6 +198,22 @@ export default function App() {
   useEffect(() => {
     void refresh();
   }, []);
+  useEffect(() => {
+    let active = true;
+    const syncMacro = async () => {
+      try {
+        const status = await api<MacroStatus>("/api/macro/status");
+        if (active) setMacroStatus(status);
+      } catch {
+        // The main service note already reports connection failures.
+      }
+    };
+    const timer = window.setInterval(() => void syncMacro(), macroStatus.state === "idle" ? 1000 : 200);
+    return () => {
+      active = false;
+      window.clearInterval(timer);
+    };
+  }, [macroStatus.state]);
   const saveGame = async (e: FormEvent) => {
     e.preventDefault();
     try {
@@ -256,6 +297,15 @@ export default function App() {
     }
   };
   const addStep = (kind: string) => setTask({ ...task, steps: [...task.steps, newStep(kind)] });
+  const runMacroAction = async (path: string, successNote: string) => {
+    try {
+      const status = await api<MacroStatus>(path, { method: "POST" });
+      setMacroStatus(status);
+      setNote(successNote);
+    } catch {
+      setNote("宏操作不可用：请先完成录制，或等待当前操作结束。");
+    }
+  };
   const nav: View[] = ["概览", "游戏", "任务", "进程", "工具"];
   return (
     <main className="app">
@@ -613,11 +663,53 @@ export default function App() {
                     <button type="button" key={template.id} onClick={() => addStep(template.id)}>+ {template.hint}</button>
                   ))}
                 </div>
+                <section className={`macro-console ${macroStatus.state}`} aria-live="polite">
+                  <div className="macro-status">
+                    <span className="macro-state-dot" aria-hidden="true" />
+                    <div>
+                      <small>INPUT RECORDER</small>
+                      <strong>
+                        {macroStatus.state === "recording" ? "正在录制输入" : macroStatus.state === "playing" ? "正在播放宏" : macroStatus.event_count ? "录制已就绪" : "等待首次录制"}
+                      </strong>
+                    </div>
+                  </div>
+                  <div className="macro-metrics">
+                    <span><b>{macroStatus.event_count}</b> 个事件</span>
+                    <span><b>{formatDuration(macroStatus.duration_ms)}</b> 总时长</span>
+                  </div>
+                  <div className="macro-actions">
+                    <button
+                      type="button"
+                      className={macroStatus.state === "recording" ? "record active" : "record"}
+                      disabled={macroStatus.state === "playing"}
+                      onClick={() => void runMacroAction("/api/macro/record/toggle", macroStatus.state === "recording" ? "录制已完成，操作间隔已保存。" : "开始录制键盘和鼠标输入。")}
+                    >
+                      {macroStatus.state === "recording" ? "停止录制" : "开始录制"}<kbd>{macroStatus.hotkeys.record}</kbd>
+                    </button>
+                    <button
+                      type="button"
+                      className="secondary"
+                      disabled={!macroStatus.event_count || macroStatus.state !== "idle"}
+                      onClick={() => void runMacroAction("/api/macro/play", "开始按原始时间间隔播放宏。")}
+                    >
+                      播放<kbd>{macroStatus.hotkeys.play}</kbd>
+                    </button>
+                    <button
+                      type="button"
+                      className="secondary"
+                      disabled={macroStatus.state !== "playing"}
+                      onClick={() => void runMacroAction("/api/macro/stop", "已请求停止播放。")}
+                    >
+                      中止<kbd>{macroStatus.hotkeys.stop}</kbd>
+                    </button>
+                  </div>
+                  <p>{macroStatus.error || "仅在主动录制时监听输入；键鼠事件与操作间隔保存在内存中，重启后清空。"}</p>
+                </section>
                 <div className="step-list">
                 {task.steps.length ? (
                   task.steps.map((step, index) => (
-                    <div className={`step ${dragOverStep === index ? "drop-target" : ""}`} draggable key={step.id} onDragStart={(event) => event.dataTransfer.setData("step-index", String(index))} onDragOver={(event) => { event.preventDefault(); setDragOverStep(index); }} onDragEnd={() => setDragOverStep(null)} onDrop={(event) => { const from = Number(event.dataTransfer.getData("step-index")); if (from !== index) { const steps = [...task.steps]; steps.splice(index, 0, steps.splice(from, 1)[0]); setTask({ ...task, steps }); } setDragOverStep(null); }}>
-                      <div className="step-rail" aria-label={`步骤 ${index + 1}，拖动可排序`}>
+                    <div className={`step ${dragOverStep === index ? "drop-target" : ""} ${draggingStep === index ? "dragging" : ""}`} key={step.id} onDragOver={(event) => { event.preventDefault(); event.dataTransfer.dropEffect = "move"; setDragOverStep(index); }} onDragEnd={() => { dragSourceId.current = null; setDragOverStep(null); setDraggingStep(null); }} onDrop={(event) => { event.preventDefault(); const draggedId = dragSourceId.current || event.dataTransfer.getData("text/plain"); const steps = [...task.steps]; const from = steps.findIndex((item) => item.id === draggedId); if (from >= 0 && from !== index) { const [moved] = steps.splice(from, 1); const insertAt = from < index ? index - 1 : index; steps.splice(insertAt, 0, moved); setTask({ ...task, steps }); } dragSourceId.current = null; setDragOverStep(null); setDraggingStep(null); }}>
+                      <div className="step-rail" draggable onDragStart={(event) => { event.dataTransfer.effectAllowed = "move"; if (!dragSourceId.current) { dragSourceId.current = step.id; event.dataTransfer.setData("text/plain", step.id); setDraggingStep(index); } }} aria-label={`步骤 ${index + 1}，拖动可排序`}>
                         <span className="step-grip" aria-hidden="true">⠿</span>
                         <b>{String(index + 1).padStart(2, "0")}</b>
                       </div>

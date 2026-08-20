@@ -17,6 +17,13 @@ def test_health_endpoint_reports_current_version() -> None:
     assert response.json() == {"status": "ready", "version": "0.1.0"}
 
 
+def test_favicon_is_served_for_the_built_webui() -> None:
+    response = client.get("/favicon.svg")
+
+    assert response.status_code == 200
+    assert response.headers["content-type"].startswith("image/svg+xml")
+
+
 def test_dashboard_and_profile_endpoints_seed_the_acceptance_task(tmp_path) -> None:
     original = web_app.profile_registry
     web_app.profile_registry = ProfileRegistry(tmp_path / "local.games.json", tmp_path / "local.tasks.json")

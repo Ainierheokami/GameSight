@@ -85,6 +85,16 @@ gamesight-web
 
 运行 `gamesight-mcp` 可启动标准 MCP stdio Server。它提供 `gamesight_status`、`list_capture_sources`、`select_capture_source`、`selected_capture_source`、`foreground_window`、`press_scan_codes`、`press_chord`、`type_text`、`move_mouse` 与 `click_screen_position` 工具。键鼠操作仅作用于前台窗口，并写入 `logs/mcp-input.jsonl` 审计日志。
 
+## 输入录制与回放
+
+任务编辑器内置临时宏录制器，会记录键盘按下/抬起、鼠标移动/按键/滚轮，以及事件间的毫秒级时间间隔。录制内容只保存在当前进程内存中，重启 GameSight 后自动清空。
+
+- `F8`：开始或停止录制。
+- `F9`：按原始时间间隔播放最近一次录制。
+- `F10`：中止正在播放的宏，并释放仍处于按下状态的按键和鼠标按钮。
+
+全局输入监听只在用户主动开始录制后启用。使用 WebUI 按钮结束录制时，结束按钮自身产生的最后一次鼠标点击会被自动裁掉。
+
 示例 MCP 配置：
 
 ```json

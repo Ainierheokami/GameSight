@@ -26,7 +26,8 @@ from gamesight.profiles import GameProfile, ProfileRegistry, TaskProfile
 
 WEB_DIR = Path(__file__).parent
 STATIC_DIR = WEB_DIR / "static"
-WEBUI_DIST_DIR = WEB_DIR.parents[2] / "webui" / "dist"
+WEBUI_DIR = WEB_DIR.parents[2] / "webui"
+WEBUI_DIST_DIR = WEBUI_DIR / "dist"
 FRONTEND_DIR = WEBUI_DIST_DIR if WEBUI_DIST_DIR.is_dir() else STATIC_DIR
 
 @asynccontextmanager
@@ -61,6 +62,14 @@ def dashboard() -> FileResponse:
     """Serve the local browser console."""
 
     return FileResponse(FRONTEND_DIR / "index.html")
+
+
+@app.get("/favicon.svg", include_in_schema=False)
+def favicon() -> FileResponse:
+    """Serve the Vite favicon without producing a browser-console 404."""
+
+    built = WEBUI_DIST_DIR / "favicon.svg"
+    return FileResponse(built if built.is_file() else WEBUI_DIR / "public" / "favicon.svg")
 
 
 @app.get("/api/health")
@@ -112,7 +121,7 @@ def macro_status() -> dict[str, object]:
 @app.post("/api/macro/record/toggle")
 def toggle_macro_recording() -> dict[str, object]:
     try:
-        return macro_runtime.toggle_recording().json()
+        return macro_runtime.toggle_recording(discard_control_click=True).json()
     except RuntimeError as error:
         raise HTTPException(409, str(error)) from error
 

@@ -101,11 +101,11 @@ class MacroRuntime:
                 error=self._last_error,
             )
 
-    def toggle_recording(self) -> MacroRuntimeStatus:
+    def toggle_recording(self, *, discard_control_click: bool = False) -> MacroRuntimeStatus:
         with self._lock:
             recording = self._state == "recording"
         if recording:
-            self.stop_recording()
+            self.stop_recording(discard_control_click=discard_control_click)
         else:
             self.start_recording()
         return self.status()
@@ -128,13 +128,14 @@ class MacroRuntime:
                     self._recorder = None
                 raise
 
-    def stop_recording(self) -> Macro:
+    def stop_recording(self, *, discard_control_click: bool = False) -> Macro:
         with self._lock:
             if self._state != "recording" or self._recorder is None:
                 raise RuntimeError("Macro recording is not active")
             recorder = self._recorder
             self._recorder = None
-            self._latest = recorder.finish()
+            macro = recorder.finish()
+            self._latest = self._without_trailing_click(macro) if discard_control_click else macro
             self._state = "idle"
             keyboard_listener, mouse_listener = self._keyboard_listener, self._mouse_listener
             self._keyboard_listener = None
@@ -143,6 +144,17 @@ class MacroRuntime:
             if listener is not None:
                 listener.stop()
         return self._latest
+
+    @staticmethod
+    def _without_trailing_click(macro: Macro) -> Macro:
+        """Remove the final pointer click used to stop recording from WebUI."""
+
+        events = list(macro.events)
+        mouse_down = next((index for index in range(len(events) - 1, -1, -1) if events[index].kind == "mouse_down"), None)
+        if mouse_down is None or any(event.kind not in {"move", "mouse_down", "mouse_up"} for event in events[mouse_down:]):
+            return macro
+        cut = mouse_down - 1 if mouse_down and events[mouse_down - 1].kind == "move" else mouse_down
+        return Macro(tuple(events[:cut]))
 
     def record_event(self, kind: str, value: int | str | tuple[int, int], *, force: bool = False) -> bool:
         with self._lock:

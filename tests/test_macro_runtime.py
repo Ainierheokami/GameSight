@@ -34,3 +34,18 @@ def test_runtime_rejects_playback_without_a_recording() -> None:
 
     assert not runtime.play()
     assert runtime.status().state == "idle"
+
+
+def test_web_stop_discards_its_trailing_mouse_click() -> None:
+    runtime = MacroRuntime(controller_factory=FakeController, install_input_hooks=False)
+    runtime.start_recording()
+    runtime.record_event("key_down", 30)
+    runtime.record_event("key_up", 30)
+    runtime.record_event("move", (800, 600), force=True)
+    runtime.record_event("mouse_down", "left")
+    runtime.record_event("move", (800, 600), force=True)
+    runtime.record_event("mouse_up", "left")
+
+    macro = runtime.stop_recording(discard_control_click=True)
+
+    assert [event.kind for event in macro.events] == ["key_down", "key_up"]
