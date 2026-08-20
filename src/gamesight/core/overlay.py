@@ -261,6 +261,11 @@ class LogOverlay:
             return 1
         if message == win32con.WM_PAINT:
             hdc, paint = win32gui.BeginPaint(hwnd)
+            # 先用纯黑画刷将文字层清空（因为 RGB(0,0,0) 为透明色键，清空即还原全透明，彻底清除上一帧旧文字残留）
+            client_rect = win32gui.GetClientRect(hwnd)
+            black_brush = win32gui.GetStockObject(win32con.BLACK_BRUSH)
+            win32gui.FillRect(hdc, client_rect, black_brush)
+
             style = self.style
             font_spec = win32gui.LOGFONT()
             font_spec.lfHeight = -style.font_size

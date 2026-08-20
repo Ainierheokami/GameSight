@@ -53,6 +53,7 @@ class SendInputController:
             self._send_one(_Input(_INPUT_KEYBOARD, _InputUnion(ki=_KeyInput(0, unit, _KEY_UNICODE | _KEY_UP, 0, None))))
 
     def move_to(self, x: int, y: int) -> None:
+        ctypes.windll.user32.SetCursorPos(int(x), int(y))
         width, height = ctypes.windll.user32.GetSystemMetrics(0), ctypes.windll.user32.GetSystemMetrics(1)
         dx, dy = round(x * 65535 / max(1, width - 1)), round(y * 65535 / max(1, height - 1))
         self._send_one(_Input(_INPUT_MOUSE, _InputUnion(mi=_MouseInput(dx, dy, 0, _MOUSE_MOVE | _MOUSE_ABSOLUTE, 0, None))))

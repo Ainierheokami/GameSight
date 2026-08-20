@@ -618,9 +618,9 @@ class ScriptRunner:
             log_service.info("SCRIPT", f"点击坐标: ({x}, {y}) 键: {btn}")
             if controller:
                 controller.move_to(x, y)
-                time.sleep(0.02)
+                time.sleep(0.06)
                 controller.mouse_down(btn)
-                time.sleep(0.02)
+                time.sleep(0.08)
                 controller.mouse_up(btn)
             return True
 
@@ -701,6 +701,8 @@ class ScriptRunner:
                     frame = self._capture_manager.latest_frame()
                     if self._capture_manager._selected and self._capture_manager._selected.hwnd:
                         hwnd_target = self._capture_manager._selected.hwnd
+                if not hwnd_target and game and getattr(game, "process_name", None):
+                    hwnd_target = _find_window_by_process(game.process_name, getattr(game, "name", ""))
                 if frame is None:
                     frame = capture_screen()
 
@@ -718,29 +720,36 @@ class ScriptRunner:
 
                     log_service.info("SCRIPT", f"✅ 图像匹配成功 (相似度: {score:.3f}): 命中区域 [{box.x},{box.y} {box.width}x{box.height}] -> 联动目标点: ({screen_x}, {screen_y})")
 
+                    if hwnd_target and sys.platform == "win32":
+                        _bring_to_foreground(hwnd_target)
+                        time.sleep(0.06)
+
                     if controller and action != "none":
                         if action in {"click", "click_left"}:
                             controller.move_to(screen_x, screen_y)
-                            time.sleep(0.04)
+                            time.sleep(0.08)
                             controller.mouse_down("left")
-                            time.sleep(0.03)
+                            time.sleep(0.08)
                             controller.mouse_up("left")
+                            time.sleep(0.04)
                         elif action == "double_click":
                             controller.move_to(screen_x, screen_y)
-                            time.sleep(0.04)
+                            time.sleep(0.08)
                             controller.mouse_down("left")
-                            time.sleep(0.02)
+                            time.sleep(0.06)
                             controller.mouse_up("left")
                             time.sleep(0.08)
                             controller.mouse_down("left")
-                            time.sleep(0.02)
+                            time.sleep(0.06)
                             controller.mouse_up("left")
+                            time.sleep(0.04)
                         elif action in {"right_click", "click_right"}:
                             controller.move_to(screen_x, screen_y)
-                            time.sleep(0.04)
+                            time.sleep(0.08)
                             controller.mouse_down("right")
-                            time.sleep(0.03)
+                            time.sleep(0.08)
                             controller.mouse_up("right")
+                            time.sleep(0.04)
                         elif action == "move":
                             controller.move_to(screen_x, screen_y)
                     return True
