@@ -87,6 +87,7 @@ def _find_window_by_process(process_name: str) -> int | None:
     user32 = ctypes.windll.user32
     kernel32 = ctypes.windll.kernel32
     target_name = process_name.strip().lower()
+    target_stem = target_name.replace(".exe", "")
     found_hwnd: int | None = None
 
     @ctypes.WINFUNCTYPE(ctypes.c_bool, ctypes.c_int, ctypes.c_int)
@@ -105,7 +106,7 @@ def _find_window_by_process(process_name: str) -> int | None:
                 size = ctypes.c_ulong(512)
                 if hasattr(kernel32, "QueryFullProcessImageNameW") and kernel32.QueryFullProcessImageNameW(h_proc, 0, buf, ctypes.byref(size)):
                     exe_name = buf.value.replace("\\", "/").split("/")[-1].lower()
-                    if exe_name == target_name or exe_name.startswith(target_name.replace(".exe", "")):
+                    if exe_name == target_name or exe_name == f"{target_stem}.exe" or exe_name.startswith(target_stem):
                         found_hwnd = hwnd
                         return False
             finally:
@@ -126,6 +127,28 @@ def _bring_to_foreground(hwnd: int) -> bool:
     user32.ShowWindow(hwnd, 9)  # SW_RESTORE
     user32.SetForegroundWindow(hwnd)
     return True
+
+
+def _resolve_game_for_script(script: ScriptProfile, game: Any | None = None) -> Any | None:
+    if game is not None:
+        return game
+    try:
+        from gamesight.profiles import profile_registry
+        profile_registry.ensure_defaults()
+        all_games = profile_registry.games()
+        if script.game_id:
+            target_gid = script.game_id.strip().lower()
+            matched = next((g for g in all_games if g.id.strip().lower() == target_gid), None)
+            if matched:
+                return matched
+        configured = [g for g in all_games if g.launch_path or g.process_name]
+        if configured:
+            return configured[0]
+        if all_games:
+            return all_games[0]
+    except Exception as e:
+        log_service.warn("SCRIPT", f"解析游戏上下文异常: {e}")
+    return None
 
 
 class ScriptRunner:
@@ -325,15 +348,9 @@ class ScriptRunner:
         game: Any | None = None,
         stop_event: Event | None = None,
     ) -> bool:
-        if game is None and script.game_id:
-            try:
-                from gamesight.profiles import profile_registry
-                profile_registry.ensure_defaults()
-                game = next((g for g in profile_registry.games() if g.id == script.game_id), None)
-            except Exception:
-                pass
-
-        log_service.info("SCRIPT", f"====== 开始执行脚本「{script.name}」({len(script.steps)} 个动作) ======")
+        resolved_game = _resolve_game_for_script(script, game)
+        game_desc = f" (所属游戏: {resolved_game.name})" if resolved_game else ""
+        log_service.info("SCRIPT", f"====== 开始执行脚本「{script.name}」{game_desc}({len(script.steps)} 个动作) ======")
         if self._overlay:
             self._overlay.write(f"正在执行: {script.name}")
         for idx, step_expr in enumerate(script.steps, 1):
@@ -342,7 +359,7 @@ class ScriptRunner:
                 return False
             log_service.debug("SCRIPT", f"[{idx:02d}/{len(script.steps):02d}] {step_expr}")
             try:
-                self.execute_step(step_expr, game=game, stop_event=stop_event)
+                self.execute_step(step_expr, game=resolved_game, stop_event=stop_event)
             except Exception as e:
                 log_service.error("SCRIPT", f"步骤 [{idx}] 执行失败: {e}", {"step": step_expr, "error": str(e)})
                 if self._overlay:
