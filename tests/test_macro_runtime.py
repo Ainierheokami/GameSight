@@ -82,6 +82,29 @@ def test_mouse_click_and_wheel_callbacks_are_exported_as_steps() -> None:
     assert any(step.startswith("input_scroll(dx=0, dy=-2)") for step in steps)
 
 
+def test_polled_mouse_buttons_fill_in_when_the_click_hook_misses_an_event() -> None:
+    runtime = MacroRuntime(controller_factory=FakeController, install_input_hooks=False)
+    runtime.start_recording()
+    runtime._capture_polled_mouse_button("left", True, 100, 200)
+    runtime._capture_polled_mouse_button("left", True, 100, 200)
+    runtime._capture_polled_mouse_button("left", False, 100, 200)
+
+    macro = runtime.stop_recording()
+
+    assert [event.kind for event in macro.events] == ["move", "mouse_down", "move", "mouse_up"]
+
+
+def test_status_exposes_a_live_input_event_breakdown() -> None:
+    runtime = MacroRuntime(controller_factory=FakeController, install_input_hooks=False)
+    runtime.start_recording()
+    runtime.record_event("move", (1, 2), force=True)
+    runtime.record_event("mouse_down", "left")
+    runtime.record_event("scroll", (0, -1))
+    runtime.record_event("key_down", 30)
+
+    assert runtime.status().event_counts == {"move": 1, "click": 1, "scroll": 1, "key": 1}
+
+
 def test_recording_revision_changes_only_after_a_completed_recording() -> None:
     runtime = MacroRuntime(controller_factory=FakeController, install_input_hooks=False)
 
