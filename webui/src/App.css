@@ -223,6 +223,7 @@ button.secondary {
   justify-content: flex-end;
   gap: 14px;
 }
+.panel-actions > * + * { margin-left: 10px; }
 button:disabled {
   cursor: not-allowed;
   filter: grayscale(0.4);

@@ -582,6 +582,7 @@ export default function App() {
                   <span>执行步骤</span>
                   <div className="step-add">
                     <select onChange={(event) => event.target.value && addStep(event.target.value)} defaultValue=""><option value="">插入步骤…</option>{stepTemplates.map((template) => <option key={template.id} value={template.id}>{template.hint}</option>)}</select>
+                    {stepTemplates.filter((item) => ["wait_window", "select_capture", "press_chord", "click", "find_template"].includes(item.id)).map((template) => <button type="button" key={template.id} onClick={() => addStep(template.id)}>+ {template.hint}</button>)}
                   </div>
                 </div>
                 {task.steps.length ? (
