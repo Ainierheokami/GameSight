@@ -17,6 +17,8 @@ from gamesight.capture import CaptureManager
 from gamesight.core.capture import capture_screen
 from gamesight.core.contracts import Rect
 from gamesight.core.overlay import LogOverlay
+from gamesight.hud import HudSettingsRegistry
+from gamesight.core.overlay import HudStyle
 from gamesight.osd import OsdRegistry, OsdTarget
 from gamesight.profiles import GameProfile, ProfileRegistry, TaskProfile
 
@@ -38,7 +40,8 @@ app = FastAPI(
     lifespan=lifespan,
 )
 capture_manager = CaptureManager()
-overlay = LogOverlay(lines=4)
+hud_registry = HudSettingsRegistry()
+overlay = LogOverlay(lines=4, style=hud_registry.load())
 osd_registry = OsdRegistry()
 profile_registry = ProfileRegistry()
 app.mount("/static", StaticFiles(directory=STATIC_DIR), name="static")
@@ -78,6 +81,14 @@ class TaskProfileRequest(BaseModel):
     description: str = ""
     enabled: bool = True
     steps: list[str] = Field(default_factory=list)
+
+
+class HudSettingsRequest(BaseModel):
+    width: int = 340
+    height: int = 104
+    font_size: int = 16
+    acrylic_opacity: int = 10
+    blur_strength: int = 1
 
 
 @app.get("/api/games")
@@ -133,6 +144,27 @@ def save_task(request: TaskProfileRequest) -> dict[str, object]:
     except ValueError as error:
         raise HTTPException(422, str(error)) from error
     return {"task": profile.json()}
+
+
+@app.get("/api/hud/settings")
+def hud_settings() -> dict[str, object]:
+    return {"settings": {
+        "width": overlay.style.width,
+        "height": overlay.style.height,
+        "font_size": overlay.style.font_size,
+        "acrylic_opacity": overlay.style.acrylic_opacity,
+        "blur_strength": overlay.style.blur_strength,
+    }}
+
+
+@app.put("/api/hud/settings")
+def save_hud_settings(request: HudSettingsRequest) -> dict[str, object]:
+    settings = hud_registry.save(HudStyle(**request.model_dump()))
+    overlay.configure(settings)
+    return {"settings": {
+        "width": settings.width, "height": settings.height, "font_size": settings.font_size,
+        "acrylic_opacity": settings.acrylic_opacity, "blur_strength": settings.blur_strength,
+    }}
 
 @app.get("/api/capture/sources")
 def capture_sources() -> dict[str, list[dict[str, object]]]:

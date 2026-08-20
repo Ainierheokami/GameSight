@@ -1,27 +1,654 @@
-import { useEffect, useState } from 'react'
-import type { FormEvent } from 'react'
-import './App.css'
+import { useEffect, useState } from "react";
+import type { FormEvent } from "react";
+import "./App.css";
 
-type Health = { status: string; version: string }
-type Game = { id: string; name: string; process_name: string; assets_dir: string; launch_path: string; launch_args: string; launch_cwd: string; launch_wait_seconds: number }
-type Task = { id: string; game_id: string; name: string; description: string; enabled: boolean; steps: string[] }
-type Source = { id: string; label: string; process_name?: string; hwnd?: number; bounds: { width: number; height: number } }
-type Osd = { process_name: string; backend: string; enabled: boolean; label: string }
-type View = '概览' | '游戏' | '任务' | '进程' | '工具'
-const api = async <T,>(url: string, init?: RequestInit) => { const r = await fetch(url, init); if (!r.ok) throw Error(await r.text()); return r.json() as Promise<T> }
-const blankGame = (): Game => ({ id: '', name: '', process_name: '', assets_dir: '', launch_path: '', launch_args: '', launch_cwd: '', launch_wait_seconds: 8 })
-const blankTask = (): Task => ({ id: '', game_id: 'test', name: '', description: '', enabled: true, steps: [] })
+type Health = { status: string; version: string };
+type Game = {
+  id: string;
+  name: string;
+  process_name: string;
+  assets_dir: string;
+  launch_path: string;
+  launch_args: string;
+  launch_cwd: string;
+  launch_wait_seconds: number;
+};
+type Task = {
+  id: string;
+  game_id: string;
+  name: string;
+  description: string;
+  enabled: boolean;
+  steps: string[];
+};
+type Source = {
+  id: string;
+  label: string;
+  process_name?: string;
+  hwnd?: number;
+  bounds: { width: number; height: number };
+};
+type Osd = {
+  process_name: string;
+  backend: string;
+  enabled: boolean;
+  label: string;
+};
+type HudSettings = { width: number; height: number; font_size: number; acrylic_opacity: number; blur_strength: number };
+type View = "概览" | "游戏" | "任务" | "进程" | "工具";
+const api = async <T,>(url: string, init?: RequestInit) => {
+  const r = await fetch(url, init);
+  if (!r.ok) throw Error(await r.text());
+  return r.json() as Promise<T>;
+};
+const blankGame = (): Game => ({
+  id: "",
+  name: "",
+  process_name: "",
+  assets_dir: "",
+  launch_path: "",
+  launch_args: "",
+  launch_cwd: "",
+  launch_wait_seconds: 8,
+});
+const blankTask = (): Task => ({
+  id: "",
+  game_id: "test",
+  name: "",
+  description: "",
+  enabled: true,
+  steps: [],
+});
 
 export default function App() {
-  const [view, setView] = useState<View>('概览'), [health, setHealth] = useState<Health | null>(null), [games, setGames] = useState<Game[]>([]), [tasks, setTasks] = useState<Task[]>([]), [sources, setSources] = useState<Source[]>([]), [selected, setSelected] = useState<Source | null>(null), [note, setNote] = useState('正在连接本地服务。'), [preview, setPreview] = useState(''), [game, setGame] = useState<Game>(blankGame()), [task, setTask] = useState<Task>(blankTask()), [osd, setOsd] = useState<Osd>({ process_name: 'msedge.exe', backend: 'd3d11', enabled: false, label: '' })
-  const refresh = async () => { try { const [h, gs, ts, ps, status] = await Promise.all([api<Health>('/api/health'), api<{ games: Game[] }>('/api/games'), api<{ tasks: Task[] }>('/api/tasks'), api<{ processes: Source[] }>('/api/processes'), api<{ selected: Source | null }>('/api/capture/status')]); setHealth(h); setGames(gs.games); setTasks(ts.tasks); setSources(ps.processes); setSelected(status.selected); if (!game.id && gs.games[0]) setGame(gs.games[0]); if (!task.id && ts.tasks[0]) setTask(ts.tasks[0]); setNote('已同步本地配置与可见窗口。') } catch { setNote('本地服务不可用。') } }
-  useEffect(() => { void refresh() }, [])
-  const saveGame = async (e: FormEvent) => { e.preventDefault(); try { await api('/api/games', { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(game) }); await refresh(); setNote(`已保存游戏「${game.name}」。`) } catch { setNote('保存失败：请检查游戏 ID、进程名和启动设置。') } }
-  const saveTask = async (e: FormEvent) => { e.preventDefault(); try { await api('/api/tasks', { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(task) }); await refresh(); setNote(`已保存任务「${task.name}」。`) } catch { setNote('保存失败：任务必须关联已存在的游戏。') } }
-  const selectSource = async (source: Source) => { try { await api(`/api/capture/source/${encodeURIComponent(source.id)}`, { method: 'POST' }); setSelected(source); setPreview(`/api/capture/preview?t=${Date.now()}`); setNote(`已选择「${source.label}」作为捕获源。`) } catch { setNote('捕获源已失效，请重新扫描。') } }
-  const launch = async () => { try { const result = await api<{ pid: number }>(`/api/games/${game.id}/launch`, { method: 'POST' }); setNote(`已启动 ${game.name}（PID ${result.pid}）。`) } catch { setNote('启动失败：请在游戏配置中填写存在的可执行文件路径。') } }
-  const attachHud = async () => { if (!selected) return setNote('请先在进程页选择一个窗口。'); try { await api(`/api/overlay/attach/${encodeURIComponent(selected.id)}`, { method: 'POST' }); setNote('HUD 已附着到当前窗口。') } catch { setNote('HUD 附着失败：当前捕获源必须是窗口。') } }
-  const addStep = (kind: string) => setTask({ ...task, steps: [...task.steps, kind] })
-  const nav: View[] = ['概览', '游戏', '任务', '进程', '工具']
-  return <main className="app"><aside><div className="wordmark"><b>G</b><span>GameSight<small>本地自动化控制台</small></span></div><nav>{nav.map(item => <button className={view === item ? 'active' : ''} onClick={() => setView(item)} key={item}>{item}</button>)}</nav><div className="service"><i className={health ? 'ok' : ''} />{health ? `服务在线 · v${health.version}` : '服务未连接'}</div></aside><section className="content"><header><div><small>工作区</small><h1>{view}</h1></div><div className="header-actions"><button className="secondary" onClick={() => void refresh()}>重新扫描</button>{view === '游戏' && <button onClick={() => setGame(blankGame())}>新建游戏</button>}{view === '任务' && <button onClick={() => setTask({ ...blankTask(), game_id: games[0]?.id || '' })}>新建任务</button>}</div></header>{view === '概览' && <div className="overview"><section className="stat-grid"><article><small>游戏档案</small><b>{games.length}</b><span>已配置的运行目标</span></article><article><small>自动化任务</small><b>{tasks.filter(item => item.enabled).length}<em> / {tasks.length}</em></b><span>启用 / 全部</span></article><article><small>当前捕获</small><b>{selected ? '已连接' : '未选择'}</b><span>{selected?.label || '从进程页选择窗口'}</span></article></section><section className="dashboard"><div className="preview"><div className="panel-title"><span>实时预览</span><button className="link" onClick={() => selected && setPreview(`/api/capture/preview?t=${Date.now()}`)}>刷新帧</button></div>{selected ? <img src={preview || `/api/capture/preview?t=${Date.now()}`} alt="当前捕获预览" /> : <p>选择窗口后显示实时捕获画面。</p>}</div><div className="quick"><h2>快速操作</h2><button onClick={() => setView('进程')}>选择捕获窗口</button><button className="secondary" onClick={() => void attachHud()}>附着屏幕 HUD</button><p>{note}</p></div></section></div>}{view === '游戏' && <div className="split"><section className="list"><div className="list-title">游戏档案 <span>{games.length}</span></div>{games.map(item => <button className={game.id === item.id ? 'selected' : ''} onClick={() => setGame(item)} key={item.id}><b>{item.name}</b><small>{item.process_name || '未绑定进程'}</small></button>)}</section><form className="editor" onSubmit={saveGame}><div className="editor-title"><div><small>游戏配置</small><h2>{game.name || '新建游戏'}</h2></div>{game.id && <button type="button" className="secondary" onClick={() => void launch()}>启动进程</button>}</div><div className="form-grid"><label>游戏 ID<input value={game.id} onChange={e => setGame({ ...game, id: e.target.value })} placeholder="genshin" /></label><label>显示名称<input value={game.name} onChange={e => setGame({ ...game, name: e.target.value })} placeholder="原神" /></label><label>绑定进程<input value={game.process_name} onChange={e => setGame({ ...game, process_name: e.target.value })} placeholder="game.exe" /></label><label>素材目录<input value={game.assets_dir} onChange={e => setGame({ ...game, assets_dir: e.target.value })} placeholder="games/genshin/assets" /></label></div><h3>启动项（可选）</h3><label>可执行文件<input value={game.launch_path} onChange={e => setGame({ ...game, launch_path: e.target.value })} placeholder="D:\\Games\\game.exe" /></label><div className="form-grid"><label>启动参数<input value={game.launch_args} onChange={e => setGame({ ...game, launch_args: e.target.value })} /></label><label>工作目录<input value={game.launch_cwd} onChange={e => setGame({ ...game, launch_cwd: e.target.value })} /></label><label>启动后等待（秒）<input type="number" min="0" max="120" value={game.launch_wait_seconds} onChange={e => setGame({ ...game, launch_wait_seconds: Number(e.target.value) })} /></label></div><footer><span>{note}</span><button type="submit">保存配置</button></footer></form></div>}{view === '任务' && <div className="split"><section className="list"><div className="list-title">任务列表 <span>{tasks.length}</span></div>{tasks.map(item => <button className={task.id === item.id ? 'selected' : ''} onClick={() => setTask(item)} key={item.id}><b>{item.enabled ? '● ' : '○ '}{item.name}</b><small>{item.game_id} · {item.steps.length} 个步骤</small></button>)}</section><form className="editor" onSubmit={saveTask}><div className="editor-title"><div><small>任务流程</small><h2>{task.name || '新建任务'}</h2></div><label className="switch"><input type="checkbox" checked={task.enabled} onChange={e => setTask({ ...task, enabled: e.target.checked })} />启用</label></div><div className="form-grid"><label>任务 ID<input value={task.id} onChange={e => setTask({ ...task, id: e.target.value })} placeholder="daily-reward" /></label><label>所属游戏<select value={task.game_id} onChange={e => setTask({ ...task, game_id: e.target.value })}>{games.map(item => <option key={item.id} value={item.id}>{item.name}</option>)}</select></label></div><label>任务名称<input value={task.name} onChange={e => setTask({ ...task, name: e.target.value })} /></label><label>说明<textarea value={task.description} onChange={e => setTask({ ...task, description: e.target.value })} /></label><div className="steps"><div className="panel-title"><span>执行步骤</span><div className="step-add">{['启动进程', '等待窗口', '选择捕获', '实时预览', '键盘输入', '鼠标操作', '图像识别', 'OCR 条件', '延时'].map(kind => <button type="button" onClick={() => addStep(kind)} key={kind}>+ {kind}</button>)}</div></div>{task.steps.length ? task.steps.map((step, index) => <div className="step" key={`${step}-${index}`}><span>{String(index + 1).padStart(2, '0')}</span><input value={step} onChange={e => setTask({ ...task, steps: task.steps.map((item, i) => i === index ? e.target.value : item) })} /><button type="button" className="link danger" onClick={() => setTask({ ...task, steps: task.steps.filter((_, i) => i !== index) })}>删除</button></div>) : <p>从上方添加一个步骤，或保存一个空任务草稿。</p>}</div><footer><span>{note}</span><button type="submit">保存任务</button></footer></form></div>}{view === '进程' && <div className="process-layout"><section className="process-list"><div className="panel-title"><span>可见窗口 / 进程</span><button className="link" onClick={() => void refresh()}>重新扫描</button></div>{sources.map(item => <button className={selected?.id === item.id ? 'selected' : ''} onClick={() => void selectSource(item)} key={item.id}><b>{item.label}</b><small>{item.process_name || '未知进程'} · {item.bounds.width}×{item.bounds.height}</small></button>)}</section><section className="preview large"><div className="panel-title"><span>{selected ? selected.label : '请选择窗口'}</span><div><button className="link" onClick={() => selected && setPreview(`/api/capture/preview?t=${Date.now()}`)}>刷新帧</button><button onClick={() => void attachHud()}>附着 HUD</button></div></div>{selected ? <img src={preview || `/api/capture/preview?t=${Date.now()}`} alt="捕获画面" /> : <p>选择后可实时预览、设为捕获源并附着 HUD。</p>}<p className="note">{note}</p></section></div>}{view === '工具' && <div className="tools"><section className="tool-card"><small>OSD 白名单</small><h2>显式目标登记</h2><p>原生 DX 注入尚未实现；此处只保存你明确选择的进程与图形后端。</p><label>进程名<input value={osd.process_name} onChange={e => setOsd({ ...osd, process_name: e.target.value })} /></label><label>图形后端<select value={osd.backend} onChange={e => setOsd({ ...osd, backend: e.target.value })}><option>d3d11</option><option>d3d12</option><option>opengl</option><option>vulkan</option></select></label><button onClick={async () => { try { await api('/api/osd/targets', { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(osd) }); setNote('OSD 白名单已保存。') } catch { setNote('OSD 保存失败。') } }}>保存白名单</button></section></div>}</section></main>
+  const [view, setView] = useState<View>("概览"),
+    [health, setHealth] = useState<Health | null>(null),
+    [games, setGames] = useState<Game[]>([]),
+    [tasks, setTasks] = useState<Task[]>([]),
+    [sources, setSources] = useState<Source[]>([]),
+    [selected, setSelected] = useState<Source | null>(null),
+    [note, setNote] = useState("正在连接本地服务。"),
+    [preview, setPreview] = useState(""),
+    [game, setGame] = useState<Game>(blankGame()),
+    [task, setTask] = useState<Task>(blankTask()),
+    [osd, setOsd] = useState<Osd>({
+      process_name: "msedge.exe",
+      backend: "d3d11",
+      enabled: false,
+      label: "",
+    }),
+    [hud, setHud] = useState<HudSettings>({ width: 340, height: 104, font_size: 16, acrylic_opacity: 10, blur_strength: 1 });
+  const refresh = async () => {
+    try {
+      const [h, gs, ts, ps, status, hudSettings] = await Promise.all([
+        api<Health>("/api/health"),
+        api<{ games: Game[] }>("/api/games"),
+        api<{ tasks: Task[] }>("/api/tasks"),
+        api<{ processes: Source[] }>("/api/processes"),
+        api<{ selected: Source | null }>("/api/capture/status"),
+        api<{ settings: HudSettings }>("/api/hud/settings"),
+      ]);
+      setHealth(h);
+      setGames(gs.games);
+      setTasks(ts.tasks);
+      setSources(ps.processes);
+      setSelected(status.selected);
+      setHud(hudSettings.settings);
+      if (!game.id && gs.games[0]) setGame(gs.games[0]);
+      if (!task.id && ts.tasks[0]) setTask(ts.tasks[0]);
+      setNote("已同步本地配置与可见窗口。");
+    } catch {
+      setNote("本地服务不可用。");
+    }
+  };
+  useEffect(() => {
+    void refresh();
+  }, []);
+  const saveGame = async (e: FormEvent) => {
+    e.preventDefault();
+    try {
+      await api("/api/games", {
+        method: "PUT",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(game),
+      });
+      await refresh();
+      setNote(`已保存游戏「${game.name}」。`);
+    } catch {
+      setNote("保存失败：请检查游戏 ID、进程名和启动设置。");
+    }
+  };
+  const saveTask = async (e: FormEvent) => {
+    e.preventDefault();
+    try {
+      await api("/api/tasks", {
+        method: "PUT",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(task),
+      });
+      await refresh();
+      setNote(`已保存任务「${task.name}」。`);
+    } catch {
+      setNote("保存失败：任务必须关联已存在的游戏。");
+    }
+  };
+  const selectSource = async (source: Source) => {
+    try {
+      await api(`/api/capture/source/${encodeURIComponent(source.id)}`, {
+        method: "POST",
+      });
+      setSelected(source);
+      setPreview(`/api/capture/preview?t=${Date.now()}`);
+      setNote(`已选择「${source.label}」作为捕获源。`);
+    } catch {
+      setNote("捕获源已失效，请重新扫描。");
+    }
+  };
+  const launch = async () => {
+    try {
+      const result = await api<{ pid: number }>(
+        `/api/games/${game.id}/launch`,
+        { method: "POST" },
+      );
+      setNote(`已启动 ${game.name}（PID ${result.pid}）。`);
+    } catch {
+      setNote("启动失败：请在游戏配置中填写存在的可执行文件路径。");
+    }
+  };
+  const attachHud = async () => {
+    if (!selected) return setNote("请先在进程页选择一个窗口。");
+    try {
+      await api(`/api/overlay/attach/${encodeURIComponent(selected.id)}`, {
+        method: "POST",
+      });
+      setNote("HUD 已附着到当前窗口。");
+    } catch {
+      setNote("HUD 附着失败：当前捕获源必须是窗口。");
+    }
+  };
+  const addStep = (kind: string) =>
+    setTask({ ...task, steps: [...task.steps, kind] });
+  const nav: View[] = ["概览", "游戏", "任务", "进程", "工具"];
+  return (
+    <main className="app">
+      <aside>
+        <div className="wordmark">
+          <b>G</b>
+          <span>
+            GameSight<small>本地自动化控制台</small>
+          </span>
+        </div>
+        <nav>
+          {nav.map((item) => (
+            <button
+              className={view === item ? "active" : ""}
+              onClick={() => setView(item)}
+              key={item}
+            >
+              {item}
+            </button>
+          ))}
+        </nav>
+        <div className="service">
+          <i className={health ? "ok" : ""} />
+          {health ? `服务在线 · v${health.version}` : "服务未连接"}
+        </div>
+      </aside>
+      <section className="content">
+        <header>
+          <div>
+            <small>工作区</small>
+            <h1>{view}</h1>
+          </div>
+          <div className="header-actions">
+            <button className="secondary" onClick={() => void refresh()}>
+              重新扫描
+            </button>
+            {view === "游戏" && (
+              <button onClick={() => setGame(blankGame())}>新建游戏</button>
+            )}
+            {view === "任务" && (
+              <button
+                onClick={() =>
+                  setTask({ ...blankTask(), game_id: games[0]?.id || "" })
+                }
+              >
+                新建任务
+              </button>
+            )}
+          </div>
+        </header>
+        {view === "概览" && (
+          <div className="overview">
+            <section className="stat-grid">
+              <article>
+                <small>游戏档案</small>
+                <b>{games.length}</b>
+                <span>已配置的运行目标</span>
+              </article>
+              <article>
+                <small>自动化任务</small>
+                <b>
+                  {tasks.filter((item) => item.enabled).length}
+                  <em> / {tasks.length}</em>
+                </b>
+                <span>启用 / 全部</span>
+              </article>
+              <article>
+                <small>当前捕获</small>
+                <b>{selected ? "已连接" : "未选择"}</b>
+                <span>{selected?.label || "从进程页选择窗口"}</span>
+              </article>
+            </section>
+            <section className="dashboard">
+              <div className="preview">
+                <div className="panel-title">
+                  <span>实时预览</span>
+                  <button
+                    className="link"
+                    onClick={() =>
+                      selected &&
+                      setPreview(`/api/capture/preview?t=${Date.now()}`)
+                    }
+                  >
+                    刷新帧
+                  </button>
+                </div>
+                {selected ? (
+                  <img
+                    src={preview || `/api/capture/preview?t=${Date.now()}`}
+                    alt="当前捕获预览"
+                  />
+                ) : (
+                  <p>选择窗口后显示实时捕获画面。</p>
+                )}
+              </div>
+              <div className="quick">
+                <h2>快速操作</h2>
+                <button onClick={() => setView("进程")}>选择捕获窗口</button>
+                <button className="secondary" onClick={() => void attachHud()}>
+                  附着屏幕 HUD
+                </button>
+                <p>{note}</p>
+              </div>
+            </section>
+          </div>
+        )}
+        {view === "游戏" && (
+          <div className="split">
+            <section className="list">
+              <div className="list-title">
+                游戏档案 <span>{games.length}</span>
+              </div>
+              {games.map((item) => (
+                <button
+                  className={game.id === item.id ? "selected" : ""}
+                  onClick={() => setGame(item)}
+                  key={item.id}
+                >
+                  <b>{item.name}</b>
+                  <small>{item.process_name || "未绑定进程"}</small>
+                </button>
+              ))}
+            </section>
+            <form className="editor" onSubmit={saveGame}>
+              <div className="editor-title">
+                <div>
+                  <small>游戏配置</small>
+                  <h2>{game.name || "新建游戏"}</h2>
+                </div>
+                {game.id && (
+                  <button
+                    type="button"
+                    className="secondary"
+                    onClick={() => void launch()}
+                  >
+                    启动进程
+                  </button>
+                )}
+              </div>
+              <div className="form-grid">
+                <label>
+                  游戏 ID
+                  <input
+                    value={game.id}
+                    onChange={(e) => setGame({ ...game, id: e.target.value })}
+                    placeholder="genshin"
+                  />
+                </label>
+                <label>
+                  显示名称
+                  <input
+                    value={game.name}
+                    onChange={(e) => setGame({ ...game, name: e.target.value })}
+                    placeholder="原神"
+                  />
+                </label>
+                <label>
+                  绑定进程
+                  <input
+                    value={game.process_name}
+                    onChange={(e) =>
+                      setGame({ ...game, process_name: e.target.value })
+                    }
+                    placeholder="game.exe"
+                  />
+                </label>
+                <label>
+                  素材目录
+                  <input
+                    value={game.assets_dir}
+                    onChange={(e) =>
+                      setGame({ ...game, assets_dir: e.target.value })
+                    }
+                    placeholder="games/genshin/assets"
+                  />
+                </label>
+              </div>
+              <h3>启动项（可选）</h3>
+              <label>
+                可执行文件
+                <input
+                  value={game.launch_path}
+                  onChange={(e) =>
+                    setGame({ ...game, launch_path: e.target.value })
+                  }
+                  placeholder="D:\\Games\\game.exe"
+                />
+              </label>
+              <div className="form-grid">
+                <label>
+                  启动参数
+                  <input
+                    value={game.launch_args}
+                    onChange={(e) =>
+                      setGame({ ...game, launch_args: e.target.value })
+                    }
+                  />
+                </label>
+                <label>
+                  工作目录
+                  <input
+                    value={game.launch_cwd}
+                    onChange={(e) =>
+                      setGame({ ...game, launch_cwd: e.target.value })
+                    }
+                  />
+                </label>
+                <label>
+                  启动后等待（秒）
+                  <input
+                    type="number"
+                    min="0"
+                    max="120"
+                    value={game.launch_wait_seconds}
+                    onChange={(e) =>
+                      setGame({
+                        ...game,
+                        launch_wait_seconds: Number(e.target.value),
+                      })
+                    }
+                  />
+                </label>
+              </div>
+              <footer>
+                <span>{note}</span>
+                <button type="submit">保存配置</button>
+              </footer>
+            </form>
+          </div>
+        )}
+        {view === "任务" && (
+          <div className="split">
+            <section className="list">
+              <div className="list-title">
+                任务列表 <span>{tasks.length}</span>
+              </div>
+              {tasks.map((item) => (
+                <button
+                  className={task.id === item.id ? "selected" : ""}
+                  onClick={() => setTask(item)}
+                  key={item.id}
+                >
+                  <b>
+                    {item.enabled ? "● " : "○ "}
+                    {item.name}
+                  </b>
+                  <small>
+                    {item.game_id} · {item.steps.length} 个步骤
+                  </small>
+                </button>
+              ))}
+            </section>
+            <form className="editor" onSubmit={saveTask}>
+              <div className="editor-title">
+                <div>
+                  <small>任务流程</small>
+                  <h2>{task.name || "新建任务"}</h2>
+                </div>
+                <label className="switch">
+                  <input
+                    type="checkbox"
+                    checked={task.enabled}
+                    onChange={(e) =>
+                      setTask({ ...task, enabled: e.target.checked })
+                    }
+                  />
+                  启用
+                </label>
+              </div>
+              <div className="form-grid">
+                <label>
+                  任务 ID
+                  <input
+                    value={task.id}
+                    onChange={(e) => setTask({ ...task, id: e.target.value })}
+                    placeholder="daily-reward"
+                  />
+                </label>
+                <label>
+                  所属游戏
+                  <select
+                    value={task.game_id}
+                    onChange={(e) =>
+                      setTask({ ...task, game_id: e.target.value })
+                    }
+                  >
+                    {games.map((item) => (
+                      <option key={item.id} value={item.id}>
+                        {item.name}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+              </div>
+              <label>
+                任务名称
+                <input
+                  value={task.name}
+                  onChange={(e) => setTask({ ...task, name: e.target.value })}
+                />
+              </label>
+              <label>
+                说明
+                <textarea
+                  value={task.description}
+                  onChange={(e) =>
+                    setTask({ ...task, description: e.target.value })
+                  }
+                />
+              </label>
+              <div className="steps">
+                <div className="panel-title">
+                  <span>执行步骤</span>
+                  <div className="step-add">
+                    {[
+                      "启动进程",
+                      "等待窗口",
+                      "选择捕获",
+                      "实时预览",
+                      "键盘输入",
+                      "鼠标操作",
+                      "图像识别",
+                      "OCR 条件",
+                      "延时",
+                    ].map((kind) => (
+                      <button
+                        type="button"
+                        onClick={() => addStep(kind)}
+                        key={kind}
+                      >
+                        + {kind}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+                {task.steps.length ? (
+                  task.steps.map((step, index) => (
+                    <div className="step" key={`${step}-${index}`}>
+                      <span>{String(index + 1).padStart(2, "0")}</span>
+                      <input
+                        value={step}
+                        onChange={(e) =>
+                          setTask({
+                            ...task,
+                            steps: task.steps.map((item, i) =>
+                              i === index ? e.target.value : item,
+                            ),
+                          })
+                        }
+                      />
+                      <button
+                        type="button"
+                        className="link danger"
+                        onClick={() =>
+                          setTask({
+                            ...task,
+                            steps: task.steps.filter((_, i) => i !== index),
+                          })
+                        }
+                      >
+                        删除
+                      </button>
+                    </div>
+                  ))
+                ) : (
+                  <p>从上方添加一个步骤，或保存一个空任务草稿。</p>
+                )}
+              </div>
+              <footer>
+                <span>{note}</span>
+                <button type="submit">保存任务</button>
+              </footer>
+            </form>
+          </div>
+        )}
+        {view === "进程" && (
+          <div className="process-layout">
+            <section className="process-list">
+              <div className="panel-title">
+                <span>可见窗口 / 进程</span>
+                <button className="link" onClick={() => void refresh()}>
+                  重新扫描
+                </button>
+              </div>
+              {sources.map((item) => (
+                <button
+                  className={selected?.id === item.id ? "selected" : ""}
+                  onClick={() => void selectSource(item)}
+                  key={item.id}
+                >
+                  <b>{item.label}</b>
+                  <small>
+                    {item.process_name || "未知进程"} · {item.bounds.width}×
+                    {item.bounds.height}
+                  </small>
+                </button>
+              ))}
+            </section>
+            <section className="preview large">
+              <div className="panel-title">
+                <span>{selected ? selected.label : "请选择窗口"}</span>
+                <div>
+                  <button
+                    className="link"
+                    onClick={() =>
+                      selected &&
+                      setPreview(`/api/capture/preview?t=${Date.now()}`)
+                    }
+                  >
+                    刷新帧
+                  </button>
+                  <button onClick={() => void attachHud()}>附着 HUD</button>
+                </div>
+              </div>
+              {selected ? (
+                <img
+                  src={preview || `/api/capture/preview?t=${Date.now()}`}
+                  alt="捕获画面"
+                />
+              ) : (
+                <p>选择后可实时预览、设为捕获源并附着 HUD。</p>
+              )}
+              <p className="note">{note}</p>
+            </section>
+          </div>
+        )}
+        {view === "工具" && (
+          <div className="tools">
+            <section className="tool-card hud-card">
+              <small>全局 HUD</small><h2>叠加层外观</h2><p>保存后立即作用于已附着 HUD。Windows Acrylic 不提供可调模糊半径，等级用于开关与层级。</p>
+              <div className="form-grid"><label>最大宽度（px）<input type="number" min="180" max="640" value={hud.width} onChange={(e) => setHud({ ...hud, width: Number(e.target.value) })} /></label><label>最大高度（px）<input type="number" min="48" max="300" value={hud.height} onChange={(e) => setHud({ ...hud, height: Number(e.target.value) })} /></label><label>字体大小（px）<input type="number" min="10" max="32" value={hud.font_size} onChange={(e) => setHud({ ...hud, font_size: Number(e.target.value) })} /></label><label>毛玻璃透明度（%）<input type="number" min="0" max="85" value={hud.acrylic_opacity} onChange={(e) => setHud({ ...hud, acrylic_opacity: Number(e.target.value) })} /></label></div>
+              <label>毛玻璃等级<select value={hud.blur_strength} onChange={(e) => setHud({ ...hud, blur_strength: Number(e.target.value) })}><option value={0}>关闭</option><option value={1}>低</option><option value={2}>中</option><option value={3}>高</option></select></label>
+              <button onClick={async () => { try { await api("/api/hud/settings", { method: "PUT", headers: { "Content-Type": "application/json" }, body: JSON.stringify(hud) }); setNote("HUD 全局外观已应用。") } catch { setNote("HUD 设置保存失败。") } }}>应用 HUD 设置</button>
+            </section>
+            <section className="tool-card">
+              <small>OSD 白名单</small>
+              <h2>显式目标登记</h2>
+              <p>
+                原生 DX 注入尚未实现；此处只保存你明确选择的进程与图形后端。
+              </p>
+              <label>
+                进程名
+                <input
+                  value={osd.process_name}
+                  onChange={(e) =>
+                    setOsd({ ...osd, process_name: e.target.value })
+                  }
+                />
+              </label>
+              <label>
+                图形后端
+                <select
+                  value={osd.backend}
+                  onChange={(e) => setOsd({ ...osd, backend: e.target.value })}
+                >
+                  <option>d3d11</option>
+                  <option>d3d12</option>
+                  <option>opengl</option>
+                  <option>vulkan</option>
+                </select>
+              </label>
+              <button
+                onClick={async () => {
+                  try {
+                    await api("/api/osd/targets", {
+                      method: "PUT",
+                      headers: { "Content-Type": "application/json" },
+                      body: JSON.stringify(osd),
+                    });
+                    setNote("OSD 白名单已保存。");
+                  } catch {
+                    setNote("OSD 保存失败。");
+                  }
+                }}
+              >
+                保存白名单
+              </button>
+            </section>
+          </div>
+        )}
+      </section>
+    </main>
+  );
 }

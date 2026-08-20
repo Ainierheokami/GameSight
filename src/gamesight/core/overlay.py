@@ -16,12 +16,31 @@ import time
 from collections import deque
 from contextlib import contextmanager
 from ctypes import wintypes
+from dataclasses import dataclass
 from datetime import datetime
 from threading import Event, Lock, Thread
 
 import win32api
 import win32con
 import win32gui
+
+
+@dataclass(frozen=True, slots=True)
+class HudStyle:
+    width: int = 340
+    height: int = 104
+    font_size: int = 16
+    acrylic_opacity: int = 10
+    blur_strength: int = 1
+
+    def normalized(self) -> "HudStyle":
+        return HudStyle(
+            width=min(640, max(180, int(self.width))),
+            height=min(300, max(48, int(self.height))),
+            font_size=min(32, max(10, int(self.font_size))),
+            acrylic_opacity=min(85, max(0, int(self.acrylic_opacity))),
+            blur_strength=min(3, max(0, int(self.blur_strength))),
+        )
 
 
 class OverlayLogHandler(logging.Handler):
@@ -42,7 +61,7 @@ class LogOverlay:
     all game adapters can use the same overlay implementation.
     """
 
-    def __init__(self, *, lines: int = 4, x: int = 24, y: int = 24, close_when_target_lost: bool = False) -> None:
+    def __init__(self, *, lines: int = 4, x: int = 24, y: int = 24, close_when_target_lost: bool = False, style: HudStyle | None = None) -> None:
         self._lines = deque(maxlen=lines)
         self._queue: queue.SimpleQueue[str] = queue.SimpleQueue()
         self._x, self._y = x, y
@@ -54,7 +73,9 @@ class LogOverlay:
         self._lock = Lock()
         self._window_procs: list[object] = []
         self._hwnd: int | None = None
-        self._hud_size = (320, 96)
+        self._style = (style or HudStyle()).normalized()
+        self._hud_size = (self._style.width, self._style.height)
+        self._style_dirty = Event()
         self._capture_suspended = Event()
 
     def start(self) -> None:
@@ -95,6 +116,20 @@ class LogOverlay:
     def write(self, message: str) -> None:
         self._queue.put(self._format_line(message))
 
+    @property
+    def style(self) -> HudStyle:
+        with self._lock:
+            return self._style
+
+    def configure(self, style: HudStyle) -> HudStyle:
+        """Apply global HUD presentation options without detaching its target."""
+
+        normalized = style.normalized()
+        with self._lock:
+            self._style = normalized
+        self._style_dirty.set()
+        return normalized
+
     @contextmanager
     def hidden_during_capture(self):
         """Temporarily hide the external HUD from desktop-duplication frames."""
@@ -123,6 +158,9 @@ class LogOverlay:
         self._hwnd = self._create_native_window()
         self._ready.set()
         while True:
+            if self._style_dirty.is_set():
+                self._style_dirty.clear()
+                self._enable_acrylic(self._hwnd, self.style)
             changed = False
             while not self._queue.empty():
                 self._lines.append(self._queue.get())
@@ -136,8 +174,9 @@ class LogOverlay:
                 win32gui.ShowWindow(self._hwnd, win32con.SW_HIDE)
             elif bounds is not None:
                 left, top, width, height = bounds
-                hud_width = min(340, max(220, width - 32))
-                hud_height = min(104, max(50, height - 32))
+                style = self.style
+                hud_width = min(style.width, max(180, width - 32))
+                hud_height = min(style.height, max(48, height - 32))
                 self._hud_size = hud_width, hud_height
                 win32gui.SetWindowPos(self._hwnd, win32con.HWND_TOPMOST, left + 16, top + 16, hud_width, hud_height, win32con.SWP_NOACTIVATE | win32con.SWP_SHOWWINDOW)
             elif hwnd is not None:
@@ -169,7 +208,7 @@ class LogOverlay:
         # Acrylic composes the background, while this explicit layer alpha keeps
         # GDI foreground text visible at full opacity.
         win32gui.SetLayeredWindowAttributes(hwnd, 0, 255, win32con.LWA_ALPHA)
-        self._enable_acrylic(hwnd)
+        self._enable_acrylic(hwnd, self.style)
         win32gui.ShowWindow(hwnd, win32con.SW_SHOWNOACTIVATE)
         return hwnd
 
@@ -180,6 +219,12 @@ class LogOverlay:
             return 1
         if message == win32con.WM_PAINT:
             hdc, paint = win32gui.BeginPaint(hwnd)
+            style = self.style
+            font_spec = win32gui.LOGFONT()
+            font_spec.lfHeight = -style.font_size
+            font_spec.lfFaceName = "Microsoft YaHei UI"
+            font = win32gui.CreateFontIndirect(font_spec)
+            previous_font = win32gui.SelectObject(hdc, font)
             win32gui.SetBkMode(hdc, win32con.TRANSPARENT)
             colors = {
                 "TRACE": win32api.RGB(148, 163, 184),
@@ -188,24 +233,33 @@ class LogOverlay:
                 "WARNING": win32api.RGB(253, 230, 138),
                 "ERROR": win32api.RGB(254, 202, 202),
             }
+            line_height = style.font_size + 5
             for index, line in enumerate(self._lines):
+                if 8 + index * line_height + style.font_size > self._hud_size[1]:
+                    break
                 level = (re.match(r"^\d{2}:\d{2}:\d{2}\s+\|\s+([A-Z]+)\s+\|", line) or [None, "INFO"])[1]
                 win32gui.SetTextColor(hdc, colors.get(level, colors["INFO"]))
                 # Render directly through GDI rather than a pywin32 text helper.
                 # This keeps foreground glyphs outside the Acrylic blur path.
                 visible_line = line[:80]
-                ctypes.windll.gdi32.TextOutW(hdc, 10, 8 + index * 21, visible_line, len(visible_line))
+                ctypes.windll.gdi32.TextOutW(hdc, 10, 8 + index * line_height, visible_line, len(visible_line))
+            win32gui.SelectObject(hdc, previous_font)
+            win32gui.DeleteObject(font)
             win32gui.EndPaint(hwnd, paint)
             return 0
         return win32gui.DefWindowProc(hwnd, message, wparam, lparam)
 
     @staticmethod
-    def _enable_acrylic(hwnd: int) -> None:
+    def _enable_acrylic(hwnd: int, style: HudStyle) -> None:
         class AccentPolicy(ctypes.Structure):
             _fields_ = [("state", ctypes.c_int), ("flags", ctypes.c_int), ("color", ctypes.c_uint), ("animation", ctypes.c_int)]
         class CompositionAttributeData(ctypes.Structure):
             _fields_ = [("attribute", ctypes.c_int), ("data", ctypes.c_void_p), ("size", ctypes.c_size_t)]
-        accent = AccentPolicy(4, 0, 0x1A14202A, 0)  # Acrylic blur, 10% dark blue-grey tint.
+        alpha = round(style.acrylic_opacity * 255 / 100)
+        # Win32 only exposes Acrylic on/off, not a blur-radius knob. Strength 0
+        # disables blur; 1–3 retain Acrylic with progressively darker tint.
+        tint = 0x14202A + (style.blur_strength - 1) * 0x040404
+        accent = AccentPolicy(4 if style.blur_strength else 0, 0, (alpha << 24) | tint, 0)
         data = CompositionAttributeData(19, ctypes.cast(ctypes.pointer(accent), ctypes.c_void_p), ctypes.sizeof(accent))
         ctypes.windll.user32.SetWindowCompositionAttribute(hwnd, ctypes.byref(data))
 
