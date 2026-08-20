@@ -5,11 +5,13 @@ from __future__ import annotations
 from pathlib import Path
 
 import uvicorn
-from fastapi import FastAPI
-from fastapi.responses import FileResponse
+from fastapi import FastAPI, HTTPException
+from fastapi.responses import FileResponse, Response
 from fastapi.staticfiles import StaticFiles
 
 from gamesight import __version__
+from gamesight.capture import CaptureManager
+from gamesight.core.capture import capture_screen
 from gamesight.games import available_games
 
 WEB_DIR = Path(__file__).parent
@@ -20,6 +22,7 @@ app = FastAPI(
     version=__version__,
     description="Local control surface for GameSight automation.",
 )
+capture_manager = CaptureManager()
 app.mount("/static", StaticFiles(directory=STATIC_DIR), name="static")
 
 
@@ -49,6 +52,29 @@ def tasks() -> dict[str, list[object]]:
     """Placeholder task listing; task orchestration will populate this later."""
 
     return {"tasks": []}
+
+@app.get("/api/capture/sources")
+def capture_sources() -> dict[str, list[dict[str, object]]]:
+    return {"sources": [source.json() for source in capture_manager.sources()]}
+
+@app.get("/api/capture/status")
+def capture_status() -> dict[str, object]:
+    return {"selected": capture_manager.selected.json() if capture_manager.selected else None}
+
+@app.post("/api/capture/source/{source_id:path}")
+def select_capture_source(source_id: str) -> dict[str, object]:
+    try: return {"selected": capture_manager.select(source_id).json()}
+    except KeyError as error: raise HTTPException(404, "Capture source is no longer available") from error
+
+@app.get("/api/capture/preview")
+def capture_preview() -> Response:
+    source = capture_manager.selected
+    if source is None: raise HTTPException(409, "Select a capture source first")
+    from io import BytesIO
+    from PIL import Image
+    image = Image.fromarray(capture_screen(source.bounds)[:, :, ::-1])
+    image.thumbnail((640, 360)); data = BytesIO(); image.save(data, "JPEG", quality=70)
+    return Response(data.getvalue(), media_type="image/jpeg")
 
 
 def run() -> None:
