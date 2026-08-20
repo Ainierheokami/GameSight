@@ -35,13 +35,15 @@ class LogOverlay:
     all game adapters can use the same overlay implementation.
     """
 
-    def __init__(self, *, lines: int = 8, x: int = 24, y: int = 24) -> None:
+    def __init__(self, *, lines: int = 8, x: int = 24, y: int = 24, close_when_target_lost: bool = False) -> None:
         self._lines = deque(maxlen=lines)
         self._queue: queue.SimpleQueue[str] = queue.SimpleQueue()
         self._x, self._y = x, y
         self._ready = Event()
         self._started = False
         self._target_hwnd: int | None = None
+        self._close_when_target_lost = close_when_target_lost
+        self.target_lost = Event()
         self._lock = Lock()
 
     def start(self) -> None:
@@ -60,6 +62,7 @@ class LogOverlay:
             raise ValueError(f"Invalid window handle: {hwnd}")
         with self._lock:
             self._target_hwnd = hwnd
+            self.target_lost.clear()
         self.start()
 
     def detach(self) -> None:
@@ -104,10 +107,20 @@ class LogOverlay:
             hwnd = self.target_hwnd
             bounds = self._client_bounds(hwnd) if hwnd else None
             if bounds is not None:
+                root.deiconify()
                 left, top, width, height = bounds
                 hud_width = min(560, max(240, width - 32))
                 hud_height = min(190, max(70, height - 32))
                 root.geometry(f"{hud_width}x{hud_height}+{left + 16}+{top + 16}")
+            elif hwnd is not None:
+                # Never leave an orphaned HUD on the desktop after its game
+                # process/window exits. The web host can attach it again later.
+                self.detach()
+                self.target_lost.set()
+                root.withdraw()
+                if self._close_when_target_lost:
+                    root.destroy()
+                    return
             root.after(200, follow_target)
 
         pump()
