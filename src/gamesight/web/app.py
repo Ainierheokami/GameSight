@@ -81,6 +81,7 @@ class TaskProfileRequest(BaseModel):
     description: str = ""
     enabled: bool = True
     steps: list[str] = Field(default_factory=list)
+    scope: str = "game"
 
 
 class HudSettingsRequest(BaseModel):

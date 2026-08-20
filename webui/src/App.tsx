@@ -13,14 +13,17 @@ type Game = {
   launch_cwd: string;
   launch_wait_seconds: number;
 };
-type Task = {
+type ApiTask = {
   id: string;
   game_id: string;
   name: string;
   description: string;
   enabled: boolean;
   steps: string[];
+  scope: "global" | "game";
 };
+type Step = { id: string; kind: string; params: Record<string, string> };
+type Task = Omit<ApiTask, "steps"> & { steps: Step[] };
 type Source = {
   id: string;
   label: string;
@@ -65,43 +68,51 @@ const blankTask = (): Task => ({
   name: "",
   description: "",
   enabled: true,
+  scope: "game",
   steps: [],
 });
 const stepTemplates = [
   {
     id: "launch_process",
     hint: "启动进程",
-    value: 'launch_process(executable="", args="", cwd="")',
+    fields: [["executable", "程序路径", "可留空，使用游戏启动配置"], ["args", "启动参数", "例如 --windowed"], ["cwd", "工作目录", "可留空"]],
   },
   {
     id: "wait_window",
     hint: "等待窗口",
-    value: 'wait_window(process_name="", timeout_seconds=15)',
+    fields: [["process_name", "进程名", "例如 game.exe"], ["timeout_seconds", "超时（秒）", "15"]],
   },
   {
     id: "select_capture",
     hint: "选择捕获源",
-    value: 'select_capture(process_name="")',
+    fields: [["process_name", "进程名", "从下方建议中选择"]],
   },
-  { id: "preview_frame", hint: "刷新预览", value: "preview_frame()" },
+  { id: "preview_frame", hint: "刷新预览", fields: [] },
   {
     id: "press_chord",
     hint: "键盘快捷键",
-    value: 'press_chord(keys="CTRL+L")',
+    fields: [["keys", "按键组合", "例如 CTRL+L"]],
   },
-  { id: "click", hint: "鼠标点击", value: "click(x=0, y=0)" },
+  { id: "click", hint: "鼠标点击", fields: [["x", "X 坐标", "0"], ["y", "Y 坐标", "0"]] },
   {
     id: "find_template",
     hint: "图像识别",
-    value: 'find_template(path="", confidence=0.85)',
+    fields: [["path", "素材路径", "games/<游戏>/assets/button.png"], ["confidence", "置信度", "0.85"]],
   },
   {
     id: "wait_ocr",
     hint: "OCR 条件",
-    value: 'wait_ocr(text="", timeout_seconds=10)',
+    fields: [["text", "目标文字", "例如 领取奖励"], ["timeout_seconds", "超时（秒）", "10"]],
   },
-  { id: "sleep", hint: "延时", value: "sleep(seconds=1)" },
+  { id: "sleep", hint: "延时", fields: [["seconds", "等待秒数", "1"]] },
+  { id: "custom", hint: "自定义调用", fields: [["expression", "英文调用", "tool_name(argument=\"value\")"]] },
 ];
+const stepTemplate = (kind: string) => stepTemplates.find((item) => item.id === kind) || stepTemplates.at(-1)!;
+const newStep = (kind = "wait_window"): Step => ({ id: `${Date.now()}-${Math.random()}`, kind, params: Object.fromEntries(stepTemplate(kind).fields.map(([name]) => [name, ""])) });
+const decodeStep = (value: string): Step => { const match = value.match(/^(\\w+)\\((.*)\\)$/); const kind = match && stepTemplates.some((item) => item.id === match[1]) ? match[1] : "custom"; const step = newStep(kind); if (kind === "custom") return { ...step, params: { expression: value } }; for (const [, key, raw] of match![2].matchAll(/(\\w+)=(?:\"([^\"]*)\"|([^,)]*))/g)) step.params[key] = raw || ""; return step; };
+const encodeStep = (step: Step) => step.kind === "custom" ? step.params.expression || "" : `${step.kind}(${stepTemplate(step.kind).fields.map(([key]) => `${key}=${key.includes("seconds") || ["x", "y", "confidence"].includes(key) ? (step.params[key] || "0") : `\"${step.params[key] || ""}\"`}`).join(", ")})`;
+const fromApiTask = (task: ApiTask): Task => ({ ...task, scope: task.scope || "game", steps: task.steps.map(decodeStep) });
+const toApiTask = (task: Task): ApiTask => ({ ...task, steps: task.steps.map(encodeStep) });
 
 export default function App() {
   const [view, setView] = useState<View>("概览"),
@@ -135,7 +146,7 @@ export default function App() {
         await Promise.all([
           api<Health>("/api/health"),
           api<{ games: Game[] }>("/api/games"),
-          api<{ tasks: Task[] }>("/api/tasks"),
+        api<{ tasks: ApiTask[] }>("/api/tasks"),
           api<{ processes: Source[] }>("/api/processes"),
           api<{ selected: Source | null }>("/api/capture/status"),
           api<OverlayStatus>("/api/overlay/status"),
@@ -143,13 +154,13 @@ export default function App() {
         ]);
       setHealth(h);
       setGames(gs.games);
-      setTasks(ts.tasks);
+      setTasks(ts.tasks.map(fromApiTask));
       setSources(ps.processes);
       setSelected(status.selected);
       setHudTarget(overlayStatus.target_hwnd);
       setHud(hudSettings.settings);
       if (!game.id && gs.games[0]) setGame(gs.games[0]);
-      if (!task.id && ts.tasks[0]) setTask(ts.tasks[0]);
+      if (!task.id && ts.tasks[0]) setTask(fromApiTask(ts.tasks[0]));
       setNote("已同步本地配置与可见窗口。");
     } catch {
       setNote("本地服务不可用。");
@@ -178,7 +189,7 @@ export default function App() {
       await api("/api/tasks", {
         method: "PUT",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(task),
+        body: JSON.stringify(toApiTask(task)),
       });
       await refresh();
       setNote(`已保存任务「${task.name}」。`);
@@ -240,8 +251,7 @@ export default function App() {
       setNote("关闭 HUD 失败。");
     }
   };
-  const addStep = (value: string) =>
-    setTask({ ...task, steps: [...task.steps, value] });
+  const addStep = (kind: string) => setTask({ ...task, steps: [...task.steps, newStep(kind)] });
   const nav: View[] = ["概览", "游戏", "任务", "进程", "工具"];
   return (
     <main className="app">
@@ -503,7 +513,7 @@ export default function App() {
                     {item.name}
                   </b>
                   <small>
-                    {item.game_id} · {item.steps.length} 个步骤
+                    {item.scope === "global" ? "通用任务" : games.find((game) => game.id === item.game_id)?.name || item.game_id} · {item.steps.length} 个步骤
                   </small>
                 </button>
               ))}
@@ -526,6 +536,7 @@ export default function App() {
                 </label>
               </div>
               <div className="form-grid">
+                <label>任务分类<select value={task.scope} onChange={(e) => setTask({ ...task, scope: e.target.value as Task["scope"], game_id: e.target.value === "global" ? "" : games[0]?.id || "" })}><option value="global">通用任务（不绑定游戏）</option><option value="game">游戏专用任务</option></select></label>
                 <label>
                   任务 ID
                   <input
@@ -534,7 +545,7 @@ export default function App() {
                     placeholder="daily-reward"
                   />
                 </label>
-                <label>
+                {task.scope === "game" && <label>
                   所属游戏
                   <select
                     value={task.game_id}
@@ -548,7 +559,7 @@ export default function App() {
                       </option>
                     ))}
                   </select>
-                </label>
+                </label>}
               </div>
               <label>
                 任务名称
@@ -570,33 +581,14 @@ export default function App() {
                 <div className="panel-title">
                   <span>执行步骤</span>
                   <div className="step-add">
-                    {stepTemplates.map((template) => (
-                      <button
-                        type="button"
-                        title={template.hint}
-                        onClick={() => addStep(template.value)}
-                        key={template.id}
-                      >
-                        + {template.hint}
-                      </button>
-                    ))}
+                    <select onChange={(event) => event.target.value && addStep(event.target.value)} defaultValue=""><option value="">插入步骤…</option>{stepTemplates.map((template) => <option key={template.id} value={template.id}>{template.hint}</option>)}</select>
                   </div>
                 </div>
                 {task.steps.length ? (
                   task.steps.map((step, index) => (
-                    <div className="step" key={`${step}-${index}`}>
-                      <span>{String(index + 1).padStart(2, "0")}</span>
-                      <input
-                        value={step}
-                        onChange={(e) =>
-                          setTask({
-                            ...task,
-                            steps: task.steps.map((item, i) =>
-                              i === index ? e.target.value : item,
-                            ),
-                          })
-                        }
-                      />
+                    <div className="step" draggable key={step.id} onDragStart={(event) => event.dataTransfer.setData("step-index", String(index))} onDragOver={(event) => event.preventDefault()} onDrop={(event) => { const from = Number(event.dataTransfer.getData("step-index")); if (from === index) return; const steps = [...task.steps]; steps.splice(index, 0, steps.splice(from, 1)[0]); setTask({ ...task, steps }); }}>
+                      <span>⋮⋮ {String(index + 1).padStart(2, "0")}</span>
+                      <div className="step-fields"><select value={step.kind} onChange={(event) => setTask({ ...task, steps: task.steps.map((item, i) => i === index ? newStep(event.target.value) : item) })}>{stepTemplates.map((template) => <option key={template.id} value={template.id}>{template.hint}</option>)}</select>{stepTemplate(step.kind).fields.map(([key, label, placeholder]) => <label key={key}>{label}<input value={step.params[key] || ""} placeholder={placeholder} list={key === "process_name" ? "process-suggestions" : undefined} onChange={(event) => setTask({ ...task, steps: task.steps.map((item, i) => i === index ? { ...item, params: { ...item.params, [key]: event.target.value } } : item) })} /></label>)}</div>
                       <button
                         type="button"
                         className="link danger"
@@ -612,9 +604,10 @@ export default function App() {
                     </div>
                   ))
                 ) : (
-                  <p>从上方添加一个步骤，或保存一个空任务草稿。</p>
+                  <p>从右上角选择一个中文动作插入。拖动步骤左侧的手柄即可排序。</p>
                 )}
               </div>
+              <datalist id="process-suggestions">{games.filter((game) => game.process_name).map((game) => <option key={game.id} value={game.process_name}>{game.name}</option>)}</datalist>
               <footer>
                 <span>{note}</span>
                 <button type="submit">保存任务</button>

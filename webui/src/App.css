@@ -221,7 +221,7 @@ button.secondary {
   align-items: center;
   flex-wrap: wrap;
   justify-content: flex-end;
-  gap: 8px;
+  gap: 14px;
 }
 button:disabled {
   cursor: not-allowed;
@@ -391,11 +391,16 @@ textarea {
 }
 .step {
   display: grid;
-  grid-template-columns: 28px 1fr 32px;
+  grid-template-columns: 42px 1fr 42px;
   gap: 8px;
   align-items: center;
   margin-top: 7px;
 }
+.step-fields { display: grid; grid-template-columns: minmax(140px, 180px) repeat(auto-fit, minmax(130px, 1fr)); gap: 8px; align-items: end; }
+.step-fields label { margin: 0; }
+.step { cursor: grab; }
+.step:active { cursor: grabbing; }
+.step-add select { min-width: 150px; }
 .step span {
   color: #98a3b2;
   font: 11px "JetBrains Mono";

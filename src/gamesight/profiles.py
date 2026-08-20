@@ -34,6 +34,7 @@ class TaskProfile:
     description: str = ""
     enabled: bool = True
     steps: tuple[str, ...] = ()
+    scope: str = "game"
 
     def json(self) -> dict[str, object]:
         return {**asdict(self), "steps": list(self.steps)}
@@ -61,7 +62,7 @@ class ProfileRegistry:
         return [GameProfile(**item) for item in self._read(self.games_path, "games")]
 
     def tasks(self) -> list[TaskProfile]:
-        return [TaskProfile(**{**item, "steps": tuple(item.get("steps", []))}) for item in self._read(self.tasks_path, "tasks")]
+        return [TaskProfile(**{**item, "scope": item.get("scope", "game"), "steps": tuple(item.get("steps", []))}) for item in self._read(self.tasks_path, "tasks")]
 
     def ensure_defaults(self) -> None:
         if not self.games_path.exists():
@@ -93,13 +94,14 @@ class ProfileRegistry:
 
     def upsert_task(self, profile: TaskProfile) -> TaskProfile:
         normalized_id = self._validate_id(profile.id, "Task")
-        game_id = self._validate_id(profile.game_id, "Game")
-        if game_id not in {game.id for game in self.games()}:
-            raise ValueError(f"Unknown game id: {game_id}")
+        scope = profile.scope if profile.scope in {"global", "game"} else "game"
+        game_id = "" if scope == "global" else self._validate_id(profile.game_id, "Game")
         name = profile.name.strip()
         if not name:
             raise ValueError("Task name cannot be empty")
-        normalized = TaskProfile(normalized_id, game_id, name, profile.description.strip(), profile.enabled, tuple(step.strip() for step in profile.steps if step.strip()))
+        if scope == "game" and game_id not in {game.id for game in self.games()}:
+            raise ValueError(f"Unknown game id: {game_id}")
+        normalized = TaskProfile(normalized_id, "" if scope == "global" else game_id, name, profile.description.strip(), profile.enabled, tuple(step.strip() for step in profile.steps if step.strip()), scope)
         tasks = {item.id: item for item in self.tasks()}
         tasks[normalized.id] = normalized
         self._write(self.tasks_path, "tasks", [item.json() for item in tasks.values()])
