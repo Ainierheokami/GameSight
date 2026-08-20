@@ -49,6 +49,7 @@ type MacroStatus = {
   error: string | null;
 };
 type MacroSteps = { revision: number; steps: string[] };
+type Asset = { name: string; path: string; relative_path: string; url: string };
 type HudSettings = {
   width: number;
   height: number;
@@ -163,6 +164,10 @@ export default function App() {
     [preview, setPreview] = useState(""),
     [game, setGame] = useState<Game>(blankGame()),
     [task, setTask] = useState<Task>(blankTask()),
+    [assets, setAssets] = useState<Asset[]>([]),
+    [assetGameId, setAssetGameId] = useState(""),
+    [assetLoading, setAssetLoading] = useState(false),
+    [assetPickerStep, setAssetPickerStep] = useState<number | null>(null),
     [dragOverStep, setDragOverStep] = useState<number | null>(null),
     [draggingStep, setDraggingStep] = useState<number | null>(null),
     [macroStatus, setMacroStatus] = useState<MacroStatus>(emptyMacroStatus),
@@ -332,6 +337,57 @@ export default function App() {
     }
   };
   const addStep = (kind: string) => setTask({ ...task, steps: [...task.steps, newStep(kind)] });
+  const loadAssets = async (gameId: string) => {
+    if (!gameId) return;
+    setAssetLoading(true);
+    try {
+      const result = await api<{ game_id: string; assets: Asset[] }>(`/api/games/${encodeURIComponent(gameId)}/assets`);
+      setAssets(result.assets);
+      setAssetGameId(result.game_id);
+    } catch {
+      setAssets([]);
+      setNote("素材库读取失败：请检查游戏素材目录。" );
+    } finally {
+      setAssetLoading(false);
+    }
+  };
+  const openAssetPicker = async (index: number) => {
+    const gameId = task.scope === "game" ? task.game_id : assetGameId || games[0]?.id;
+    if (!gameId) return setNote("请先创建游戏并设置素材目录。" );
+    setAssetPickerStep(index);
+    await loadAssets(gameId);
+  };
+  const chooseAsset = (asset: Asset) => {
+    if (assetPickerStep === null) return;
+    setTask((current) => ({
+      ...current,
+      steps: current.steps.map((item, index) => index === assetPickerStep ? { ...item, params: { ...item.params, path: asset.path } } : item),
+    }));
+    setAssetPickerStep(null);
+    setNote(`已选择素材「${asset.relative_path}」。`);
+  };
+  const uploadAsset = async (file: File | undefined) => {
+    if (!file || !assetGameId) return;
+    const form = new FormData();
+    form.append("file", file);
+    try {
+      await api(`/api/games/${encodeURIComponent(assetGameId)}/assets`, { method: "POST", body: form });
+      await loadAssets(assetGameId);
+      setNote(`已加入素材「${file.name}」。`);
+    } catch {
+      setNote("素材上传失败：仅支持 20 MB 以内的 PNG、JPG、BMP 或 WEBP 图片，且名称不能重复。" );
+    }
+  };
+  const deleteAsset = async (asset: Asset) => {
+    if (!assetGameId || !window.confirm(`删除素材「${asset.relative_path}」？`)) return;
+    try {
+      await api(`/api/games/${encodeURIComponent(assetGameId)}/assets/${asset.relative_path.split("/").map(encodeURIComponent).join("/")}`, { method: "DELETE" });
+      await loadAssets(assetGameId);
+      setNote(`已删除素材「${asset.relative_path}」。`);
+    } catch {
+      setNote("素材删除失败。" );
+    }
+  };
   const runMacroAction = async (path: string, successNote: string, payload?: object) => {
     try {
       const wasRecording = macroStatus.state === "recording";
@@ -360,7 +416,10 @@ export default function App() {
           {nav.map((item) => (
             <button
               className={view === item ? "active" : ""}
-              onClick={() => setView(item)}
+              onClick={() => {
+                setView(item);
+                if (item === "工具" && !assetGameId && games[0]) void loadAssets(games[0].id);
+              }}
               key={item}
             >
               {item}
@@ -776,12 +835,27 @@ export default function App() {
                               {stepTemplates.map((template) => <option key={template.id} value={template.id}>{template.hint}</option>)}
                             </select>
                           </label>
-                          {stepTemplate(step.kind).fields.map(([key, label, placeholder]) => (
-                            <label key={key}>
-                              <span>{label}</span>
-                              <input value={step.params[key] || ""} placeholder={placeholder} list={key === "process_name" ? "process-suggestions" : undefined} onChange={(event) => setTask({ ...task, steps: task.steps.map((item, i) => i === index ? { ...item, params: { ...item.params, [key]: event.target.value } } : item) })} />
-                            </label>
-                          ))}
+                          {stepTemplate(step.kind).fields.map(([key, label, placeholder]) => {
+                            if (step.kind === "find_template" && key === "path") {
+                              const selectedAsset = assets.find((asset) => asset.path === step.params.path);
+                              return (
+                                <label className="asset-step-field" key={key}>
+                                  <span>识别素材</span>
+                                  <button type="button" className="asset-select-button" onClick={() => void openAssetPicker(index)}>
+                                    {selectedAsset && <img src={selectedAsset.url} alt="" />}
+                                    <span>{selectedAsset?.relative_path || step.params.path || "从素材库选择图片"}</span>
+                                    <b>选择</b>
+                                  </button>
+                                </label>
+                              );
+                            }
+                            return (
+                              <label key={key}>
+                                <span>{label}</span>
+                                <input value={step.params[key] || ""} placeholder={placeholder} list={key === "process_name" ? "process-suggestions" : undefined} onChange={(event) => setTask({ ...task, steps: task.steps.map((item, i) => i === index ? { ...item, params: { ...item.params, [key]: event.target.value } } : item) })} />
+                              </label>
+                            );
+                          })}
                         </div>
                       </div>
                       <button
@@ -884,6 +958,33 @@ export default function App() {
         )}
         {view === "工具" && (
           <div className="tools">
+            <section className="tool-card asset-library">
+              <div className="asset-library-heading">
+                <div><small>MATERIAL LIBRARY</small><h2>图像素材</h2></div>
+                <span>{assets.length} 个素材</span>
+              </div>
+              <p>按游戏素材目录自动读取图片。上传后即可在“图像识别”步骤中直接选择，不再填写文件路径。</p>
+              <div className="asset-library-actions">
+                <select aria-label="选择素材库游戏" value={assetGameId} onChange={(event) => void loadAssets(event.target.value)}>
+                  <option value="">选择游戏素材库</option>
+                  {games.map((item) => <option value={item.id} key={item.id}>{item.name}</option>)}
+                </select>
+                <label className="asset-upload">
+                  上传图片
+                  <input type="file" accept=".png,.jpg,.jpeg,.bmp,.webp,image/png,image/jpeg,image/bmp,image/webp" onChange={(event) => { void uploadAsset(event.target.files?.[0]); event.currentTarget.value = ""; }} disabled={!assetGameId} />
+                </label>
+                <button type="button" className="secondary" onClick={() => void loadAssets(assetGameId)} disabled={!assetGameId || assetLoading}>刷新</button>
+              </div>
+              <div className="asset-grid" aria-live="polite">
+                {assetLoading ? <p className="asset-empty">正在读取素材…</p> : assets.length ? assets.map((asset) => (
+                  <article className="asset-card" key={asset.path}>
+                    <img src={asset.url} alt={asset.name} />
+                    <div><b title={asset.relative_path}>{asset.name}</b><small>{asset.relative_path}</small></div>
+                    <button type="button" className="asset-delete" onClick={() => void deleteAsset(asset)}>删除</button>
+                  </article>
+                )) : <p className="asset-empty">{assetGameId ? "素材目录暂无图片，可上传 PNG、JPG、BMP 或 WEBP。" : "选择一个游戏以读取其素材目录。"}</p>}
+              </div>
+            </section>
             <section className="tool-card">
               <small>捕获性能</small><h2>实时画面</h2><p>窗口捕获优先使用 Windows Graphics Capture（GPU 硬件路径）。降低帧率可显著减少 GPU 与 CPU 占用。</p>
               <label>帧率上限（FPS）<input type="number" min="1" max="120" value={captureFps} onChange={(event) => setCaptureFps(Number(event.target.value))} /></label>
@@ -1038,6 +1139,33 @@ export default function App() {
               >
                 保存白名单
               </button>
+            </section>
+          </div>
+        )}
+        {assetPickerStep !== null && (
+          <div className="asset-picker-backdrop" role="presentation" onMouseDown={(event) => { if (event.target === event.currentTarget) setAssetPickerStep(null); }}>
+            <section className="asset-picker" role="dialog" aria-modal="true" aria-labelledby="asset-picker-title">
+              <header>
+                <div><small>IMAGE RECOGNITION</small><h2 id="asset-picker-title">选择识别素材</h2></div>
+                <button type="button" className="secondary" onClick={() => setAssetPickerStep(null)}>关闭</button>
+              </header>
+              <p>素材来自当前游戏配置的素材目录，选中后会自动写入该图像识别步骤。</p>
+              <div className="asset-picker-controls">
+                {task.scope === "global" ? (
+                  <select aria-label="选择素材游戏" value={assetGameId} onChange={(event) => void loadAssets(event.target.value)}>
+                    {games.map((item) => <option value={item.id} key={item.id}>{item.name}</option>)}
+                  </select>
+                ) : <span>当前游戏：{games.find((item) => item.id === task.game_id)?.name || task.game_id}</span>}
+                <button type="button" className="secondary" onClick={() => void loadAssets(assetGameId)} disabled={assetLoading}>重新读取</button>
+              </div>
+              <div className="asset-picker-grid">
+                {assetLoading ? <p className="asset-empty">正在读取素材…</p> : assets.length ? assets.map((asset) => (
+                  <button type="button" className={task.steps[assetPickerStep]?.params.path === asset.path ? "asset-choice selected" : "asset-choice"} key={asset.path} onClick={() => chooseAsset(asset)}>
+                    <img src={asset.url} alt="" />
+                    <span>{asset.relative_path}</span>
+                  </button>
+                )) : <p className="asset-empty">素材目录暂无图片。请前往“工具 → 图像素材”上传或管理素材。</p>}
+              </div>
             </section>
           </div>
         )}
