@@ -472,6 +472,45 @@ export default function App() {
     }
   };
 
+  const deleteGame = async (gameId: string, gameName: string) => {
+    if (!window.confirm(`确定要永久删除游戏配置「${gameName}」吗？`)) return;
+    try {
+      await api(`/api/games/${encodeURIComponent(gameId)}`, { method: "DELETE" });
+      const remaining = games.filter((g) => g.id !== gameId);
+      setGames(remaining);
+      selectGame(remaining[0] || blankGame());
+      setNote(`已删除游戏「${gameName}」。`);
+    } catch {
+      setNote(`删除游戏「${gameName}」失败。`);
+    }
+  };
+
+  const deleteScript = async (scriptId: string, scriptName: string) => {
+    if (!window.confirm(`确定要永久删除脚本「${scriptName}」吗？`)) return;
+    try {
+      await api(`/api/scripts/${encodeURIComponent(scriptId)}`, { method: "DELETE" });
+      const remaining = scripts.filter((s) => s.id !== scriptId);
+      setScripts(remaining);
+      selectScript(remaining[0] || { ...blankScript(), game_id: games[0]?.id || "" });
+      setNote(`已删除脚本「${scriptName}」。`);
+    } catch {
+      setNote(`删除脚本「${scriptName}」失败。`);
+    }
+  };
+
+  const deleteTask = async (taskId: string, taskName: string) => {
+    if (!window.confirm(`确定要永久删除自动化任务「${taskName}」吗？`)) return;
+    try {
+      await api(`/api/tasks/${encodeURIComponent(taskId)}`, { method: "DELETE" });
+      const remaining = tasks.filter((t) => t.id !== taskId);
+      setTasks(remaining);
+      selectTask(remaining[0] || { ...blankTask(), game_id: games[0]?.id || "" });
+      setNote(`已删除任务「${taskName}」。`);
+    } catch {
+      setNote(`删除任务「${taskName}」失败。`);
+    }
+  };
+
   const selectSource = async (source: Source) => {
     try {
       await api(`/api/capture/source/${encodeURIComponent(source.id)}`, {
@@ -865,15 +904,26 @@ export default function App() {
                   <small>游戏配置</small>
                   <h2>{game.name || "新建游戏"}</h2>
                 </div>
-                {game.id && (
-                  <button
-                    type="button"
-                    className="secondary"
-                    onClick={() => void launch()}
-                  >
-                    启动进程
-                  </button>
-                )}
+                <div className="editor-title-actions">
+                  {game.id && !isCreatingGame && (
+                    <>
+                      <button
+                        type="button"
+                        className="secondary"
+                        onClick={() => void launch()}
+                      >
+                        启动进程
+                      </button>
+                      <button
+                        type="button"
+                        className="secondary remove-btn"
+                        onClick={() => void deleteGame(game.id, game.name || game.id)}
+                      >
+                        删除游戏
+                      </button>
+                    </>
+                  )}
+                </div>
               </div>
               <div className="form-grid">
                 <label>
@@ -1007,14 +1057,25 @@ export default function App() {
                   <h2>{script.name || "新建脚本"}</h2>
                 </div>
                 <div className="editor-title-actions">
-                  {script.id && script.steps.length > 0 && (
-                    <button
-                      type="button"
-                      className="secondary run-script-btn"
-                      onClick={() => void runSingleScript(script.id, script.name || script.id)}
-                    >
-                      ▶ 执行此脚本
-                    </button>
+                  {script.id && !isCreatingScript && (
+                    <>
+                      {script.steps.length > 0 && (
+                        <button
+                          type="button"
+                          className="secondary run-script-btn"
+                          onClick={() => void runSingleScript(script.id, script.name || script.id)}
+                        >
+                          ▶ 执行此脚本
+                        </button>
+                      )}
+                      <button
+                        type="button"
+                        className="secondary remove-btn"
+                        onClick={() => void deleteScript(script.id, script.name || script.id)}
+                      >
+                        删除脚本
+                      </button>
+                    </>
                   )}
                   <label className="switch">
                     <input
@@ -1353,16 +1414,27 @@ export default function App() {
                   <small>TASK PIPELINE</small>
                   <h2>{task.name || "新建任务"}</h2>
                 </div>
-                <label className="switch">
-                  <input
-                    type="checkbox"
-                    checked={task.enabled}
-                    onChange={(e) =>
-                      setTask({ ...task, enabled: e.target.checked })
-                    }
-                  />
-                  启用
-                </label>
+                <div className="editor-title-actions">
+                  {task.id && !isCreatingTask && (
+                    <button
+                      type="button"
+                      className="secondary remove-btn"
+                      onClick={() => void deleteTask(task.id, task.name || task.id)}
+                    >
+                      删除任务
+                    </button>
+                  )}
+                  <label className="switch">
+                    <input
+                      type="checkbox"
+                      checked={task.enabled}
+                      onChange={(e) =>
+                        setTask({ ...task, enabled: e.target.checked })
+                      }
+                    />
+                    启用
+                  </label>
+                </div>
               </div>
               <div className="form-grid">
                 <label>任务分类<select value={task.scope} onChange={(e) => setTask({ ...task, scope: e.target.value as Task["scope"], game_id: e.target.value === "global" ? "" : games[0]?.id || "" })}><option value="global">通用任务（不绑定游戏）</option><option value="game">游戏专用任务</option></select></label>

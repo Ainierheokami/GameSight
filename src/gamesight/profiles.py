@@ -217,6 +217,10 @@ class ProfileRegistry:
         self._write(self.games_path, "games", [item.json() for item in games.values()])
         return normalized
 
+    def delete_game(self, game_id: str) -> None:
+        games = [item.json() for item in self.games() if item.id != game_id]
+        self._write(self.games_path, "games", games)
+
     def upsert_script(self, profile: ScriptProfile) -> ScriptProfile:
         normalized_id = self._validate_id(profile.id, "Script")
         scope = profile.scope if profile.scope in {"global", "game"} else "game"

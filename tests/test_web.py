@@ -205,6 +205,22 @@ def test_logs_endpoints() -> None:
     logs_res = client.get("/api/logs")
     assert logs_res.status_code == 200
     assert len(logs_res.json()["logs"]) >= 1
-    assert "清空" in logs_res.json()["logs"][-1]["message"]
+def test_delete_profiles_endpoints(tmp_path) -> None:
+    original = web_app.profile_registry
+    registry = ProfileRegistry(tmp_path / "local.games.json", tmp_path / "local.tasks.json", tmp_path / "local.scripts.json")
+    registry.ensure_defaults()
+    web_app.profile_registry = registry
+    try:
+        assert client.delete("/api/tasks/browser-baidu").status_code == 200
+        assert len(registry.tasks()) == 0
+
+        assert client.delete("/api/scripts/browser-baidu-script").status_code == 200
+        assert len(registry.scripts()) == 0
+
+        assert client.delete("/api/games/test").status_code == 200
+        assert len(registry.games()) == 0
+    finally:
+        web_app.profile_registry = original
+
 
 

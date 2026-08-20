@@ -208,6 +208,12 @@ def save_game(request: GameProfileRequest) -> dict[str, object]:
     return {"game": profile.json()}
 
 
+@app.delete("/api/games/{game_id}")
+def delete_game(game_id: str) -> dict[str, object]:
+    profile_registry.delete_game(game_id)
+    return {"deleted": True, "id": game_id}
+
+
 def _game_profile(game_id: str) -> GameProfile:
     profile_registry.ensure_defaults()
     game = next((item for item in profile_registry.games() if item.id == game_id), None)
