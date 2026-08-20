@@ -19,6 +19,9 @@ class FakeController:
     def mouse_up(self, button: str) -> None:
         self.calls.append(("mouse_up", button))
 
+    def key_down(self, scan_code: int) -> None:
+        self.calls.append(("key_down", scan_code))
+
 
 def test_click_rejects_elevated_game_before_sending_input(monkeypatch) -> None:
     controller = FakeController()
@@ -38,3 +41,49 @@ def test_click_rejects_elevated_game_before_sending_input(monkeypatch) -> None:
         runner.execute_step('click(x=959, y=1012, button="left")', game=game)
 
     assert controller.calls == []
+
+
+def test_key_down_focuses_game_before_sending_input(monkeypatch) -> None:
+    events: list[tuple[str, object]] = []
+    controller = FakeController()
+    runner = ScriptRunner()
+    runner._controller = controller
+    game = SimpleNamespace(process_name="starrail.exe", name="星铁")
+
+    monkeypatch.setattr(script_runner.sys, "platform", "win32")
+    monkeypatch.setattr(script_runner, "_find_window_by_process", lambda *_: 15470942)
+    monkeypatch.setattr(script_runner, "_ensure_input_access", lambda _hwnd: None)
+    monkeypatch.setattr(
+        script_runner,
+        "_bring_to_foreground",
+        lambda hwnd: events.append(("foreground", hwnd)) or True,
+    )
+
+    original_key_down = controller.key_down
+
+    def record_key_down(scan_code: int) -> None:
+        events.append(("key_down", scan_code))
+        original_key_down(scan_code)
+
+    controller.key_down = record_key_down
+    runner.execute_step("input_key_down(scan_code=Alt)", game=game)
+
+    assert events == [("foreground", 15470942), ("key_down", 56)]
+
+
+def test_foreground_noops_when_target_is_already_active(monkeypatch) -> None:
+    class ActiveWindowUser32:
+        def GetForegroundWindow(self) -> int:
+            return 15470942
+
+        def __getattr__(self, name: str):
+            raise AssertionError(f"已处于前台时不应再调用 {name}")
+
+    fake_windll = SimpleNamespace(
+        user32=ActiveWindowUser32(),
+        kernel32=SimpleNamespace(),
+    )
+    monkeypatch.setattr(script_runner.sys, "platform", "win32")
+    monkeypatch.setattr(script_runner.ctypes, "windll", fake_windll)
+
+    assert script_runner._bring_to_foreground(15470942) is True
