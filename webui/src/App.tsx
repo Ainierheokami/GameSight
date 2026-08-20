@@ -42,6 +42,7 @@ type CaptureStatus = { selected: Source | null; fps: number; gpu_accelerated: bo
 type MacroStatus = {
   state: "idle" | "recording" | "playing";
   event_count: number;
+  event_counts: { move: number; click: number; scroll: number; key: number };
   duration_ms: number;
   revision: number;
   hotkeys: { record: string; play: string; stop: string };
@@ -133,6 +134,7 @@ const toApiTask = (task: Task): ApiTask => ({ ...task, steps: task.steps.map(enc
 const emptyMacroStatus: MacroStatus = {
   state: "idle",
   event_count: 0,
+  event_counts: { move: 0, click: 0, scroll: 0, key: 0 },
   duration_ms: 0,
   revision: 0,
   hotkeys: { record: "F8", play: "F9", stop: "F10" },
@@ -749,7 +751,10 @@ export default function App() {
                       导入执行步骤
                     </button>
                   </div>
-                  <p>{macroStatus.error || "录制后会把时间间隔拆成独立“延时”步骤；如目标程序以管理员身份运行，请也以管理员身份启动 GameSight。"}</p>
+                  <p>{macroStatus.error || <>
+                    录制后会把时间间隔拆成独立“延时”步骤；如目标程序以管理员身份运行，请也以管理员身份启动 GameSight。
+                    <span className="macro-breakdown">实时计数：移动 {macroStatus.event_counts.move} · 点击 {macroStatus.event_counts.click} · 滚轮 {macroStatus.event_counts.scroll} · 键盘 {macroStatus.event_counts.key}</span>
+                  </>}</p>
                 </section>
                 <div className="step-list">
                 {task.steps.length ? (

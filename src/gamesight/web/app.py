@@ -2,9 +2,11 @@
 
 from __future__ import annotations
 
+import ctypes
 from contextlib import asynccontextmanager
 from pathlib import Path
 import subprocess
+import sys
 
 import numpy as np
 import uvicorn
@@ -119,6 +121,19 @@ class MacroRecordToggleRequest(BaseModel):
     device_pixel_ratio: float = 1
 
 
+def _cursor_position() -> tuple[int, int] | None:
+    """Return the physical Windows cursor position for WebUI click filtering."""
+
+    if sys.platform != "win32":
+        return None
+
+    class Point(ctypes.Structure):
+        _fields_ = [("x", ctypes.c_long), ("y", ctypes.c_long)]
+
+    point = Point()
+    return (point.x, point.y) if ctypes.windll.user32.GetCursorPos(ctypes.byref(point)) else None
+
+
 @app.get("/api/macro/status")
 def macro_status() -> dict[str, object]:
     return macro_runtime.status().json()
@@ -136,6 +151,9 @@ def toggle_macro_recording(request: MacroRecordToggleRequest | None = None) -> d
         controls: tuple[tuple[int, int], ...] = ()
         if request and request.screen_x is not None and request.screen_y is not None:
             controls = ((request.screen_x, request.screen_y), (round(request.screen_x * request.device_pixel_ratio), round(request.screen_y * request.device_pixel_ratio)))
+        cursor = _cursor_position()
+        if cursor is not None:
+            controls += (cursor,)
         return macro_runtime.toggle_recording(control_clicks=controls).json()
     except RuntimeError as error:
         raise HTTPException(409, str(error)) from error

@@ -585,6 +585,13 @@ textarea {
   font-size: 10px;
   text-wrap: pretty;
 }
+.macro-breakdown {
+  display: inline-block;
+  margin-left: 9px;
+  color: #667794;
+  font: 9px "JetBrains Mono";
+  white-space: nowrap;
+}
 @keyframes recorder-pulse {
   50% { box-shadow: 0 0 0 7px rgba(191, 82, 82, 0.04); }
 }

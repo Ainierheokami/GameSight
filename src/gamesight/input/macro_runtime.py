@@ -23,6 +23,7 @@ _HOTKEY_VIRTUAL_KEYS = frozenset((0x77, 0x78, 0x79))
 class MacroRuntimeStatus:
     state: MacroState
     event_count: int
+    event_counts: dict[str, int]
     duration_ms: int
     revision: int
     hotkeys: dict[str, str]
@@ -53,6 +54,9 @@ class MacroRuntime:
         self._last_move_ms = -self._move_interval_ms
         self._keyboard_listener = None
         self._mouse_listener = None
+        self._mouse_button_states = {"left": False, "right": False, "middle": False}
+        self._mouse_poll_stop = Event()
+        self._mouse_poll_thread: Thread | None = None
         self._play_stop = Event()
         self._play_thread: Thread | None = None
         self._last_error: str | None = None
@@ -95,9 +99,16 @@ class MacroRuntime:
         with self._lock:
             macro = self._recorder.finish() if self._state == "recording" and self._recorder else self._latest
             duration_ms = self._recorder.elapsed_ms() if self._state == "recording" and self._recorder else (macro.duration_ms if macro else 0)
+            events = macro.events if macro else ()
             return MacroRuntimeStatus(
                 state=self._state,
-                event_count=len(macro.events) if macro else 0,
+                event_count=len(events),
+                event_counts={
+                    "move": sum(event.kind == "move" for event in events),
+                    "click": sum(event.kind in {"mouse_down", "mouse_up"} for event in events),
+                    "scroll": sum(event.kind == "scroll" for event in events),
+                    "key": sum(event.kind in {"key_down", "key_up"} for event in events),
+                },
                 duration_ms=duration_ms,
                 revision=self._revision,
                 hotkeys=dict(_HOTKEY_LABELS),
@@ -121,6 +132,8 @@ class MacroRuntime:
             self._latest = None
             self._last_error = None
             self._last_move_ms = -self._move_interval_ms
+            self._mouse_button_states = {"left": False, "right": False, "middle": False}
+            self._mouse_poll_stop.clear()
             self._state = "recording"
         if self._install_input_hooks:
             try:
@@ -141,12 +154,16 @@ class MacroRuntime:
             self._latest = self._without_trailing_click(macro, control_clicks)
             self._revision += 1
             self._state = "idle"
-            keyboard_listener, mouse_listener = self._keyboard_listener, self._mouse_listener
+            keyboard_listener, mouse_listener, mouse_poll_thread = self._keyboard_listener, self._mouse_listener, self._mouse_poll_thread
             self._keyboard_listener = None
             self._mouse_listener = None
+            self._mouse_poll_thread = None
+            self._mouse_poll_stop.set()
         for listener in (keyboard_listener, mouse_listener):
             if listener is not None:
                 listener.stop()
+        if mouse_poll_thread is not None and mouse_poll_thread is not current_thread():
+            mouse_poll_thread.join(timeout=1.0)
         return self._latest
 
     def task_steps(self) -> list[str]:
@@ -257,6 +274,11 @@ class MacroRuntime:
             self._mouse_listener = mouse_listener
         keyboard_listener.start()
         mouse_listener.start()
+        if sys.platform == "win32":
+            mouse_poll_thread = Thread(target=self._poll_mouse_buttons, name="gamesight-macro-mouse-buttons", daemon=True)
+            with self._lock:
+                self._mouse_poll_thread = mouse_poll_thread
+            mouse_poll_thread.start()
 
     def _capture_key(self, key, kind: str) -> None:
         virtual_key = getattr(key, "vk", None) or getattr(getattr(key, "value", None), "vk", None)
@@ -267,12 +289,43 @@ class MacroRuntime:
             self.record_event(kind, scan_code)
 
     def _capture_click(self, x: int, y: int, button, pressed: bool) -> None:
-        self.record_event("move", (round(x), round(y)), force=True)
-        self.record_event("mouse_down" if pressed else "mouse_up", getattr(button, "name", str(button)))
+        self._capture_mouse_button(getattr(button, "name", str(button)), pressed, round(x), round(y))
+
+    def _capture_polled_mouse_button(self, button: str, pressed: bool, x: int, y: int) -> None:
+        """Record a mouse-button transition observed by the Windows state fallback."""
+
+        self._capture_mouse_button(button, pressed, x, y)
+
+    def _capture_mouse_button(self, button: str, pressed: bool, x: int, y: int) -> None:
+        if button not in self._mouse_button_states:
+            return
+        with self._lock:
+            if self._state != "recording" or self._mouse_button_states[button] == pressed:
+                return
+            self._mouse_button_states[button] = pressed
+        self.record_event("move", (x, y), force=True)
+        self.record_event("mouse_down" if pressed else "mouse_up", button)
 
     def _capture_scroll(self, x: int, y: int, dx: int, dy: int) -> None:
         self.record_event("move", (round(x), round(y)), force=True)
         self.record_event("scroll", (round(dx), round(dy)))
+
+    def _poll_mouse_buttons(self) -> None:
+        """Fill in button transitions when a target bypasses low-level click hooks."""
+
+        user32 = ctypes.windll.user32
+        button_keys = ((0x01, "left"), (0x02, "right"), (0x04, "middle"))
+
+        class Point(ctypes.Structure):
+            _fields_ = [("x", ctypes.c_long), ("y", ctypes.c_long)]
+
+        while not self._mouse_poll_stop.wait(0.008):
+            point = Point()
+            if not user32.GetCursorPos(ctypes.byref(point)):
+                continue
+            for virtual_key, button in button_keys:
+                pressed = bool(user32.GetAsyncKeyState(virtual_key) & 0x8000)
+                self._capture_polled_mouse_button(button, pressed, point.x, point.y)
 
     @staticmethod
     def _virtual_key_to_scan_code(virtual_key: int) -> int:
