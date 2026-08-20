@@ -11,6 +11,18 @@ from pathlib import Path
 _IDENTIFIER = re.compile(r"^[a-z0-9][a-z0-9_-]*$")
 
 
+def _generate_sequential_id(prefix: str, existing_ids: set[str]) -> str:
+    clean_prefix = re.sub(r"[^a-z0-9_-]+", "-", (prefix or "item").strip().lower()).strip("-")
+    if not clean_prefix:
+        clean_prefix = "item"
+    index = 1
+    while True:
+        candidate = f"{clean_prefix}_{index:02d}"
+        if candidate not in existing_ids:
+            return candidate
+        index += 1
+
+
 @dataclass(frozen=True, slots=True)
 class GameProfile:
     id: str
