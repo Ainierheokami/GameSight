@@ -1328,61 +1328,111 @@ textarea {
 .pipeline-step-ctrls {
   display: flex;
   align-items: center;
-  gap: 6px;
+  gap: 7px;
+  margin: 0;
+}
+.pipeline-step-ctrls > * {
+  margin: 0 !important;
 }
 .pipeline-step-toggle {
-  display: inline-flex;
-  align-items: center;
-  gap: 5px;
-  margin-right: 4px;
-  padding: 3px 7px;
+  display: inline-flex !important;
+  flex-direction: row !important;
+  align-items: center !important;
+  justify-content: center !important;
+  gap: 6px !important;
+  height: 30px !important;
+  min-height: 30px !important;
+  max-height: 30px !important;
+  margin: 0 !important;
+  padding: 0 9px !important;
   border: 1px solid #dce4f0;
-  border-radius: 5px;
+  border-radius: 6px;
   background: #fbfcfe;
   font-size: 11px;
-  color: #5b6c84;
+  font-weight: 500;
+  color: #4e607b;
   cursor: pointer;
   user-select: none;
+  box-sizing: border-box;
+  transition: all 0.15s ease;
 }
 .pipeline-step-toggle:hover {
-  border-color: #bccbe9;
+  border-color: #b9c8eb;
   background: #f4f7ff;
 }
 .pipeline-step-toggle input[type="checkbox"] {
-  margin: 0;
+  width: 14px !important;
+  height: 14px !important;
+  margin: 0 !important;
+  padding: 0 !important;
   cursor: pointer;
+  accent-color: var(--indigo);
 }
-.icon-btn {
-  width: 28px;
-  height: 28px;
+.pipeline-step-ctrls .icon-btn {
+  width: 30px;
+  height: 30px;
+  min-width: 30px;
+  min-height: 30px;
+  max-height: 30px;
   padding: 0;
-  display: grid;
-  place-items: center;
+  margin: 0;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
   font-size: 12px;
-  border-radius: 5px;
+  border: 1px solid #dce4f0;
+  border-radius: 6px;
+  background: #fff;
+  color: #55667e;
+  box-sizing: border-box;
+  box-shadow: none;
+  cursor: pointer;
+  transition: all 0.15s ease;
 }
-.run-btn {
-  border-color: #c9d7f7;
-  background: #f3f6ff;
-  color: #3e5bc4;
+.pipeline-step-ctrls .icon-btn:hover:not(:disabled) {
+  border-color: #b7c5ec;
+  background: #f4f7ff;
+  color: var(--indigo);
+}
+.pipeline-step-ctrls .icon-btn:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+.pipeline-step-ctrls .run-btn {
+  border-color: #cbd8f8;
+  background: #f4f7ff;
+  color: #3b57bd;
   font-size: 11px;
 }
-.run-btn:hover:not(:disabled) {
+.pipeline-step-ctrls .run-btn:hover:not(:disabled) {
   border-color: var(--indigo);
   background: var(--indigo);
   color: #fff;
 }
-.remove-btn {
-  border-color: #ebd3d7;
+.pipeline-step-ctrls .remove-btn {
+  height: 30px;
+  min-height: 30px;
+  max-height: 30px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 0 10px;
+  margin: 0;
+  border: 1px solid #ebd4d8;
+  border-radius: 6px;
   background: #fff;
   color: #a44855;
   font-size: 11px;
-  padding: 4px 8px;
+  font-weight: 500;
+  box-sizing: border-box;
+  box-shadow: none;
+  cursor: pointer;
+  transition: all 0.15s ease;
 }
-.remove-btn:hover {
-  border-color: #d89aa2;
-  background: #fff3f5;
-  color: #bd3142;
+.pipeline-step-ctrls .remove-btn:hover {
+  border-color: #dc97a0;
+  background: #fff2f4;
+  color: #be2e40;
 }
 .pipeline-empty {
   display: flex;
