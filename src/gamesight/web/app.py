@@ -223,9 +223,7 @@ def _game_profile(game_id: str) -> GameProfile:
 
 
 def _assets_root(game: GameProfile) -> Path:
-    if not game.assets_dir:
-        raise HTTPException(409, "Set an asset directory in the game profile first")
-    configured = Path(game.assets_dir)
+    configured = Path(game.assets_dir) if game.assets_dir else PROJECT_DIR / "games" / game.id / "assets"
     return (configured if configured.is_absolute() else PROJECT_DIR / configured).resolve()
 
 

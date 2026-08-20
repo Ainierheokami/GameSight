@@ -198,18 +198,26 @@ class ProfileRegistry:
         name = profile.name.strip()
         if not name:
             raise ValueError("Game name cannot be empty")
+        launch_path = profile.launch_path.strip()
         process_name = Path(profile.process_name).name.lower() if profile.process_name.strip() else ""
+        if not process_name and launch_path:
+            process_name = Path(launch_path).name.lower()
         if process_name and not process_name.endswith(".exe"):
-            raise ValueError("Process name must be an .exe filename")
+            process_name = f"{process_name}.exe"
+        assets_dir = profile.assets_dir.strip() or f"games/{normalized_id}/assets"
+        launch_cwd = profile.launch_cwd.strip()
+        if not launch_cwd and launch_path and Path(launch_path).parent:
+            launch_cwd = str(Path(launch_path).parent)
+
         wait_seconds = max(0, min(120, int(profile.launch_wait_seconds)))
         normalized = GameProfile(
             normalized_id,
             name,
             process_name,
-            profile.assets_dir.strip(),
-            profile.launch_path.strip(),
+            assets_dir,
+            launch_path,
             profile.launch_args.strip(),
-            profile.launch_cwd.strip(),
+            launch_cwd,
             wait_seconds,
         )
         games = {item.id: item for item in self.games()}

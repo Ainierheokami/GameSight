@@ -1186,8 +1186,20 @@ export default function App() {
                   游戏 ID
                   <input
                     value={game.id}
-                    onChange={(e) => setGame({ ...game, id: e.target.value })}
-                    placeholder="genshin"
+                    onChange={(e) => {
+                      const newId = e.target.value;
+                      const oldId = game.id;
+                      let newAssets = game.assets_dir;
+                      let newProcess = game.process_name;
+                      if (!newAssets || newAssets === `games/${oldId}/assets` || newAssets.startsWith("games/")) {
+                        newAssets = newId ? `games/${newId}/assets` : "";
+                      }
+                      if (!newProcess || newProcess === `${oldId}.exe` || newProcess === "game.exe") {
+                        newProcess = newId ? `${newId}.exe` : "";
+                      }
+                      setGame({ ...game, id: newId, assets_dir: newAssets, process_name: newProcess });
+                    }}
+                    placeholder="StarRail"
                   />
                 </label>
                 <label>
@@ -1195,7 +1207,7 @@ export default function App() {
                   <input
                     value={game.name}
                     onChange={(e) => setGame({ ...game, name: e.target.value })}
-                    placeholder="原神"
+                    placeholder="星铁"
                   />
                 </label>
                 <label>
@@ -1205,7 +1217,7 @@ export default function App() {
                     onChange={(e) =>
                       setGame({ ...game, process_name: e.target.value })
                     }
-                    placeholder="game.exe"
+                    placeholder={game.id ? `${game.id}.exe（留空自动使用）` : "StarRail.exe"}
                   />
                 </label>
                 <label>
@@ -1215,7 +1227,7 @@ export default function App() {
                     onChange={(e) =>
                       setGame({ ...game, assets_dir: e.target.value })
                     }
-                    placeholder="games/genshin/assets"
+                    placeholder={game.id ? `games/${game.id}/assets（留空自动使用）` : "games/StarRail/assets"}
                   />
                 </label>
               </div>
@@ -1224,10 +1236,24 @@ export default function App() {
                 可执行文件
                 <input
                   value={game.launch_path}
-                  onChange={(e) =>
-                    setGame({ ...game, launch_path: e.target.value })
-                  }
-                  placeholder="D:\\Games\\game.exe"
+                  onChange={(e) => {
+                    const val = e.target.value;
+                    let newProcess = game.process_name;
+                    let newCwd = game.launch_cwd;
+                    if (val.trim()) {
+                      const normalized = val.replace(/\\/g, "/");
+                      const filename = normalized.split("/").pop() || "";
+                      if (filename && filename.toLowerCase().endsWith(".exe")) {
+                        newProcess = filename;
+                      }
+                      const lastSlash = normalized.lastIndexOf("/");
+                      if (lastSlash > 0) {
+                        newCwd = val.slice(0, lastSlash);
+                      }
+                    }
+                    setGame({ ...game, launch_path: val, process_name: newProcess, launch_cwd: newCwd });
+                  }}
+                  placeholder="C:\\Program Files\\Starward\\Games\\hkrpg_cn\\StarRail.exe"
                 />
               </label>
               <div className="form-grid">
@@ -1238,6 +1264,7 @@ export default function App() {
                     onChange={(e) =>
                       setGame({ ...game, launch_args: e.target.value })
                     }
+                    placeholder="例如 --windowed（可选）"
                   />
                 </label>
                 <label>
@@ -1247,6 +1274,7 @@ export default function App() {
                     onChange={(e) =>
                       setGame({ ...game, launch_cwd: e.target.value })
                     }
+                    placeholder="留空自动使用可执行文件所在目录"
                   />
                 </label>
                 <label>
