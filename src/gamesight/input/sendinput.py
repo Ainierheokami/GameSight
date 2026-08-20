@@ -1,0 +1,53 @@
+"""Windows user-mode keyboard and mouse injection via SendInput."""
+
+from __future__ import annotations
+
+import ctypes
+import sys
+from ctypes import wintypes
+
+
+class _MouseInput(ctypes.Structure):
+    _fields_ = [("dx", wintypes.LONG), ("dy", wintypes.LONG), ("mouseData", wintypes.DWORD), ("dwFlags", wintypes.DWORD), ("time", wintypes.DWORD), ("dwExtraInfo", ctypes.POINTER(ctypes.c_ulong))]
+class _KeyInput(ctypes.Structure):
+    _fields_ = [("wVk", wintypes.WORD), ("wScan", wintypes.WORD), ("dwFlags", wintypes.DWORD), ("time", wintypes.DWORD), ("dwExtraInfo", ctypes.POINTER(ctypes.c_ulong))]
+class _InputUnion(ctypes.Union):
+    _fields_ = [("mi", _MouseInput), ("ki", _KeyInput)]
+class _Input(ctypes.Structure):
+    _fields_ = [("type", wintypes.DWORD), ("union", _InputUnion)]
+
+_INPUT_MOUSE, _INPUT_KEYBOARD = 0, 1
+_KEY_SCANCODE, _KEY_UP = 0x0008, 0x0002
+_MOUSE_MOVE, _MOUSE_ABSOLUTE = 0x0001, 0x8000
+_BUTTONS = {"left": (0x0002, 0x0004), "right": (0x0008, 0x0010), "middle": (0x0020, 0x0040)}
+
+
+class SendInputController:
+    """Standard Windows input sender; does not install a driver or emulate hardware."""
+
+    def __init__(self) -> None:
+        if sys.platform != "win32":
+            raise OSError("SendInputController is available on Windows only")
+        self._send = ctypes.windll.user32.SendInput
+
+    def _send_one(self, item: _Input) -> None:
+        if self._send(1, ctypes.byref(item), ctypes.sizeof(_Input)) != 1:
+            raise OSError("SendInput failed; check desktop focus and privilege level")
+
+    def key_down(self, scan_code: int) -> None:
+        self._send_one(_Input(_INPUT_KEYBOARD, _InputUnion(ki=_KeyInput(0, scan_code, _KEY_SCANCODE, 0, None))))
+
+    def key_up(self, scan_code: int) -> None:
+        self._send_one(_Input(_INPUT_KEYBOARD, _InputUnion(ki=_KeyInput(0, scan_code, _KEY_SCANCODE | _KEY_UP, 0, None))))
+
+    def move_to(self, x: int, y: int) -> None:
+        width, height = ctypes.windll.user32.GetSystemMetrics(0), ctypes.windll.user32.GetSystemMetrics(1)
+        dx, dy = round(x * 65535 / max(1, width - 1)), round(y * 65535 / max(1, height - 1))
+        self._send_one(_Input(_INPUT_MOUSE, _InputUnion(mi=_MouseInput(dx, dy, 0, _MOUSE_MOVE | _MOUSE_ABSOLUTE, 0, None))))
+
+    def mouse_down(self, button: str) -> None: self._button(button, 0)
+    def mouse_up(self, button: str) -> None: self._button(button, 1)
+    def _button(self, button: str, index: int) -> None:
+        try: flag = _BUTTONS[button][index]
+        except KeyError as error: raise ValueError(f"Unsupported mouse button: {button}") from error
+        self._send_one(_Input(_INPUT_MOUSE, _InputUnion(mi=_MouseInput(0, 0, 0, flag, 0, None))))
