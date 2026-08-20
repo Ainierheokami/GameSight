@@ -7,3 +7,5 @@ def test_mcp_server_has_expected_name() -> None:
 
 def test_input_tools_are_registered() -> None:
     assert "press_scan_codes" in mcp._tool_manager._tools
+    assert "type_text" in mcp._tool_manager._tools
+    assert "press_chord" in mcp._tool_manager._tools

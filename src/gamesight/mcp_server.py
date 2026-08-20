@@ -74,6 +74,21 @@ def press_scan_codes(scan_codes: list[int], hold_ms: int = 40) -> dict[str, obje
     return {"pressed": scan_codes}
 
 @mcp.tool()
+def press_chord(scan_codes: list[int], hold_ms: int = 40) -> dict[str, object]:
+    """Press a simultaneous scan-code chord. Example: Ctrl+L is [29, 38]."""
+    controller = _input()
+    for scan_code in scan_codes: controller.key_down(scan_code)
+    time.sleep(max(0, hold_ms) / 1000)
+    for scan_code in reversed(scan_codes): controller.key_up(scan_code)
+    _audit("press_chord", scan_codes=scan_codes, hold_ms=hold_ms)
+    return {"pressed": scan_codes}
+
+@mcp.tool()
+def type_text(text: str) -> dict[str, int]:
+    """Type Unicode text into the currently focused control using standard Windows input injection."""
+    _input().type_text(text); _audit("type_text", characters=len(text)); return {"characters": len(text)}
+
+@mcp.tool()
 def move_mouse(x: int, y: int) -> dict[str, int]:
     """Move the mouse to absolute desktop coordinates."""
     _input().move_to(x, y); _audit("move_mouse", x=x, y=y); return {"x": x, "y": y}
@@ -88,3 +103,5 @@ def click_screen_position(x: int, y: int, button: str = "left") -> dict[str, obj
 def main() -> None:
     """Run as an MCP stdio server. Keep stdout reserved for MCP protocol frames."""
     mcp.run(transport="stdio")
+
+if __name__ == "__main__": main()

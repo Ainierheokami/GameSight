@@ -17,7 +17,7 @@ class _Input(ctypes.Structure):
     _fields_ = [("type", wintypes.DWORD), ("union", _InputUnion)]
 
 _INPUT_MOUSE, _INPUT_KEYBOARD = 0, 1
-_KEY_SCANCODE, _KEY_UP = 0x0008, 0x0002
+_KEY_SCANCODE, _KEY_UP, _KEY_UNICODE = 0x0008, 0x0002, 0x0004
 _MOUSE_MOVE, _MOUSE_ABSOLUTE = 0x0001, 0x8000
 _BUTTONS = {"left": (0x0002, 0x0004), "right": (0x0008, 0x0010), "middle": (0x0020, 0x0040)}
 
@@ -39,6 +39,12 @@ class SendInputController:
 
     def key_up(self, scan_code: int) -> None:
         self._send_one(_Input(_INPUT_KEYBOARD, _InputUnion(ki=_KeyInput(0, scan_code, _KEY_SCANCODE | _KEY_UP, 0, None))))
+
+    def type_text(self, text: str) -> None:
+        for index in range(0, len(text.encode("utf-16-le")), 2):
+            unit = int.from_bytes(text.encode("utf-16-le")[index:index + 2], "little")
+            self._send_one(_Input(_INPUT_KEYBOARD, _InputUnion(ki=_KeyInput(0, unit, _KEY_UNICODE, 0, None))))
+            self._send_one(_Input(_INPUT_KEYBOARD, _InputUnion(ki=_KeyInput(0, unit, _KEY_UNICODE | _KEY_UP, 0, None))))
 
     def move_to(self, x: int, y: int) -> None:
         width, height = ctypes.windll.user32.GetSystemMetrics(0), ctypes.windll.user32.GetSystemMetrics(1)
