@@ -83,3 +83,10 @@ def test_preview_encoder_downscales_bgr_frames_without_changing_aspect_ratio() -
 
     assert decoded.shape == (360, 640, 3)
     assert decoded[0, 0, 2] > 240
+
+
+def test_macro_status_endpoint_exposes_hotkeys() -> None:
+    response = client.get("/api/macro/status")
+
+    assert response.status_code == 200
+    assert response.json()["hotkeys"] == {"record": "F8", "play": "F9", "stop": "F10"}

@@ -1,0 +1,36 @@
+from gamesight.input.macro_runtime import MacroRuntime
+
+
+class FakeController:
+    def __init__(self) -> None:
+        self.calls: list[tuple[object, ...]] = []
+
+    def key_down(self, value): self.calls.append(("down", value))
+    def key_up(self, value): self.calls.append(("up", value))
+    def move_to(self, x, y): self.calls.append(("move", x, y))
+    def mouse_down(self, value): self.calls.append(("mouse_down", value))
+    def mouse_up(self, value): self.calls.append(("mouse_up", value))
+    def scroll(self, x, y): self.calls.append(("scroll", x, y))
+
+
+def test_runtime_records_and_plays_latest_timeline() -> None:
+    controller = FakeController()
+    runtime = MacroRuntime(controller_factory=lambda: controller, install_input_hooks=False)
+
+    runtime.start_recording()
+    runtime.record_event("key_down", 30)
+    runtime.record_event("key_up", 30)
+    macro = runtime.stop_recording()
+
+    assert len(macro.events) == 2
+    assert runtime.status().event_count == 2
+    assert runtime.play()
+    assert runtime.wait_for_playback(1.0)
+    assert controller.calls[:2] == [("down", 30), ("up", 30)]
+
+
+def test_runtime_rejects_playback_without_a_recording() -> None:
+    runtime = MacroRuntime(controller_factory=FakeController, install_input_hooks=False)
+
+    assert not runtime.play()
+    assert runtime.status().state == "idle"
