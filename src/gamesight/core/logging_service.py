@@ -5,7 +5,7 @@ from __future__ import annotations
 import datetime
 from dataclasses import asdict, dataclass
 from threading import RLock
-from typing import Literal
+from typing import Callable, Literal
 
 LogLevel = Literal["INFO", "WARN", "ERROR", "DEBUG"]
 LogCategory = Literal["SYSTEM", "SCRIPT", "TASK", "INPUT", "MCP", "CAPTURE"]
@@ -32,6 +32,17 @@ class LogService:
         self._entries: list[LogEntry] = []
         self._next_id = 1
         self._lock = RLock()
+        self._listeners: list[Callable[[LogEntry], None]] = []
+
+    def add_listener(self, listener: Callable[[LogEntry], None]) -> None:
+        with self._lock:
+            if listener not in self._listeners:
+                self._listeners.append(listener)
+
+    def remove_listener(self, listener: Callable[[LogEntry], None]) -> None:
+        with self._lock:
+            if listener in self._listeners:
+                self._listeners.remove(listener)
 
     def append(
         self,
@@ -54,8 +65,15 @@ class LogService:
             self._entries.append(entry)
             if len(self._entries) > self._max_entries:
                 self._entries.pop(0)
+            callbacks = list(self._listeners)
             print(f"[{entry.timestamp}] [{entry.level:<5}] [{entry.category}] {entry.message}", flush=True)
-            return entry
+
+        for cb in callbacks:
+            try:
+                cb(entry)
+            except Exception:
+                pass
+        return entry
 
     def info(self, category: LogCategory, message: str, detail: dict[str, object] | None = None) -> LogEntry:
         return self.append("INFO", category, message, detail)

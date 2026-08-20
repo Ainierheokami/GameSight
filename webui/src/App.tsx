@@ -280,6 +280,7 @@ const stepTemplates = [
       ["offset_x", "X偏移(px)", "0"],
       ["offset_y", "Y偏移(px)", "0"],
       ["timeout_seconds", "等待超时(秒)", "留空为单次即时检查"],
+      ["on_failure", "失败处理策略", "abort"],
     ],
   },
   {
@@ -1874,6 +1875,27 @@ export default function App() {
                                     <option value="bottom_left">↙ 左下角</option>
                                     <option value="bottom_center">↓ 中下边缘</option>
                                     <option value="bottom_right">↘ 右下角</option>
+                                  </select>
+                                </label>
+                              );
+                            }
+                            if (step.kind === "find_template" && key === "on_failure") {
+                              return (
+                                <label key={key}>
+                                  <span>失败策略</span>
+                                  <select
+                                    value={step.params.on_failure || "abort"}
+                                    onChange={(event) =>
+                                      setScript({
+                                        ...script,
+                                        steps: script.steps.map((item, i) =>
+                                          i === index ? { ...item, params: { ...item.params, on_failure: event.target.value } } : item
+                                        ),
+                                      })
+                                    }
+                                  >
+                                    <option value="abort">🛑 中断任务并报错 (默认)</option>
+                                    <option value="skip">⏭️ 跳过此步骤 (继续向下执行)</option>
                                   </select>
                                 </label>
                               );

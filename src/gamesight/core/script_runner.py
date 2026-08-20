@@ -461,6 +461,14 @@ class ScriptRunner:
         self._stop_event = Event()
         self._current_status = ExecutionStatus()
 
+        def _forward_to_overlay(entry: Any) -> None:
+            if self._overlay and getattr(entry, "category", "") in {"SCRIPT", "TASK", "INPUT"}:
+                msg = str(getattr(entry, "message", ""))
+                lvl = str(getattr(entry, "level", "INFO"))
+                self._overlay.write(f"{lvl:<5} | {msg}")
+
+        log_service.add_listener(_forward_to_overlay)
+
     def get_status(self) -> ExecutionStatus:
         with self._lock:
             if self._current_status.is_running:
@@ -757,6 +765,7 @@ class ScriptRunner:
             anchor = params.get("anchor", "center").strip().lower()
             offset_x = int(params.get("offset_x", "0"))
             offset_y = int(params.get("offset_y", "0"))
+            on_failure = params.get("on_failure", "abort").strip().lower()
             raw_timeout = params.get("timeout_seconds", "").strip()
             timeout = float(raw_timeout) if (raw_timeout and float(raw_timeout) > 0) else 0.0
 
@@ -776,11 +785,14 @@ class ScriptRunner:
                         candidate_p = p
 
             if not candidate_p.is_file():
+                if on_failure in {"skip", "continue", "ignore"}:
+                    log_service.warn("SCRIPT", f"⚠️ 图像素材不存在「{raw_path}」，按失败策略【跳过】继续执行后续步骤。")
+                    return True
                 raise FileNotFoundError(f"图像素材文件不存在: {raw_path}")
 
             matcher = TemplateMatcher()
             start_t = time.monotonic()
-            log_service.info("SCRIPT", f"图像识别匹配「{candidate_p.name}」(阈值: {confidence:.2f}, 动作: {action}, 锚点: {anchor}, 偏移: {offset_x},{offset_y})")
+            log_service.info("SCRIPT", f"图像识别匹配「{candidate_p.name}」(阈值: {confidence:.2f}, 动作: {action}, 锚点: {anchor}, 偏移: {offset_x},{offset_y}, 失败策略: {on_failure})")
 
             while True:
                 if evt.is_set():
@@ -846,9 +858,15 @@ class ScriptRunner:
 
                 if timeout > 0:
                     if time.monotonic() - start_t >= timeout:
+                        if on_failure in {"skip", "continue", "ignore"}:
+                            log_service.warn("SCRIPT", f"⚠️ 在 {timeout:.1f} 秒内未匹配到素材「{candidate_p.name}」，按失败策略【跳过】继续执行后续步骤。")
+                            return True
                         raise TimeoutError(f"在 {timeout:.1f} 秒内未能在画面中匹配到素材「{candidate_p.name}」（最高相似度: {score:.3f} < {confidence:.2f}）")
                     time.sleep(0.3)
                 else:
+                    if on_failure in {"skip", "continue", "ignore"}:
+                        log_service.warn("SCRIPT", f"⚠️ 画面中未匹配到素材「{candidate_p.name}」，按失败策略【跳过】继续执行后续步骤。")
+                        return True
                     raise RuntimeError(f"画面中未匹配到素材「{candidate_p.name}」（最高相似度: {score:.3f} < {confidence:.2f}）")
 
         elif kind == "input_key_up":
