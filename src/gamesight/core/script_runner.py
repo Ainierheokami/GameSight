@@ -280,12 +280,61 @@ def launch_executable(
 
 
 def _bring_to_foreground(hwnd: int) -> bool:
+    """强制将目标窗口拉至屏幕最前台并激活焦点，突破 Windows 前台锁定与窗口遮挡。"""
     if sys.platform != "win32" or not hwnd:
         return False
     user32 = ctypes.windll.user32
-    user32.ShowWindow(hwnd, 9)  # SW_RESTORE
-    user32.SetForegroundWindow(hwnd)
-    return True
+    kernel32 = ctypes.windll.kernel32
+
+    try:
+        # 1. 若窗口处于最小化状态则恢复，否则正常显示
+        if user32.IsIconic(hwnd):
+            user32.ShowWindow(hwnd, 9)  # SW_RESTORE
+        else:
+            user32.ShowWindow(hwnd, 5)  # SW_SHOW
+
+        # 2. 获取当前线程与前台窗口所属线程
+        current_thread_id = kernel32.GetCurrentThreadId()
+        foreground_hwnd = user32.GetForegroundWindow()
+        foreground_thread_id = user32.GetWindowThreadProcessId(foreground_hwnd, None)
+        target_thread_id = user32.GetWindowThreadProcessId(hwnd, None)
+
+        attached_foreground = False
+        attached_target = False
+
+        # 3. 关联输入队列 (AttachThreadInput) 突破系统权限限制
+        if foreground_thread_id and foreground_thread_id != current_thread_id:
+            attached_foreground = bool(user32.AttachThreadInput(foreground_thread_id, current_thread_id, True))
+        if target_thread_id and target_thread_id != current_thread_id:
+            attached_target = bool(user32.AttachThreadInput(target_thread_id, current_thread_id, True))
+
+        # 4. 模拟按下并释放 Alt 键（Windows 核心机制：允许拥有物理输入事件的线程转移前台控制权）
+        user32.keybd_event(0x12, 0, 0, 0)  # VK_MENU down
+        user32.keybd_event(0x12, 0, 2, 0)  # VK_MENU up
+
+        # 5. 强制提升 Z-order 到最顶层后再解除常驻置顶，实现瞬间弹至最上层并不遮挡用户后续操作
+        # HWND_TOPMOST = -1, HWND_NOTOPMOST = -2
+        # SWP_NOSIZE = 0x0001, SWP_NOMOVE = 0x0002, SWP_SHOWWINDOW = 0x0040
+        flags = 0x0001 | 0x0002 | 0x0040
+        user32.SetWindowPos(hwnd, -1, 0, 0, 0, 0, flags)
+        user32.SetWindowPos(hwnd, -2, 0, 0, 0, 0, flags)
+
+        # 6. 正式激活与聚焦
+        user32.BringWindowToTop(hwnd)
+        user32.SetForegroundWindow(hwnd)
+        user32.SetActiveWindow(hwnd)
+        user32.SetFocus(hwnd)
+
+        # 7. 解除输入队列关联
+        if attached_foreground:
+            user32.AttachThreadInput(foreground_thread_id, current_thread_id, False)
+        if attached_target:
+            user32.AttachThreadInput(target_thread_id, current_thread_id, False)
+
+        return True
+    except Exception as e:
+        log_service.debug("SCRIPT", f"强制唤醒前台窗口异常: {e}")
+        return False
 
 
 def _resolve_game_for_script(
