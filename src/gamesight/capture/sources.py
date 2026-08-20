@@ -90,3 +90,9 @@ class CaptureManager:
         if self._window_capture is not None:
             self._window_capture.close()
             self._window_capture = None
+
+    def clear(self) -> None:
+        """Release the active capture session and forget its selected source."""
+
+        self.close()
+        self._selected = None

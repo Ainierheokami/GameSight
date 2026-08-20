@@ -182,6 +182,14 @@ def select_capture_source(source_id: str) -> dict[str, object]:
     try: return {"selected": capture_manager.select(source_id).json()}
     except KeyError as error: raise HTTPException(404, "Capture source is no longer available") from error
 
+
+@app.post("/api/capture/stop")
+def stop_capture() -> dict[str, bool]:
+    """Release the selected capture source without changing the HUD state."""
+
+    capture_manager.clear()
+    return {"stopped": True}
+
 @app.get("/api/capture/preview")
 def capture_preview() -> Response:
     source = capture_manager.selected

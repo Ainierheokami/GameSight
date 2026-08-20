@@ -34,6 +34,7 @@ type Osd = {
   enabled: boolean;
   label: string;
 };
+type OverlayStatus = { target_hwnd: number | null };
 type HudSettings = {
   width: number;
   height: number;
@@ -109,6 +110,7 @@ export default function App() {
     [tasks, setTasks] = useState<Task[]>([]),
     [sources, setSources] = useState<Source[]>([]),
     [selected, setSelected] = useState<Source | null>(null),
+    [hudTarget, setHudTarget] = useState<number | null>(null),
     [note, setNote] = useState("正在连接本地服务。"),
     [preview, setPreview] = useState(""),
     [game, setGame] = useState<Game>(blankGame()),
@@ -129,19 +131,22 @@ export default function App() {
     });
   const refresh = async () => {
     try {
-      const [h, gs, ts, ps, status, hudSettings] = await Promise.all([
-        api<Health>("/api/health"),
-        api<{ games: Game[] }>("/api/games"),
-        api<{ tasks: Task[] }>("/api/tasks"),
-        api<{ processes: Source[] }>("/api/processes"),
-        api<{ selected: Source | null }>("/api/capture/status"),
-        api<{ settings: HudSettings }>("/api/hud/settings"),
-      ]);
+      const [h, gs, ts, ps, status, overlayStatus, hudSettings] =
+        await Promise.all([
+          api<Health>("/api/health"),
+          api<{ games: Game[] }>("/api/games"),
+          api<{ tasks: Task[] }>("/api/tasks"),
+          api<{ processes: Source[] }>("/api/processes"),
+          api<{ selected: Source | null }>("/api/capture/status"),
+          api<OverlayStatus>("/api/overlay/status"),
+          api<{ settings: HudSettings }>("/api/hud/settings"),
+        ]);
       setHealth(h);
       setGames(gs.games);
       setTasks(ts.tasks);
       setSources(ps.processes);
       setSelected(status.selected);
+      setHudTarget(overlayStatus.target_hwnd);
       setHud(hudSettings.settings);
       if (!game.id && gs.games[0]) setGame(gs.games[0]);
       if (!task.id && ts.tasks[0]) setTask(ts.tasks[0]);
@@ -210,9 +215,29 @@ export default function App() {
       await api(`/api/overlay/attach/${encodeURIComponent(selected.id)}`, {
         method: "POST",
       });
+      setHudTarget(selected.hwnd || null);
       setNote("HUD 已附着到当前窗口。");
     } catch {
       setNote("HUD 附着失败：当前捕获源必须是窗口。");
+    }
+  };
+  const stopCapture = async () => {
+    try {
+      await api("/api/capture/stop", { method: "POST" });
+      setSelected(null);
+      setPreview("");
+      setNote("捕获已关闭，已释放窗口捕获会话。");
+    } catch {
+      setNote("关闭捕获失败。");
+    }
+  };
+  const detachHud = async () => {
+    try {
+      await api("/api/overlay/detach", { method: "POST" });
+      setHudTarget(null);
+      setNote("HUD 已关闭。");
+    } catch {
+      setNote("关闭 HUD 失败。");
     }
   };
   const addStep = (value: string) =>
@@ -318,6 +343,20 @@ export default function App() {
                 <button className="secondary" onClick={() => void attachHud()}>
                   附着屏幕 HUD
                 </button>
+                <button
+                  className="secondary"
+                  onClick={() => void stopCapture()}
+                  disabled={!selected}
+                >
+                  关闭捕获
+                </button>
+                <button
+                  className="secondary"
+                  onClick={() => void detachHud()}
+                  disabled={!hudTarget}
+                >
+                  关闭 HUD
+                </button>
                 <p>{note}</p>
               </div>
             </section>
@@ -342,7 +381,7 @@ export default function App() {
             </section>
             <form className="editor" onSubmit={saveGame}>
               <div className="editor-title">
-                <div>
+                <div className="panel-actions">
                   <small>游戏配置</small>
                   <h2>{game.name || "新建游戏"}</h2>
                 </div>
@@ -619,7 +658,23 @@ export default function App() {
                   >
                     刷新帧
                   </button>
-                  <button onClick={() => void attachHud()}>附着 HUD</button>
+                  <button onClick={() => void attachHud()} disabled={!selected}>
+                    附着 HUD
+                  </button>
+                  <button
+                    className="secondary"
+                    onClick={() => void stopCapture()}
+                    disabled={!selected}
+                  >
+                    关闭捕获
+                  </button>
+                  <button
+                    className="secondary"
+                    onClick={() => void detachHud()}
+                    disabled={!hudTarget}
+                  >
+                    关闭 HUD
+                  </button>
                 </div>
               </div>
               {selected ? (

@@ -50,3 +50,23 @@ def test_osd_targets_are_explicitly_saved_to_local_registry(tmp_path) -> None:
         assert client.get("/api/osd/targets").json()["targets"][0]["process_name"] == "msedge.exe"
     finally:
         web_app.osd_registry = original
+
+
+def test_stop_capture_releases_the_selected_capture_session() -> None:
+    class CaptureManagerStub:
+        cleared = False
+
+        def clear(self) -> None:
+            self.cleared = True
+
+    original = web_app.capture_manager
+    capture_manager = CaptureManagerStub()
+    web_app.capture_manager = capture_manager
+    try:
+        response = client.post("/api/capture/stop")
+
+        assert response.status_code == 200
+        assert response.json() == {"stopped": True}
+        assert capture_manager.cleared
+    finally:
+        web_app.capture_manager = original

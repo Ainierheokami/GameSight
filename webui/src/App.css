@@ -202,6 +202,18 @@ button.secondary {
   justify-content: space-between;
   margin-bottom: 12px;
 }
+.panel-actions {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: 8px;
+}
+button:disabled {
+  cursor: not-allowed;
+  filter: grayscale(0.4);
+  opacity: 0.48;
+}
 .link {
   border: 0;
   background: transparent;
@@ -417,7 +429,9 @@ textarea {
   width: auto;
   background: linear-gradient(150deg, #fff, #f5f7ff);
 }
-.hud-card { border-top: 3px solid #8393e6; }
+.hud-card {
+  border-top: 3px solid #8393e6;
+}
 .tool-card p {
   color: #6d7989;
   font-size: 13px;
@@ -433,5 +447,7 @@ textarea {
   .process-layout {
     grid-template-columns: 320px 1fr;
   }
-  .tools { grid-template-columns: 1fr; }
+  .tools {
+    grid-template-columns: 1fr;
+  }
 }
