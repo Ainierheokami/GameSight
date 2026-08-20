@@ -90,6 +90,12 @@ nav button.active {
   padding: 28px 34px;
   background: linear-gradient(145deg, #f9fbfd 0%, #f4f7fc 60%, #eef3fb 100%);
 }
+.overview,
+.split,
+.process-layout,
+.tools {
+  margin-top: 24px;
+}
 header {
   height: 62px;
   display: flex;
@@ -143,7 +149,7 @@ button.secondary {
   box-shadow: none;
 }
 .overview {
-  padding-top: 24px;
+  padding-top: 0;
 }
 .stat-grid {
   display: grid;
@@ -234,7 +240,7 @@ button.secondary {
   display: grid;
   grid-template-columns: 270px minmax(550px, 1fr);
   gap: 14px;
-  padding-top: 24px;
+  padding-top: 0;
 }
 .list,
 .process-list {
@@ -375,7 +381,7 @@ textarea {
   display: grid;
   grid-template-columns: 380px minmax(500px, 1fr);
   gap: 14px;
-  padding-top: 24px;
+  padding-top: 0;
 }
 .process-list {
   max-height: 650px;
@@ -405,7 +411,7 @@ textarea {
   display: grid;
   grid-template-columns: repeat(2, minmax(360px, 460px));
   gap: 14px;
-  padding-top: 24px;
+  padding-top: 0;
 }
 .tool-card {
   width: auto;

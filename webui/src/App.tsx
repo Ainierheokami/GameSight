@@ -59,6 +59,17 @@ const blankTask = (): Task => ({
   enabled: true,
   steps: [],
 });
+const stepTemplates = [
+  { id: "launch_process", hint: "启动进程", value: 'launch_process(executable="", args="", cwd="")' },
+  { id: "wait_window", hint: "等待窗口", value: 'wait_window(process_name="", timeout_seconds=15)' },
+  { id: "select_capture", hint: "选择捕获源", value: 'select_capture(process_name="")' },
+  { id: "preview_frame", hint: "刷新预览", value: "preview_frame()" },
+  { id: "press_chord", hint: "键盘快捷键", value: 'press_chord(keys="CTRL+L")' },
+  { id: "click", hint: "鼠标点击", value: "click(x=0, y=0)" },
+  { id: "find_template", hint: "图像识别", value: 'find_template(path="", confidence=0.85)' },
+  { id: "wait_ocr", hint: "OCR 条件", value: 'wait_ocr(text="", timeout_seconds=10)' },
+  { id: "sleep", hint: "延时", value: "sleep(seconds=1)" },
+];
 
 export default function App() {
   const [view, setView] = useState<View>("概览"),
@@ -166,8 +177,8 @@ export default function App() {
       setNote("HUD 附着失败：当前捕获源必须是窗口。");
     }
   };
-  const addStep = (kind: string) =>
-    setTask({ ...task, steps: [...task.steps, kind] });
+  const addStep = (value: string) =>
+    setTask({ ...task, steps: [...task.steps, value] });
   const nav: View[] = ["概览", "游戏", "任务", "进程", "工具"];
   return (
     <main className="app">
@@ -482,23 +493,14 @@ export default function App() {
                 <div className="panel-title">
                   <span>执行步骤</span>
                   <div className="step-add">
-                    {[
-                      "启动进程",
-                      "等待窗口",
-                      "选择捕获",
-                      "实时预览",
-                      "键盘输入",
-                      "鼠标操作",
-                      "图像识别",
-                      "OCR 条件",
-                      "延时",
-                    ].map((kind) => (
+                    {stepTemplates.map((template) => (
                       <button
                         type="button"
-                        onClick={() => addStep(kind)}
-                        key={kind}
+                        title={template.hint}
+                        onClick={() => addStep(template.value)}
+                        key={template.id}
                       >
-                        + {kind}
+                        + {template.id}
                       </button>
                     ))}
                   </div>
