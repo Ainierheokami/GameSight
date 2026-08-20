@@ -11,7 +11,7 @@ import numpy as np
 class WindowGraphicsCapture:
     """Own a WGC session for a target HWND and retain only its latest frame."""
 
-    def __init__(self, hwnd: int) -> None:
+    def __init__(self, hwnd: int, fps: int = 30) -> None:
         if sys.platform != "win32":
             raise RuntimeError("Window Graphics Capture is only available on Windows")
         from windows_capture import WindowsCapture
@@ -25,7 +25,7 @@ class WindowGraphicsCapture:
             window_hwnd=hwnd,
             cursor_capture=False,
             draw_border=False,
-            minimum_update_interval=16,
+            minimum_update_interval=max(1, round(1000 / max(1, min(120, fps)))),
         )
 
         @capture.event

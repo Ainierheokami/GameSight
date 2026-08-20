@@ -93,6 +93,10 @@ class HudSettingsRequest(BaseModel):
     blur_strength: int = 1
 
 
+class CaptureSettingsRequest(BaseModel):
+    fps: int = 30
+
+
 @app.get("/api/games")
 def games() -> dict[str, list[dict[str, object]]]:
     profile_registry.ensure_defaults()
@@ -176,7 +180,12 @@ def capture_sources() -> dict[str, list[dict[str, object]]]:
 
 @app.get("/api/capture/status")
 def capture_status() -> dict[str, object]:
-    return {"selected": capture_manager.selected.json() if capture_manager.selected else None}
+    return {"selected": capture_manager.selected.json() if capture_manager.selected else None, "fps": capture_manager.fps, "gpu_accelerated": True}
+
+
+@app.put("/api/capture/settings")
+def save_capture_settings(request: CaptureSettingsRequest) -> dict[str, object]:
+    return {"fps": capture_manager.configure(request.fps), "gpu_accelerated": True}
 
 @app.post("/api/capture/source/{source_id:path}")
 def select_capture_source(source_id: str) -> dict[str, object]:

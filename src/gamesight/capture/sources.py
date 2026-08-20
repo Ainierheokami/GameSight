@@ -56,6 +56,7 @@ class CaptureManager:
     def __init__(self) -> None:
         self._selected: CaptureSource | None = None
         self._window_capture: WindowGraphicsCapture | None = None
+        self.fps = 30
     def sources(self) -> list[CaptureSource]: return discover_sources()
     def select(self, source_id: str) -> CaptureSource:
         source = next((item for item in self.sources() if item.id == source_id), None)
@@ -66,7 +67,7 @@ class CaptureManager:
         self._selected = source
         if source.hwnd is not None:
             try:
-                self._window_capture = WindowGraphicsCapture(source.hwnd)
+                self._window_capture = WindowGraphicsCapture(source.hwnd, self.fps)
             except Exception:
                 # Some protected/minimized apps deny WGC. Keep the source
                 # selectable so the caller can report that limitation.
@@ -96,3 +97,9 @@ class CaptureManager:
 
         self.close()
         self._selected = None
+
+    def configure(self, fps: int) -> int:
+        self.fps = max(1, min(120, int(fps)))
+        if self._selected is not None:
+            self.select(self._selected.id)
+        return self.fps
