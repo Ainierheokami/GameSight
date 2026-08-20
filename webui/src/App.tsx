@@ -43,9 +43,11 @@ type MacroStatus = {
   state: "idle" | "recording" | "playing";
   event_count: number;
   duration_ms: number;
+  revision: number;
   hotkeys: { record: string; play: string; stop: string };
   error: string | null;
 };
+type MacroSteps = { revision: number; steps: string[] };
 type HudSettings = {
   width: number;
   height: number;
@@ -102,6 +104,12 @@ const stepTemplates = [
     fields: [["keys", "按键组合", "例如 CTRL+L"]],
   },
   { id: "click", hint: "鼠标点击", fields: [["x", "X 坐标", "0"], ["y", "Y 坐标", "0"]] },
+  { id: "input_move", hint: "录制 · 鼠标移动", fields: [["x", "X 坐标", "0"], ["y", "Y 坐标", "0"], ["delay_ms", "距上一步（毫秒）", "0"]] },
+  { id: "input_mouse_down", hint: "录制 · 鼠标按下", fields: [["button", "鼠标键", "left"], ["delay_ms", "距上一步（毫秒）", "0"]] },
+  { id: "input_mouse_up", hint: "录制 · 鼠标抬起", fields: [["button", "鼠标键", "left"], ["delay_ms", "距上一步（毫秒）", "0"]] },
+  { id: "input_scroll", hint: "录制 · 鼠标滚轮", fields: [["dx", "水平滚动", "0"], ["dy", "垂直滚动", "0"], ["delay_ms", "距上一步（毫秒）", "0"]] },
+  { id: "input_key_down", hint: "录制 · 键盘按下", fields: [["scan_code", "扫描码", "0"], ["delay_ms", "距上一步（毫秒）", "0"]] },
+  { id: "input_key_up", hint: "录制 · 键盘抬起", fields: [["scan_code", "扫描码", "0"], ["delay_ms", "距上一步（毫秒）", "0"]] },
   {
     id: "find_template",
     hint: "图像识别",
@@ -117,14 +125,16 @@ const stepTemplates = [
 ];
 const stepTemplate = (kind: string) => stepTemplates.find((item) => item.id === kind) || stepTemplates.at(-1)!;
 const newStep = (kind = "wait_window"): Step => ({ id: `${Date.now()}-${Math.random()}`, kind, params: Object.fromEntries(stepTemplate(kind).fields.map(([name]) => [name, ""])) });
-const decodeStep = (value: string): Step => { const match = value.match(/^(\\w+)\\((.*)\\)$/); const kind = match && stepTemplates.some((item) => item.id === match[1]) ? match[1] : "custom"; const step = newStep(kind); if (kind === "custom") return { ...step, params: { expression: value } }; for (const [, key, raw] of match![2].matchAll(/(\\w+)=(?:\"([^\"]*)\"|([^,)]*))/g)) step.params[key] = raw || ""; return step; };
-const encodeStep = (step: Step) => step.kind === "custom" ? step.params.expression || "" : `${step.kind}(${stepTemplate(step.kind).fields.map(([key]) => `${key}=${key.includes("seconds") || ["x", "y", "confidence"].includes(key) ? (step.params[key] || "0") : `\"${step.params[key] || ""}\"`}`).join(", ")})`;
+const decodeStep = (value: string): Step => { const match = value.match(/^(\w+)\((.*)\)$/); const kind = match && stepTemplates.some((item) => item.id === match[1]) ? match[1] : "custom"; const step = newStep(kind); if (kind === "custom") return { ...step, params: { expression: value } }; for (const [, key, quoted, bare] of match![2].matchAll(/(\w+)=(?:"([^"]*)"|([^,)]*))/g)) step.params[key] = (quoted ?? bare ?? "").trim(); return step; };
+const numericStepFields = new Set(["x", "y", "dx", "dy", "scan_code", "delay_ms", "confidence"]);
+const encodeStep = (step: Step) => step.kind === "custom" ? step.params.expression || "" : `${step.kind}(${stepTemplate(step.kind).fields.map(([key]) => `${key}=${key.includes("seconds") || numericStepFields.has(key) ? (step.params[key] || "0") : `"${step.params[key] || ""}"`}`).join(", ")})`;
 const fromApiTask = (task: ApiTask): Task => ({ ...task, scope: task.scope || "game", steps: task.steps.map(decodeStep) });
 const toApiTask = (task: Task): ApiTask => ({ ...task, steps: task.steps.map(encodeStep) });
 const emptyMacroStatus: MacroStatus = {
   state: "idle",
   event_count: 0,
   duration_ms: 0,
+  revision: 0,
   hotkeys: { record: "F8", play: "F9", stop: "F10" },
   error: null,
 };
@@ -137,6 +147,8 @@ const formatDuration = (milliseconds: number) => {
 
 export default function App() {
   const dragSourceId = useRef<string | null>(null);
+  const macroState = useRef<MacroStatus["state"]>("idle");
+  const importedMacroRevision = useRef<number | null>(null);
   const [view, setView] = useState<View>("概览"),
     [health, setHealth] = useState<Health | null>(null),
     [games, setGames] = useState<Game[]>([]),
@@ -166,6 +178,19 @@ export default function App() {
       background_opacity: 78,
       blur_strength: 1,
     });
+  const importRecordedSteps = async (expectedRevision?: number) => {
+    const recorded = await api<MacroSteps>("/api/macro/steps");
+    if (expectedRevision !== undefined && recorded.revision !== expectedRevision) return false;
+    if (!recorded.steps.length) {
+      importedMacroRevision.current = recorded.revision;
+      setNote("本次录制没有可导入的输入事件。");
+      return false;
+    }
+    setTask((current) => ({ ...current, steps: recorded.steps.map(decodeStep) }));
+    importedMacroRevision.current = recorded.revision;
+    setNote(`已将 ${recorded.steps.length} 个录制事件导入执行步骤，可逐项修改后保存。`);
+    return true;
+  };
   const refresh = async () => {
     try {
       const [h, gs, ts, ps, status, overlayStatus, hudSettings, macro] =
@@ -188,6 +213,8 @@ export default function App() {
       setHudTarget(overlayStatus.target_hwnd);
       setHud(hudSettings.settings);
       setMacroStatus(macro);
+      macroState.current = macro.state;
+      if (importedMacroRevision.current === null) importedMacroRevision.current = macro.revision;
       if (!game.id && gs.games[0]) setGame(gs.games[0]);
       if (!task.id && ts.tasks[0]) setTask(fromApiTask(ts.tasks[0]));
       setNote("已同步本地配置与可见窗口。");
@@ -203,7 +230,13 @@ export default function App() {
     const syncMacro = async () => {
       try {
         const status = await api<MacroStatus>("/api/macro/status");
-        if (active) setMacroStatus(status);
+        if (!active) return;
+        const completedRecording = macroState.current === "recording" && status.state === "idle";
+        macroState.current = status.state;
+        setMacroStatus(status);
+        if (completedRecording && status.revision !== importedMacroRevision.current) {
+          await importRecordedSteps(status.revision);
+        }
       } catch {
         // The main service note already reports connection failures.
       }
@@ -299,8 +332,13 @@ export default function App() {
   const addStep = (kind: string) => setTask({ ...task, steps: [...task.steps, newStep(kind)] });
   const runMacroAction = async (path: string, successNote: string) => {
     try {
+      const wasRecording = macroStatus.state === "recording";
       const status = await api<MacroStatus>(path, { method: "POST" });
       setMacroStatus(status);
+      macroState.current = status.state;
+      if (path === "/api/macro/record/toggle" && wasRecording && status.state === "idle") {
+        if (await importRecordedSteps(status.revision)) return;
+      }
       setNote(successNote);
     } catch {
       setNote("宏操作不可用：请先完成录制，或等待当前操作结束。");
@@ -702,13 +740,21 @@ export default function App() {
                     >
                       中止<kbd>{macroStatus.hotkeys.stop}</kbd>
                     </button>
+                    <button
+                      type="button"
+                      className="secondary import-recording"
+                      disabled={!macroStatus.event_count || macroStatus.state !== "idle"}
+                      onClick={() => void importRecordedSteps()}
+                    >
+                      导入执行步骤
+                    </button>
                   </div>
-                  <p>{macroStatus.error || "仅在主动录制时监听输入；键鼠事件与操作间隔保存在内存中，重启后清空。"}</p>
+                  <p>{macroStatus.error || "录制结束后会自动替换当前未保存的执行步骤；鼠标轨迹、按键与每步延迟均可逐项编辑。"}</p>
                 </section>
                 <div className="step-list">
                 {task.steps.length ? (
                   task.steps.map((step, index) => (
-                    <div className={`step ${dragOverStep === index ? "drop-target" : ""} ${draggingStep === index ? "dragging" : ""}`} key={step.id} onDragOver={(event) => { event.preventDefault(); event.dataTransfer.dropEffect = "move"; setDragOverStep(index); }} onDragEnd={() => { dragSourceId.current = null; setDragOverStep(null); setDraggingStep(null); }} onDrop={(event) => { event.preventDefault(); const draggedId = dragSourceId.current || event.dataTransfer.getData("text/plain"); const steps = [...task.steps]; const from = steps.findIndex((item) => item.id === draggedId); if (from >= 0 && from !== index) { const [moved] = steps.splice(from, 1); const insertAt = from < index ? index - 1 : index; steps.splice(insertAt, 0, moved); setTask({ ...task, steps }); } dragSourceId.current = null; setDragOverStep(null); setDraggingStep(null); }}>
+                    <div className={`step ${step.kind.startsWith("input_") ? "recorded-input-step" : ""} ${dragOverStep === index ? "drop-target" : ""} ${draggingStep === index ? "dragging" : ""}`} key={step.id} onDragOver={(event) => { event.preventDefault(); event.dataTransfer.dropEffect = "move"; setDragOverStep(index); }} onDragEnd={() => { dragSourceId.current = null; setDragOverStep(null); setDraggingStep(null); }} onDrop={(event) => { event.preventDefault(); const draggedId = dragSourceId.current || event.dataTransfer.getData("text/plain"); const steps = [...task.steps]; const from = steps.findIndex((item) => item.id === draggedId); if (from >= 0 && from !== index) { const [moved] = steps.splice(from, 1); const insertAt = from < index ? index - 1 : index; steps.splice(insertAt, 0, moved); setTask({ ...task, steps }); } dragSourceId.current = null; setDragOverStep(null); setDraggingStep(null); }}>
                       <div className="step-rail" draggable onDragStart={(event) => { event.dataTransfer.effectAllowed = "move"; if (!dragSourceId.current) { dragSourceId.current = step.id; event.dataTransfer.setData("text/plain", step.id); setDraggingStep(index); } }} aria-label={`步骤 ${index + 1}，拖动可排序`}>
                         <span className="step-grip" aria-hidden="true">⠿</span>
                         <b>{String(index + 1).padStart(2, "0")}</b>

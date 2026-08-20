@@ -558,6 +558,11 @@ textarea {
   background: #bf5252;
   color: #fff;
 }
+.macro-actions .import-recording {
+  border-color: #cbd5f4;
+  background: #f7f8ff;
+  color: #4f64bd;
+}
 .macro-actions kbd {
   min-width: 24px;
   border: 1px solid rgba(115, 128, 149, 0.22);
@@ -615,6 +620,14 @@ textarea {
 .step.dragging {
   opacity: 0.48;
   transform: scale(0.992);
+}
+.step.recorded-input-step {
+  border-color: #dbe1f4;
+  background: #fdfdff;
+}
+.step.recorded-input-step .step-rail b {
+  background: #e9edff;
+  color: #566fd5;
 }
 .step-rail {
   display: flex;
