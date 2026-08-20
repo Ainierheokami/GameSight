@@ -31,6 +31,7 @@ class HudStyle:
     height: int = 104
     font_size: int = 16
     acrylic_opacity: int = 10
+    background_opacity: int = 78
     blur_strength: int = 1
 
     def normalized(self) -> "HudStyle":
@@ -39,6 +40,7 @@ class HudStyle:
             height=min(300, max(48, int(self.height))),
             font_size=min(32, max(10, int(self.font_size))),
             acrylic_opacity=min(85, max(0, int(self.acrylic_opacity))),
+            background_opacity=min(100, max(5, int(self.background_opacity))),
             blur_strength=min(3, max(0, int(self.blur_strength))),
         )
 
@@ -73,6 +75,7 @@ class LogOverlay:
         self._lock = Lock()
         self._window_procs: list[object] = []
         self._hwnd: int | None = None
+        self._text_hwnd: int | None = None
         self._style = (style or HudStyle()).normalized()
         self._hud_size = (self._style.width, self._style.height)
         self._style_dirty = Event()
@@ -100,8 +103,7 @@ class LogOverlay:
             self._lines.clear()
             while not self._queue.empty():
                 self._queue.get()
-        if self._hwnd is not None and ctypes.windll.user32.IsWindow(self._hwnd):
-            win32gui.ShowWindow(self._hwnd, win32con.SW_HIDE)
+        self._hide_native_windows()
         self.start()
 
     def detach(self) -> None:
@@ -111,9 +113,7 @@ class LogOverlay:
             self._target_hwnd = None
         # A detached HUD must never remain at its previous desktop position.
         # The UI loop will show it again when a new target is attached.
-        hwnd = self._hwnd
-        if hwnd is not None and ctypes.windll.user32.IsWindow(hwnd):
-            win32gui.ShowWindow(hwnd, win32con.SW_HIDE)
+        self._hide_native_windows()
 
     @property
     def target_hwnd(self) -> int | None:
@@ -143,7 +143,7 @@ class LogOverlay:
 
         self._capture_suspended.set()
         if self._hwnd is not None and win32gui.IsWindow(self._hwnd):
-            win32gui.ShowWindow(self._hwnd, win32con.SW_HIDE)
+            self._hide_native_windows()
             # Let the desktop compositor publish a HUD-free frame before DXcam
             # reads it. This only affects explicit capture operations.
             time.sleep(0.06)
@@ -168,56 +168,91 @@ class LogOverlay:
             if self._style_dirty.is_set():
                 self._style_dirty.clear()
                 self._enable_acrylic(self._hwnd, self.style)
+                self._set_background_opacity(self._hwnd, self.style)
+                if self._text_hwnd is not None:
+                    win32gui.InvalidateRect(self._text_hwnd, None, False)
             changed = False
             while not self._queue.empty():
                 self._lines.append(self._queue.get())
                 changed = True
             if changed:
-                win32gui.InvalidateRect(self._hwnd, None, False)
-                win32gui.UpdateWindow(self._hwnd)
+                if self._text_hwnd is not None:
+                    win32gui.InvalidateRect(self._text_hwnd, None, False)
+                    win32gui.UpdateWindow(self._text_hwnd)
             hwnd = self.target_hwnd
             bounds = self._client_bounds(hwnd) if hwnd else None
             if self._capture_suspended.is_set():
-                win32gui.ShowWindow(self._hwnd, win32con.SW_HIDE)
+                self._hide_native_windows()
             elif bounds is not None:
                 left, top, width, height = bounds
                 style = self.style
                 hud_width = min(style.width, max(180, width - 32))
                 hud_height = min(style.height, max(48, height - 32))
                 self._hud_size = hud_width, hud_height
-                win32gui.SetWindowPos(self._hwnd, win32con.HWND_TOPMOST, left + 16, top + 16, hud_width, hud_height, win32con.SWP_NOACTIVATE | win32con.SWP_SHOWWINDOW)
+                self._position_native_windows(left + 16, top + 16, hud_width, hud_height)
             elif hwnd is not None:
                 # Never leave an orphaned HUD on the desktop after its game
                 # process/window exits. The web host can attach it again later.
                 self.detach()
                 self.target_lost.set()
-                win32gui.ShowWindow(self._hwnd, win32con.SW_HIDE)
+                self._hide_native_windows()
                 if self._close_when_target_lost:
                     break
             win32gui.PumpWaitingMessages()
             Event().wait(0.05)
+        if self._text_hwnd is not None:
+            win32gui.DestroyWindow(self._text_hwnd)
         win32gui.DestroyWindow(self._hwnd)
 
     def _create_native_window(self) -> int:
-        """Create a transparent-text native Acrylic HUD, without Tk widgets."""
+        """Create separate Acrylic-background and transparent-text HUD layers."""
 
         instance = win32api.GetModuleHandle(None)
-        class_name = f"GameSightHud{ id(self) }"
+        class_name = f"GameSightHudBackground{ id(self) }"
+        text_class_name = f"GameSightHudText{ id(self) }"
+        self._window_procs.append(self._background_window_proc)
         self._window_procs.append(self._window_proc)
         window_class = win32gui.WNDCLASS()
         window_class.hInstance = instance
         window_class.lpszClassName = class_name
-        window_class.lpfnWndProc = self._window_proc
+        window_class.lpfnWndProc = self._background_window_proc
         win32gui.RegisterClass(window_class)
+        text_window_class = win32gui.WNDCLASS()
+        text_window_class.hInstance = instance
+        text_window_class.lpszClassName = text_class_name
+        text_window_class.lpfnWndProc = self._window_proc
+        win32gui.RegisterClass(text_window_class)
         style = win32con.WS_POPUP
         ex_style = win32con.WS_EX_TOPMOST | win32con.WS_EX_TOOLWINDOW | win32con.WS_EX_NOACTIVATE | win32con.WS_EX_LAYERED | win32con.WS_EX_TRANSPARENT
         hwnd = win32gui.CreateWindowEx(ex_style, class_name, "", style, self._x, self._y, *self._hud_size, 0, 0, instance, None)
-        # Acrylic composes the background, while this explicit layer alpha keeps
-        # GDI foreground text visible at full opacity.
-        win32gui.SetLayeredWindowAttributes(hwnd, 0, 255, win32con.LWA_ALPHA)
+        # This layer owns the Acrylic and its alpha. The text receives a distinct
+        # color-keyed window below, so changing the background never fades glyphs.
+        self._set_background_opacity(hwnd, self.style)
         self._enable_acrylic(hwnd, self.style)
         win32gui.ShowWindow(hwnd, win32con.SW_SHOWNOACTIVATE)
+        self._text_hwnd = win32gui.CreateWindowEx(ex_style, text_class_name, "", style, self._x, self._y, *self._hud_size, 0, 0, instance, None)
+        win32gui.SetLayeredWindowAttributes(self._text_hwnd, win32api.RGB(0, 0, 0), 255, win32con.LWA_COLORKEY)
+        win32gui.ShowWindow(self._text_hwnd, win32con.SW_SHOWNOACTIVATE)
         return hwnd
+
+    def _background_window_proc(self, hwnd: int, message: int, wparam: int, lparam: int) -> int:
+        if message == win32con.WM_NCHITTEST:
+            return win32con.HTTRANSPARENT
+        if message == win32con.WM_ERASEBKGND:
+            return 1
+        return win32gui.DefWindowProc(hwnd, message, wparam, lparam)
+
+    def _hide_native_windows(self) -> None:
+        for hwnd in (self._text_hwnd, self._hwnd):
+            if hwnd is not None and ctypes.windll.user32.IsWindow(hwnd):
+                win32gui.ShowWindow(hwnd, win32con.SW_HIDE)
+
+    def _position_native_windows(self, left: int, top: int, width: int, height: int) -> None:
+        flags = win32con.SWP_NOACTIVATE | win32con.SWP_SHOWWINDOW
+        # Move background first, then the text layer so the latter remains on top.
+        for hwnd in (self._hwnd, self._text_hwnd):
+            if hwnd is not None:
+                win32gui.SetWindowPos(hwnd, win32con.HWND_TOPMOST, left, top, width, height, flags)
 
     def _window_proc(self, hwnd: int, message: int, wparam: int, lparam: int) -> int:
         if message == win32con.WM_NCHITTEST:
@@ -269,6 +304,11 @@ class LogOverlay:
         accent = AccentPolicy(4 if style.blur_strength else 0, 0, (alpha << 24) | tint, 0)
         data = CompositionAttributeData(19, ctypes.cast(ctypes.pointer(accent), ctypes.c_void_p), ctypes.sizeof(accent))
         ctypes.windll.user32.SetWindowCompositionAttribute(hwnd, ctypes.byref(data))
+
+    @staticmethod
+    def _set_background_opacity(hwnd: int, style: HudStyle) -> None:
+        alpha = round(style.background_opacity * 255 / 100)
+        win32gui.SetLayeredWindowAttributes(hwnd, 0, alpha, win32con.LWA_ALPHA)
 
     @staticmethod
     def _client_bounds(hwnd: int) -> tuple[int, int, int, int] | None:

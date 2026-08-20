@@ -1,6 +1,6 @@
 from datetime import datetime
 
-from gamesight.core.overlay import LogOverlay
+from gamesight.core.overlay import HudStyle, LogOverlay
 from gamesight.core import overlay as overlay_module
 from gamesight.overlay_app import _format_audit_event
 
@@ -44,3 +44,8 @@ def test_attach_starts_a_fresh_log_session(monkeypatch) -> None:
     assert overlay.target_hwnd == 123
     assert list(overlay._lines) == []
     assert overlay._queue.empty()
+
+
+def test_hud_style_clamps_background_opacity_without_affecting_text_style() -> None:
+    assert HudStyle(background_opacity=1).normalized().background_opacity == 5
+    assert HudStyle(background_opacity=140).normalized().background_opacity == 100

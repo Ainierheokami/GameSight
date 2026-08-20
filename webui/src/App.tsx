@@ -34,7 +34,14 @@ type Osd = {
   enabled: boolean;
   label: string;
 };
-type HudSettings = { width: number; height: number; font_size: number; acrylic_opacity: number; blur_strength: number };
+type HudSettings = {
+  width: number;
+  height: number;
+  font_size: number;
+  acrylic_opacity: number;
+  background_opacity: number;
+  blur_strength: number;
+};
 type View = "概览" | "游戏" | "任务" | "进程" | "工具";
 const api = async <T,>(url: string, init?: RequestInit) => {
   const r = await fetch(url, init);
@@ -60,14 +67,38 @@ const blankTask = (): Task => ({
   steps: [],
 });
 const stepTemplates = [
-  { id: "launch_process", hint: "启动进程", value: 'launch_process(executable="", args="", cwd="")' },
-  { id: "wait_window", hint: "等待窗口", value: 'wait_window(process_name="", timeout_seconds=15)' },
-  { id: "select_capture", hint: "选择捕获源", value: 'select_capture(process_name="")' },
+  {
+    id: "launch_process",
+    hint: "启动进程",
+    value: 'launch_process(executable="", args="", cwd="")',
+  },
+  {
+    id: "wait_window",
+    hint: "等待窗口",
+    value: 'wait_window(process_name="", timeout_seconds=15)',
+  },
+  {
+    id: "select_capture",
+    hint: "选择捕获源",
+    value: 'select_capture(process_name="")',
+  },
   { id: "preview_frame", hint: "刷新预览", value: "preview_frame()" },
-  { id: "press_chord", hint: "键盘快捷键", value: 'press_chord(keys="CTRL+L")' },
+  {
+    id: "press_chord",
+    hint: "键盘快捷键",
+    value: 'press_chord(keys="CTRL+L")',
+  },
   { id: "click", hint: "鼠标点击", value: "click(x=0, y=0)" },
-  { id: "find_template", hint: "图像识别", value: 'find_template(path="", confidence=0.85)' },
-  { id: "wait_ocr", hint: "OCR 条件", value: 'wait_ocr(text="", timeout_seconds=10)' },
+  {
+    id: "find_template",
+    hint: "图像识别",
+    value: 'find_template(path="", confidence=0.85)',
+  },
+  {
+    id: "wait_ocr",
+    hint: "OCR 条件",
+    value: 'wait_ocr(text="", timeout_seconds=10)',
+  },
   { id: "sleep", hint: "延时", value: "sleep(seconds=1)" },
 ];
 
@@ -88,7 +119,14 @@ export default function App() {
       enabled: false,
       label: "",
     }),
-    [hud, setHud] = useState<HudSettings>({ width: 340, height: 104, font_size: 16, acrylic_opacity: 10, blur_strength: 1 });
+    [hud, setHud] = useState<HudSettings>({
+      width: 340,
+      height: 104,
+      font_size: 16,
+      acrylic_opacity: 10,
+      background_opacity: 78,
+      blur_strength: 1,
+    });
   const refresh = async () => {
     try {
       const [h, gs, ts, ps, status, hudSettings] = await Promise.all([
@@ -599,10 +637,110 @@ export default function App() {
         {view === "工具" && (
           <div className="tools">
             <section className="tool-card hud-card">
-              <small>全局 HUD</small><h2>叠加层外观</h2><p>保存后立即作用于已附着 HUD。Windows Acrylic 不提供可调模糊半径，等级用于开关与层级。</p>
-              <div className="form-grid"><label>最大宽度（px）<input type="number" min="180" max="640" value={hud.width} onChange={(e) => setHud({ ...hud, width: Number(e.target.value) })} /></label><label>最大高度（px）<input type="number" min="48" max="300" value={hud.height} onChange={(e) => setHud({ ...hud, height: Number(e.target.value) })} /></label><label>字体大小（px）<input type="number" min="10" max="32" value={hud.font_size} onChange={(e) => setHud({ ...hud, font_size: Number(e.target.value) })} /></label><label>毛玻璃透明度（%）<input type="number" min="0" max="85" value={hud.acrylic_opacity} onChange={(e) => setHud({ ...hud, acrylic_opacity: Number(e.target.value) })} /></label></div>
-              <label>毛玻璃等级<select value={hud.blur_strength} onChange={(e) => setHud({ ...hud, blur_strength: Number(e.target.value) })}><option value={0}>关闭</option><option value={1}>低</option><option value={2}>中</option><option value={3}>高</option></select></label>
-              <button onClick={async () => { try { await api("/api/hud/settings", { method: "PUT", headers: { "Content-Type": "application/json" }, body: JSON.stringify(hud) }); setNote("HUD 全局外观已应用。") } catch { setNote("HUD 设置保存失败。") } }}>应用 HUD 设置</button>
+              <small>全局 HUD</small>
+              <h2>叠加层外观</h2>
+              <p>
+                保存后立即作用于已附着
+                HUD。文字背景透明度只作用于毛玻璃底层，日志文字保持清晰。
+              </p>
+              <div className="form-grid">
+                <label>
+                  最大宽度（px）
+                  <input
+                    type="number"
+                    min="180"
+                    max="640"
+                    value={hud.width}
+                    onChange={(e) =>
+                      setHud({ ...hud, width: Number(e.target.value) })
+                    }
+                  />
+                </label>
+                <label>
+                  最大高度（px）
+                  <input
+                    type="number"
+                    min="48"
+                    max="300"
+                    value={hud.height}
+                    onChange={(e) =>
+                      setHud({ ...hud, height: Number(e.target.value) })
+                    }
+                  />
+                </label>
+                <label>
+                  字体大小（px）
+                  <input
+                    type="number"
+                    min="10"
+                    max="32"
+                    value={hud.font_size}
+                    onChange={(e) =>
+                      setHud({ ...hud, font_size: Number(e.target.value) })
+                    }
+                  />
+                </label>
+                <label>
+                  文字背景透明度（%）
+                  <input
+                    type="number"
+                    min="5"
+                    max="100"
+                    value={hud.background_opacity}
+                    onChange={(e) =>
+                      setHud({
+                        ...hud,
+                        background_opacity: Number(e.target.value),
+                      })
+                    }
+                  />
+                </label>
+                <label>
+                  毛玻璃染色透明度（%）
+                  <input
+                    type="number"
+                    min="0"
+                    max="85"
+                    value={hud.acrylic_opacity}
+                    onChange={(e) =>
+                      setHud({
+                        ...hud,
+                        acrylic_opacity: Number(e.target.value),
+                      })
+                    }
+                  />
+                </label>
+              </div>
+              <label>
+                毛玻璃等级
+                <select
+                  value={hud.blur_strength}
+                  onChange={(e) =>
+                    setHud({ ...hud, blur_strength: Number(e.target.value) })
+                  }
+                >
+                  <option value={0}>关闭</option>
+                  <option value={1}>低</option>
+                  <option value={2}>中</option>
+                  <option value={3}>高</option>
+                </select>
+              </label>
+              <button
+                onClick={async () => {
+                  try {
+                    await api("/api/hud/settings", {
+                      method: "PUT",
+                      headers: { "Content-Type": "application/json" },
+                      body: JSON.stringify(hud),
+                    });
+                    setNote("HUD 全局外观已应用。");
+                  } catch {
+                    setNote("HUD 设置保存失败。");
+                  }
+                }}
+              >
+                应用 HUD 设置
+              </button>
             </section>
             <section className="tool-card">
               <small>OSD 白名单</small>

@@ -88,6 +88,7 @@ class HudSettingsRequest(BaseModel):
     height: int = 104
     font_size: int = 16
     acrylic_opacity: int = 10
+    background_opacity: int = 78
     blur_strength: int = 1
 
 
@@ -153,6 +154,7 @@ def hud_settings() -> dict[str, object]:
         "height": overlay.style.height,
         "font_size": overlay.style.font_size,
         "acrylic_opacity": overlay.style.acrylic_opacity,
+        "background_opacity": overlay.style.background_opacity,
         "blur_strength": overlay.style.blur_strength,
     }}
 
@@ -163,7 +165,8 @@ def save_hud_settings(request: HudSettingsRequest) -> dict[str, object]:
     overlay.configure(settings)
     return {"settings": {
         "width": settings.width, "height": settings.height, "font_size": settings.font_size,
-        "acrylic_opacity": settings.acrylic_opacity, "blur_strength": settings.blur_strength,
+        "acrylic_opacity": settings.acrylic_opacity, "background_opacity": settings.background_opacity,
+        "blur_strength": settings.blur_strength,
     }}
 
 @app.get("/api/capture/sources")
