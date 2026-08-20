@@ -232,15 +232,20 @@ class ProfileRegistry:
     def upsert_script(self, profile: ScriptProfile) -> ScriptProfile:
         normalized_id = self._validate_id(profile.id, "Script")
         scope = profile.scope if profile.scope in {"global", "game"} else "game"
-        game_id = "" if scope == "global" else self._validate_id(profile.game_id, "Game")
+        game_id = ""
+        if scope == "game":
+            raw_gid = self._validate_id(profile.game_id, "Game")
+            existing_games = {g.id.lower(): g.id for g in self.games()}
+            if raw_gid.lower() not in existing_games:
+                raise ValueError(f"Unknown game id: {raw_gid}")
+            game_id = existing_games[raw_gid.lower()]
+
         name = profile.name.strip()
         if not name:
             raise ValueError("Script name cannot be empty")
-        if scope == "game" and game_id not in {game.id for game in self.games()}:
-            raise ValueError(f"Unknown game id: {game_id}")
         normalized = ScriptProfile(
             normalized_id,
-            "" if scope == "global" else game_id,
+            game_id,
             name,
             profile.description.strip(),
             profile.enabled,
@@ -259,19 +264,32 @@ class ProfileRegistry:
     def upsert_task(self, profile: TaskProfile) -> TaskProfile:
         normalized_id = self._validate_id(profile.id, "Task")
         scope = profile.scope if profile.scope in {"global", "game"} else "game"
-        game_id = "" if scope == "global" else self._validate_id(profile.game_id, "Game")
+        game_id = ""
+        if scope == "game":
+            raw_gid = self._validate_id(profile.game_id, "Game")
+            existing_games = {g.id.lower(): g.id for g in self.games()}
+            if raw_gid.lower() not in existing_games:
+                raise ValueError(f"Unknown game id: {raw_gid}")
+            game_id = existing_games[raw_gid.lower()]
+
         name = profile.name.strip()
         if not name:
             raise ValueError("Task name cannot be empty")
-        if scope == "game" and game_id not in {game.id for game in self.games()}:
-            raise ValueError(f"Unknown game id: {game_id}")
+
+        scripts_list: list[Any] = []
+        for s in profile.scripts:
+            if isinstance(s, str) and s.strip():
+                scripts_list.append(s.strip())
+            elif isinstance(s, dict) and s.get("script_id"):
+                scripts_list.append({"script_id": str(s["script_id"]).strip(), "enabled": bool(s.get("enabled", True))})
+
         normalized = TaskProfile(
             normalized_id,
-            "" if scope == "global" else game_id,
+            game_id,
             name,
             profile.description.strip(),
             profile.enabled,
-            tuple(script.strip() for script in profile.scripts if script.strip()),
+            tuple(scripts_list),
             tuple(step.strip() for step in profile.steps if step.strip()),
             scope,
         )

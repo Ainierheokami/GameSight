@@ -122,7 +122,7 @@ const blankScript = (): Script => ({
 
 const blankTask = (): Task => ({
   id: "",
-  game_id: "test",
+  game_id: "",
   name: "",
   description: "",
   enabled: true,
@@ -741,32 +741,44 @@ export default function App() {
   const saveScript = async (e: FormEvent) => {
     e.preventDefault();
     try {
+      const payload = {
+        ...toApiScript(script),
+        game_id: script.scope === "global" ? "" : script.game_id || games[0]?.id || "",
+      };
       await api("/api/scripts", {
         method: "PUT",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(toApiScript(script)),
+        body: JSON.stringify(payload),
       });
       if (script.id) localStorage.setItem("gamesight_active_script_id", script.id);
       await refresh();
       setNote(`已保存脚本「${script.name}」。`);
-    } catch {
-      setNote("保存失败：请检查脚本 ID 和所属游戏。");
+    } catch (err: any) {
+      setNote(`保存失败: ${err?.message || "请检查脚本 ID 和所属游戏"}`);
     }
   };
 
   const saveTask = async (e: FormEvent) => {
     e.preventDefault();
     try {
+      const payload = {
+        ...task,
+        game_id: task.scope === "global" ? "" : task.game_id || games[0]?.id || "",
+        scripts: task.scripts.map((s) => {
+          if (typeof s === "string") return s;
+          return { script_id: s.script_id, enabled: s.enabled !== false };
+        }),
+      };
       await api("/api/tasks", {
         method: "PUT",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(task),
+        body: JSON.stringify(payload),
       });
       if (task.id) localStorage.setItem("gamesight_active_task_id", task.id);
       await refresh();
       setNote(`已保存任务「${task.name}」。`);
-    } catch {
-      setNote("保存失败：任务必须关联已存在的游戏。");
+    } catch (err: any) {
+      setNote(`保存失败: ${err?.message || "请检查任务 ID 与关联游戏"}`);
     }
   };
 

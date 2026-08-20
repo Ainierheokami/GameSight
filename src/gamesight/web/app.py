@@ -17,6 +17,7 @@ from fastapi.responses import FileResponse, Response
 from fastapi.staticfiles import StaticFiles
 
 from threading import Thread
+from typing import Any
 from gamesight import __version__
 from gamesight.capture import CaptureManager
 from gamesight.core.capture import capture_screen
@@ -118,9 +119,13 @@ class TaskProfileRequest(BaseModel):
     name: str
     description: str = ""
     enabled: bool = True
-    scripts: list[str] = Field(default_factory=list)
+    scripts: list[Any] = Field(default_factory=list)
     steps: list[str] = Field(default_factory=list)
     scope: str = "game"
+
+
+ScriptProfileRequest.model_rebuild()
+TaskProfileRequest.model_rebuild()
 
 
 class HudSettingsRequest(BaseModel):
