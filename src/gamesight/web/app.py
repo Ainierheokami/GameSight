@@ -318,14 +318,19 @@ def launch_game(game_id: str) -> dict[str, object]:
     game = _game_profile(game_id)
     if not game.launch_path:
         raise HTTPException(409, "Set an executable path in the game profile first")
-    executable = Path(game.launch_path)
-    if not executable.is_file():
-        raise HTTPException(422, "Configured executable path does not exist")
-    cwd = Path(game.launch_cwd) if game.launch_cwd else executable.parent
-    if not cwd.is_dir():
-        raise HTTPException(422, "Configured working directory does not exist")
-    process = subprocess.Popen([str(executable), *game.launch_args.split()], cwd=cwd)
-    return {"started": True, "pid": process.pid, "wait_seconds": game.launch_wait_seconds}
+    try:
+        from gamesight.core.script_runner import launch_executable
+        pid = launch_executable(
+            game.launch_path,
+            args=game.launch_args,
+            cwd=game.launch_cwd,
+            auto_elevate=True,
+        )
+        return {"started": True, "pid": pid or 0, "wait_seconds": game.launch_wait_seconds}
+    except FileNotFoundError as error:
+        raise HTTPException(422, str(error)) from error
+    except Exception as error:
+        raise HTTPException(500, f"Launch failed: {error}") from error
 
 
 @app.get("/api/scripts")

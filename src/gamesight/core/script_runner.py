@@ -184,6 +184,52 @@ def _find_window_by_process(process_name: str) -> int | None:
     return found_hwnd
 
 
+def launch_executable(
+    executable: str | Any,
+    args: str = "",
+    cwd: str | Any | None = None,
+    auto_elevate: bool = True,
+) -> int | None:
+    from pathlib import Path
+    import subprocess
+    exe_p = Path(executable).resolve()
+    if not exe_p.is_file():
+        raise FileNotFoundError(f"可执行文件不存在: {executable}")
+    work_dir = Path(cwd).resolve() if cwd else exe_p.parent
+    work_dir_str = str(work_dir) if work_dir.is_dir() else str(exe_p.parent)
+    arg_list = args.split() if args else []
+    cmd = [str(exe_p)] + arg_list
+    log_service.info("SCRIPT", f"启动程序: {' '.join(cmd)} (工作目录: {work_dir_str})")
+
+    try:
+        proc = subprocess.Popen(cmd, cwd=work_dir_str)
+        return proc.pid
+    except (PermissionError, OSError) as e:
+        is_elevation_error = getattr(e, "winerror", None) == 740 or "740" in str(e)
+        if sys.platform == "win32" and auto_elevate and is_elevation_error:
+            log_service.info("SCRIPT", f"检测到目标程序需要管理员权限，正在尝试通过 Windows UAC 提升权限 (runas) 拉起: {exe_p.name}")
+            shell32 = ctypes.windll.shell32
+            h_inst = shell32.ShellExecuteW(
+                None,
+                "runas",
+                str(exe_p),
+                args or None,
+                work_dir_str,
+                1,  # SW_SHOWNORMAL
+            )
+            if h_inst > 32:
+                log_service.info("SCRIPT", f"已成功通过 Windows UAC 提升权限启动程序「{exe_p.name}」。")
+                return 0
+            else:
+                err_map = {
+                    5: "用户拒绝了 UAC 提升权限请求或拒绝访问",
+                    1223: "用户取消了 UAC 提权操作",
+                }
+                err_desc = err_map.get(h_inst, f"ShellExecute 错误代码: {h_inst}")
+                raise PermissionError(f"请求管理员权限启动失败: {err_desc}") from e
+        raise RuntimeError(f"启动程序失败: {e}") from e
+
+
 def _bring_to_foreground(hwnd: int) -> bool:
     if sys.platform != "win32" or not hwnd:
         return False
@@ -312,8 +358,6 @@ class ScriptRunner:
             raise TimeoutError(f"等待目标进程「{proc_name or '游戏'}」窗口超时（{timeout:.1f} 秒），未检测到可见主窗口。请检查游戏是否已运行或具有管理员权限。")
 
         elif kind == "launch_process":
-            import subprocess
-            from pathlib import Path
             executable = params.get("executable", "").strip()
             args = params.get("args", "").strip()
             cwd = params.get("cwd", "").strip()
@@ -325,16 +369,7 @@ class ScriptRunner:
                     cwd = game.launch_cwd
             if not executable:
                 raise ValueError("启动进程步骤未指定路径，且所属游戏档案中未配置启动项。")
-            exe_p = Path(executable)
-            if not exe_p.is_file():
-                raise FileNotFoundError(f"可执行文件不存在: {executable}")
-            work_dir = Path(cwd) if cwd else exe_p.parent
-            cmd = [str(exe_p)] + (args.split() if args else [])
-            log_service.info("SCRIPT", f"启动程序: {' '.join(cmd)} (工作目录: {work_dir})")
-            try:
-                subprocess.Popen(cmd, cwd=str(work_dir) if work_dir.is_dir() else None)
-            except Exception as e:
-                raise RuntimeError(f"启动程序失败: {e}") from e
+            launch_executable(executable, args=args, cwd=cwd, auto_elevate=True)
             return True
 
         elif kind == "capture_and_verify":
