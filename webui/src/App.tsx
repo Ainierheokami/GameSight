@@ -143,7 +143,7 @@ const stepTemplates = [
     id: "wait_window",
     category: "窗口与流程",
     hint: "⏳ 等待窗口就绪",
-    fields: [["process_name", "目标进程名", "留空自动等待所属游戏窗口就绪"], ["timeout_seconds", "超时（秒）", "15"]],
+    fields: [["process_name", "目标进程名", "留空自动等待所属游戏窗口就绪"], ["timeout_seconds", "超时（秒）", "留空为持续无限等待直至就绪"]],
   },
   {
     id: "sleep",
@@ -162,6 +162,26 @@ const stepTemplates = [
     category: "窗口与流程",
     hint: "📸 画面校验记录点",
     fields: [["tag", "校验标签(可选)", "checkpoint_1"]],
+  },
+
+  // 叠加层与画面捕获
+  {
+    id: "attach_hud",
+    category: "叠加层与捕获",
+    hint: "🪟 附着 HUD 叠加层",
+    fields: [["process_name", "目标进程名(可选)", "留空自动附着所属游戏窗口"]],
+  },
+  {
+    id: "detach_hud",
+    category: "叠加层与捕获",
+    hint: "🚫 关闭 HUD 叠加层",
+    fields: [],
+  },
+  {
+    id: "bind_capture",
+    category: "叠加层与捕获",
+    hint: "📷 绑定游戏画面捕获源",
+    fields: [["process_name", "目标进程名(可选)", "留空自动绑定所属游戏窗口"]],
   },
 
   // 键盘交互
@@ -305,6 +325,7 @@ const decodeStep = (value: string): Step => {
   return step;
 };
 const numericStepFields = new Set(["x", "y", "dx", "dy", "scan_code", "confidence", "timeout_seconds", "seconds"]);
+const noArgStepKinds = new Set(["foreground_window", "capture_and_verify", "preview_frame", "attach_hud", "detach_hud", "bind_capture"]);
 const encodeStep = (step: Step): string => {
   if (step.kind === "custom") return step.params.expression || "";
   const tpl = stepTemplate(step.kind);
@@ -317,7 +338,7 @@ const encodeStep = (step: Step): string => {
       return `${key}=${isNum ? val : `"${val}"`}`;
     })
     .filter(Boolean);
-  if (!args.length && (step.kind === "foreground_window" || step.kind === "capture_and_verify" || step.kind === "preview_frame")) {
+  if (!args.length && noArgStepKinds.has(step.kind)) {
     return step.kind;
   }
   return `${step.kind}(${args.join(", ")})`;

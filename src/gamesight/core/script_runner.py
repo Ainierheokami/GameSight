@@ -95,6 +95,9 @@ def _get_step_hint(step_expr: str) -> str:
         "find_template": "🖼️ 图像素材匹配",
         "wait_ocr": "🔤 OCR 文字等待",
         "sleep": "⏱ 延时等待",
+        "attach_hud": "🪟 附着 HUD 叠加层",
+        "detach_hud": "🚫 关闭 HUD 叠加层",
+        "bind_capture": "📷 绑定画面捕获源",
         "capture_and_verify": "📸 画面校验记录点",
     }
     return mapping.get(kind, f"⚙️ {kind}")
@@ -145,36 +148,54 @@ def _parse_step_expression(expr: str) -> tuple[str, dict[str, str]]:
     return kind, params
 
 
-def _find_window_by_process(process_name: str) -> int | None:
-    if sys.platform != "win32" or not process_name:
+def _find_window_by_process(process_name: str, window_title: str = "") -> int | None:
+    if sys.platform != "win32" or (not process_name and not window_title):
         return None
     user32 = ctypes.windll.user32
     kernel32 = ctypes.windll.kernel32
-    target_name = process_name.strip().lower()
-    target_stem = target_name.replace(".exe", "")
+    target_name = process_name.strip().lower() if process_name else ""
+    target_stem = target_name.replace(".exe", "") if target_name else ""
+    title_pattern = window_title.strip().lower() if window_title else ""
     found_hwnd: int | None = None
 
     @ctypes.WINFUNCTYPE(ctypes.c_bool, ctypes.c_int, ctypes.c_int)
     def enum_proc(hwnd: int, _: int) -> bool:
         nonlocal found_hwnd
-        if not user32.IsWindowVisible(hwnd) or user32.GetWindowTextLengthW(hwnd) == 0:
+        if not user32.IsWindowVisible(hwnd):
             return True
+        length = user32.GetWindowTextLengthW(hwnd)
+        if length == 0:
+            return True
+        buf_t = ctypes.create_unicode_buffer(length + 1)
+        user32.GetWindowTextW(hwnd, buf_t, length + 1)
+        w_title = buf_t.value.strip().lower()
+
+        # 标题关键词匹配优先/兜底
+        if title_pattern and title_pattern in w_title:
+            found_hwnd = hwnd
+            return False
+
         pid = ctypes.c_ulong()
         user32.GetWindowThreadProcessId(hwnd, ctypes.byref(pid))
         if pid.value == 0:
             return True
-        h_proc = kernel32.OpenProcess(0x0400 | 0x0010, False, pid.value)
-        if h_proc:
-            try:
-                buf = ctypes.create_unicode_buffer(512)
-                size = ctypes.c_ulong(512)
-                if hasattr(kernel32, "QueryFullProcessImageNameW") and kernel32.QueryFullProcessImageNameW(h_proc, 0, buf, ctypes.byref(size)):
-                    exe_name = buf.value.replace("\\", "/").split("/")[-1].lower()
-                    if exe_name == target_name or exe_name == f"{target_stem}.exe" or exe_name.startswith(target_stem):
-                        found_hwnd = hwnd
-                        return False
-            finally:
-                kernel32.CloseHandle(h_proc)
+
+        # 使用 PROCESS_QUERY_LIMITED_INFORMATION (0x1000) 突破普通权限访问特权进程的限制
+        for access in (0x1000, 0x0400 | 0x0010):
+            h_proc = kernel32.OpenProcess(access, False, pid.value)
+            if h_proc:
+                try:
+                    buf = ctypes.create_unicode_buffer(1024)
+                    size = ctypes.c_ulong(1024)
+                    if hasattr(kernel32, "QueryFullProcessImageNameW") and kernel32.QueryFullProcessImageNameW(h_proc, 0, buf, ctypes.byref(size)):
+                        exe_path = buf.value.replace("\\", "/").lower()
+                        exe_name = exe_path.split("/")[-1]
+                        if target_name and (exe_name == target_name or exe_name == f"{target_stem}.exe" or exe_name.startswith(target_stem)):
+                            found_hwnd = hwnd
+                            return False
+                finally:
+                    kernel32.CloseHandle(h_proc)
+                break
         return True
 
     try:
@@ -272,9 +293,11 @@ class ScriptRunner:
         self,
         overlay: LogOverlay | None = None,
         profile_registry: Any | None = None,
+        capture_manager: Any | None = None,
     ) -> None:
         self._overlay = overlay
         self._profile_registry = profile_registry
+        self._capture_manager = capture_manager
         self._controller: InputController | None = None
         self._lock = threading.Lock()
         self._stop_event = Event()
@@ -299,6 +322,23 @@ class ScriptRunner:
                 return True
             return False
 
+    def _sync_capture_and_overlay(self, hwnd: int, proc_name: str = "") -> None:
+        """自动将捕获源和 HUD 叠加层绑定到已发现的游戏窗口句柄。"""
+        if not hwnd or sys.platform != "win32":
+            return
+        if self._capture_manager:
+            try:
+                self._capture_manager.select(f"window:{hwnd}")
+                log_service.debug("CAPTURE", f"已自动将画面捕获源切换至游戏窗口: [{hwnd}]")
+            except Exception as e:
+                log_service.debug("CAPTURE", f"自动绑定捕获源略过: {e}")
+        if self._overlay:
+            try:
+                self._overlay.attach_to_window(hwnd)
+                log_service.debug("HUD", f"已自动将 HUD 叠加层附着至游戏窗口: [{hwnd}]")
+            except Exception as e:
+                log_service.debug("HUD", f"自动附着 HUD 略过: {e}")
+
     def _get_controller(self) -> InputController:
         if self._controller is None:
             self._controller = SendInputController() if sys.platform == "win32" else None
@@ -321,10 +361,12 @@ class ScriptRunner:
             proc_name = params.get("process_name", "").strip()
             if not proc_name and game and getattr(game, "process_name", None):
                 proc_name = game.process_name
-            if proc_name:
-                hwnd = _find_window_by_process(proc_name)
+            game_title = getattr(game, "name", "") if game else ""
+            if proc_name or game_title:
+                hwnd = _find_window_by_process(proc_name, game_title)
                 if hwnd:
                     _bring_to_foreground(hwnd)
+                    self._sync_capture_and_overlay(hwnd, proc_name)
                     log_service.info("SCRIPT", f"已定位并聚焦所属游戏窗口: [{hwnd}] (进程: {proc_name})")
                     return True
                 else:
@@ -332,6 +374,8 @@ class ScriptRunner:
             if sys.platform == "win32":
                 user32 = ctypes.windll.user32
                 hwnd = user32.GetForegroundWindow()
+                if hwnd:
+                    self._sync_capture_and_overlay(hwnd, proc_name)
                 length = user32.GetWindowTextLengthW(hwnd)
                 title = ctypes.create_unicode_buffer(length + 1)
                 user32.GetWindowTextW(hwnd, title, len(title))
@@ -342,20 +386,61 @@ class ScriptRunner:
             proc_name = params.get("process_name", "").strip()
             if not proc_name and game and getattr(game, "process_name", None):
                 proc_name = game.process_name
-            timeout = float(params.get("timeout_seconds", "15.0"))
-            log_service.info("SCRIPT", f"等待窗口就绪: 目标进程「{proc_name or '当前'}」(超时 {timeout:.1f} 秒)")
+            game_title = getattr(game, "name", "") if game else ""
+            raw_timeout = params.get("timeout_seconds", "").strip()
+            timeout = float(raw_timeout) if (raw_timeout and float(raw_timeout) > 0) else 0.0
+
+            if timeout > 0:
+                log_service.info("SCRIPT", f"等待窗口就绪: 目标进程「{proc_name or '当前'}」(限时 {timeout:.1f} 秒)")
+            else:
+                log_service.info("SCRIPT", f"等待窗口就绪: 目标进程「{proc_name or '当前'}」(持续等待直到窗口就绪，可随时点击中止)")
+
             start_t = time.monotonic()
-            while time.monotonic() - start_t < timeout:
+            while True:
                 if evt.is_set():
                     return False
-                if proc_name:
-                    hwnd = _find_window_by_process(proc_name)
+                if proc_name or game_title:
+                    hwnd = _find_window_by_process(proc_name, game_title)
                     if hwnd:
                         _bring_to_foreground(hwnd)
+                        self._sync_capture_and_overlay(hwnd, proc_name)
                         log_service.info("SCRIPT", f"窗口已就绪并置顶: [{hwnd}] (进程: {proc_name})")
                         return True
+                if timeout > 0 and (time.monotonic() - start_t >= timeout):
+                    raise TimeoutError(f"等待目标进程「{proc_name or '游戏'}」窗口超时（{timeout:.1f} 秒），未检测到可见主窗口。请检查游戏是否已运行或具有管理员权限。")
                 time.sleep(0.5)
-            raise TimeoutError(f"等待目标进程「{proc_name or '游戏'}」窗口超时（{timeout:.1f} 秒），未检测到可见主窗口。请检查游戏是否已运行或具有管理员权限。")
+
+        elif kind == "attach_hud":
+            proc_name = params.get("process_name", "").strip()
+            if not proc_name and game and getattr(game, "process_name", None):
+                proc_name = game.process_name
+            game_title = getattr(game, "name", "") if game else ""
+            hwnd = _find_window_by_process(proc_name, game_title) if (proc_name or game_title) else (ctypes.windll.user32.GetForegroundWindow() if sys.platform == "win32" else None)
+            if hwnd and self._overlay:
+                self._overlay.attach_to_window(hwnd)
+                log_service.info("SCRIPT", f"已将 HUD 叠加层附着至目标窗口: [{hwnd}]")
+            else:
+                log_service.warn("SCRIPT", "未找到可附着的窗口句柄。")
+            return True
+
+        elif kind == "detach_hud":
+            if self._overlay:
+                self._overlay.detach()
+                log_service.info("SCRIPT", "已分离/关闭 HUD 叠加层。")
+            return True
+
+        elif kind == "bind_capture":
+            proc_name = params.get("process_name", "").strip()
+            if not proc_name and game and getattr(game, "process_name", None):
+                proc_name = game.process_name
+            game_title = getattr(game, "name", "") if game else ""
+            hwnd = _find_window_by_process(proc_name, game_title) if (proc_name or game_title) else (ctypes.windll.user32.GetForegroundWindow() if sys.platform == "win32" else None)
+            if hwnd and self._capture_manager:
+                self._capture_manager.select(f"window:{hwnd}")
+                log_service.info("SCRIPT", f"已将画面捕获源绑定至窗口: [{hwnd}]")
+            else:
+                log_service.warn("SCRIPT", "未找到可绑定的捕获窗口。")
+            return True
 
         elif kind == "launch_process":
             executable = params.get("executable", "").strip()
