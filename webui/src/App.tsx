@@ -582,21 +582,69 @@ export default function App() {
                 />
               </label>
               <div className="steps">
-                <div className="panel-title">
-                  <span>执行步骤</span>
-                  <div className="step-add">
-                    <select onChange={(event) => event.target.value && addStep(event.target.value)} defaultValue=""><option value="">插入步骤…</option>{stepTemplates.map((template) => <option key={template.id} value={template.id}>{template.hint}</option>)}</select>
-                    {stepTemplates.filter((item) => ["wait_window", "select_capture", "press_chord", "click", "find_template"].includes(item.id)).map((template) => <button type="button" key={template.id} onClick={() => addStep(template.id)}>+ {template.hint}</button>)}
+                <div className="steps-toolbar">
+                  <div className="steps-heading">
+                    <small>FLOW BUILDER</small>
+                    <div>
+                      <h3>执行步骤</h3>
+                      <span>{task.steps.length} 个动作</span>
+                    </div>
                   </div>
+                  <label className="step-add">
+                    <span>添加动作</span>
+                    <select
+                      aria-label="添加执行步骤"
+                      onChange={(event) => {
+                        if (event.target.value) addStep(event.target.value);
+                        event.target.value = "";
+                      }}
+                      defaultValue=""
+                    >
+                      <option value="">选择要插入的步骤…</option>
+                      {stepTemplates.map((template) => (
+                        <option key={template.id} value={template.id}>{template.hint}</option>
+                      ))}
+                    </select>
+                  </label>
                 </div>
+                <div className="step-shortcuts" aria-label="常用步骤">
+                  <span>常用</span>
+                  {stepTemplates.filter((item) => ["wait_window", "select_capture", "press_chord", "click", "find_template"].includes(item.id)).map((template) => (
+                    <button type="button" key={template.id} onClick={() => addStep(template.id)}>+ {template.hint}</button>
+                  ))}
+                </div>
+                <div className="step-list">
                 {task.steps.length ? (
                   task.steps.map((step, index) => (
                     <div className={`step ${dragOverStep === index ? "drop-target" : ""}`} draggable key={step.id} onDragStart={(event) => event.dataTransfer.setData("step-index", String(index))} onDragOver={(event) => { event.preventDefault(); setDragOverStep(index); }} onDragEnd={() => setDragOverStep(null)} onDrop={(event) => { const from = Number(event.dataTransfer.getData("step-index")); if (from !== index) { const steps = [...task.steps]; steps.splice(index, 0, steps.splice(from, 1)[0]); setTask({ ...task, steps }); } setDragOverStep(null); }}>
-                      <span>⋮⋮ {String(index + 1).padStart(2, "0")}</span>
-                      <div className="step-fields"><select value={step.kind} onChange={(event) => setTask({ ...task, steps: task.steps.map((item, i) => i === index ? newStep(event.target.value) : item) })}>{stepTemplates.map((template) => <option key={template.id} value={template.id}>{template.hint}</option>)}</select>{stepTemplate(step.kind).fields.map(([key, label, placeholder]) => <label key={key}>{label}<input value={step.params[key] || ""} placeholder={placeholder} list={key === "process_name" ? "process-suggestions" : undefined} onChange={(event) => setTask({ ...task, steps: task.steps.map((item, i) => i === index ? { ...item, params: { ...item.params, [key]: event.target.value } } : item) })} /></label>)}</div>
+                      <div className="step-rail" aria-label={`步骤 ${index + 1}，拖动可排序`}>
+                        <span className="step-grip" aria-hidden="true">⠿</span>
+                        <b>{String(index + 1).padStart(2, "0")}</b>
+                      </div>
+                      <div className="step-main">
+                        <div className="step-summary">
+                          <strong>{stepTemplate(step.kind).hint}</strong>
+                          <code>{step.kind}</code>
+                        </div>
+                        <div className="step-fields">
+                          <label className="step-kind-field">
+                            <span>动作类型</span>
+                            <select value={step.kind} onChange={(event) => setTask({ ...task, steps: task.steps.map((item, i) => i === index ? newStep(event.target.value) : item) })}>
+                              {stepTemplates.map((template) => <option key={template.id} value={template.id}>{template.hint}</option>)}
+                            </select>
+                          </label>
+                          {stepTemplate(step.kind).fields.map(([key, label, placeholder]) => (
+                            <label key={key}>
+                              <span>{label}</span>
+                              <input value={step.params[key] || ""} placeholder={placeholder} list={key === "process_name" ? "process-suggestions" : undefined} onChange={(event) => setTask({ ...task, steps: task.steps.map((item, i) => i === index ? { ...item, params: { ...item.params, [key]: event.target.value } } : item) })} />
+                            </label>
+                          ))}
+                        </div>
+                      </div>
                       <button
                         type="button"
-                        className="link danger"
+                        className="step-delete"
+                        aria-label={`删除步骤 ${index + 1}`}
                         onClick={() =>
                           setTask({
                             ...task,
@@ -609,8 +657,12 @@ export default function App() {
                     </div>
                   ))
                 ) : (
-                  <p>从右上角选择一个中文动作插入。拖动步骤左侧的手柄即可排序。</p>
+                  <div className="step-empty">
+                    <b>还没有执行步骤</b>
+                    <span>从上方选择一个动作，之后可拖动左侧序号调整顺序。</span>
+                  </div>
                 )}
+                </div>
               </div>
               <datalist id="process-suggestions">{games.filter((game) => game.process_name).map((game) => <option key={game.id} value={game.process_name}>{game.name}</option>)}</datalist>
               <footer>
