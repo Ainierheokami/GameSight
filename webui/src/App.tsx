@@ -96,14 +96,13 @@ type View = "概览" | "游戏" | "脚本" | "任务" | "进程" | "工具" | "�
 const api = async <T,>(url: string, init?: RequestInit) => {
   const r = await fetch(url, init);
   if (!r.ok) {
-    let msg = "";
+    const rawText = await r.text();
+    let msg = rawText;
     try {
-      const errJson = await r.json();
-      msg = errJson.detail || JSON.stringify(errJson);
-    } catch {
-      msg = await r.text();
-    }
-    throw Error(msg);
+      const errJson = JSON.parse(rawText);
+      msg = errJson.detail || (typeof errJson === "string" ? errJson : JSON.stringify(errJson));
+    } catch {}
+    throw Error(msg || `HTTP Error ${r.status}`);
   }
   return r.json() as Promise<T>;
 };
