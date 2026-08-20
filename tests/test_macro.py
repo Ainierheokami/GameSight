@@ -1,4 +1,4 @@
-from gamesight.input.macro import Macro, MacroEvent, MacroRecorder, MacroReplayer
+from gamesight.input.macro import Macro, MacroEvent, MacroRecorder, MacroReplayer, macro_to_task_steps
 class Fake:
     def __init__(self): self.calls=[]
     def key_down(self,x): self.calls.append(("down",x))
@@ -28,3 +28,23 @@ def test_replay_supports_recorded_mouse_wheel():
 
     assert MacroReplayer().play(Macro((MacroEvent(0, "scroll", (0, -2)),)), fake)
     assert fake.calls == [("scroll", 0, -2)]
+
+
+def test_macro_exports_mouse_keyboard_and_relative_delays_as_editable_steps():
+    macro = Macro((
+        MacroEvent(40, "move", (120, 240)),
+        MacroEvent(90, "mouse_down", "left"),
+        MacroEvent(150, "mouse_up", "left"),
+        MacroEvent(220, "scroll", (0, -2)),
+        MacroEvent(300, "key_down", 30),
+        MacroEvent(380, "key_up", 30),
+    ))
+
+    assert macro_to_task_steps(macro) == [
+        "input_move(x=120, y=240, delay_ms=40)",
+        'input_mouse_down(button="left", delay_ms=50)',
+        'input_mouse_up(button="left", delay_ms=60)',
+        "input_scroll(dx=0, dy=-2, delay_ms=70)",
+        "input_key_down(scan_code=30, delay_ms=80)",
+        "input_key_up(scan_code=30, delay_ms=80)",
+    ]

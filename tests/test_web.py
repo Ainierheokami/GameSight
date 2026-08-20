@@ -3,6 +3,7 @@ import cv2
 import numpy as np
 
 from gamesight.osd import OsdRegistry
+from gamesight.input.macro_runtime import MacroRuntime
 from gamesight.profiles import ProfileRegistry
 from gamesight.web import app as web_app
 from gamesight.web.app import app
@@ -97,3 +98,27 @@ def test_macro_status_endpoint_exposes_hotkeys() -> None:
 
     assert response.status_code == 200
     assert response.json()["hotkeys"] == {"record": "F8", "play": "F9", "stop": "F10"}
+
+
+def test_macro_steps_endpoint_exports_the_latest_recording() -> None:
+    original = web_app.macro_runtime
+    runtime = MacroRuntime(controller_factory=lambda: None, install_input_hooks=False)
+    web_app.macro_runtime = runtime
+    try:
+        runtime.start_recording()
+        runtime.record_event("move", (320, 240), force=True)
+        runtime.record_event("scroll", (0, -1))
+        runtime.stop_recording()
+
+        response = client.get("/api/macro/steps")
+
+        assert response.status_code == 200
+        assert response.json() == {
+            "revision": 1,
+            "steps": [
+                "input_move(x=320, y=240, delay_ms=0)",
+                "input_scroll(dx=0, dy=-1, delay_ms=0)",
+            ],
+        }
+    finally:
+        web_app.macro_runtime = original

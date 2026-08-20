@@ -49,3 +49,16 @@ def test_web_stop_discards_its_trailing_mouse_click() -> None:
     macro = runtime.stop_recording(discard_control_click=True)
 
     assert [event.kind for event in macro.events] == ["key_down", "key_up"]
+
+
+def test_recording_revision_changes_only_after_a_completed_recording() -> None:
+    runtime = MacroRuntime(controller_factory=FakeController, install_input_hooks=False)
+
+    assert runtime.status().revision == 0
+    runtime.start_recording()
+    assert runtime.status().revision == 0
+    runtime.record_event("move", (50, 60), force=True)
+    runtime.stop_recording()
+
+    assert runtime.status().revision == 1
+    assert runtime.task_steps()[0].startswith("input_move(")
