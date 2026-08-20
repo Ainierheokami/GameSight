@@ -734,16 +734,19 @@ export default function App() {
   const saveGame = async (e: FormEvent) => {
     e.preventDefault();
     try {
-      await api("/api/games", {
+      const res = await api<{ game: Game }>("/api/games", {
         method: "PUT",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify(game),
       });
-      if (game.id) localStorage.setItem("gamesight_active_game_id", game.id);
+      if (res?.game?.id) {
+        setGame(res.game);
+        localStorage.setItem("gamesight_active_game_id", res.game.id);
+      }
       await refresh();
-      setNote(`已保存游戏「${game.name}」。`);
-    } catch {
-      setNote("保存失败：请检查游戏 ID、进程名和启动设置。");
+      setNote(`已保存游戏「${game.name || res?.game?.id}」。`);
+    } catch (err: any) {
+      setNote(`保存失败: ${err?.message || "请检查游戏配置"}`);
     }
   };
 
@@ -754,14 +757,17 @@ export default function App() {
         ...toApiScript(script),
         game_id: script.scope === "global" ? "" : script.game_id || games[0]?.id || "",
       };
-      await api("/api/scripts", {
+      const res = await api<{ script: ApiScript }>("/api/scripts", {
         method: "PUT",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify(payload),
       });
-      if (script.id) localStorage.setItem("gamesight_active_script_id", script.id);
+      if (res?.script?.id) {
+        setScript(fromApiScript(res.script));
+        localStorage.setItem("gamesight_active_script_id", res.script.id);
+      }
       await refresh();
-      setNote(`已保存脚本「${script.name}」。`);
+      setNote(`已保存脚本「${script.name || res?.script?.id}」。`);
     } catch (err: any) {
       setNote(`保存失败: ${err?.message || "请检查脚本 ID 和所属游戏"}`);
     }
@@ -778,14 +784,17 @@ export default function App() {
           return { script_id: s.script_id, enabled: s.enabled !== false };
         }),
       };
-      await api("/api/tasks", {
+      const res = await api<{ task: ApiTask }>("/api/tasks", {
         method: "PUT",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify(payload),
       });
-      if (task.id) localStorage.setItem("gamesight_active_task_id", task.id);
+      if (res?.task?.id) {
+        setTask(res.task);
+        localStorage.setItem("gamesight_active_task_id", res.task.id);
+      }
       await refresh();
-      setNote(`已保存任务「${task.name}」。`);
+      setNote(`已保存任务「${task.name || res?.task?.id}」。`);
     } catch (err: any) {
       setNote(`保存失败: ${err?.message || "请检查任务 ID 与关联游戏"}`);
     }
@@ -1392,7 +1401,7 @@ export default function App() {
               </div>
               <div className="form-grid">
                 <label>
-                  游戏 ID
+                  游戏 ID (可选)
                   <input
                     value={game.id}
                     onChange={(e) => {
@@ -1408,7 +1417,7 @@ export default function App() {
                       }
                       setGame({ ...game, id: newId, assets_dir: newAssets, process_name: newProcess });
                     }}
-                    placeholder="StarRail"
+                    placeholder="留空自动生成 (如 game_01)"
                   />
                 </label>
                 <label>
@@ -1585,11 +1594,11 @@ export default function App() {
               <div className="form-grid">
                 <label>脚本分类<select value={script.scope} onChange={(e) => setScript({ ...script, scope: e.target.value as Script["scope"], game_id: e.target.value === "global" ? "" : games[0]?.id || "" })}><option value="global">通用脚本（不绑定游戏）</option><option value="game">游戏专用脚本</option></select></label>
                 <label>
-                  脚本 ID
+                  脚本 ID (可选)
                   <input
                     value={script.id}
                     onChange={(e) => setScript({ ...script, id: e.target.value })}
-                    placeholder="open-game"
+                    placeholder="留空自动生成 (如 starrail_script_01)"
                   />
                 </label>
                 {script.scope === "game" && <label>
@@ -2035,11 +2044,11 @@ export default function App() {
               <div className="form-grid">
                 <label>任务分类<select value={task.scope} onChange={(e) => setTask({ ...task, scope: e.target.value as Task["scope"], game_id: e.target.value === "global" ? "" : games[0]?.id || "" })}><option value="global">通用任务（不绑定游戏）</option><option value="game">游戏专用任务</option></select></label>
                 <label>
-                  任务 ID
+                  任务 ID (可选)
                   <input
                     value={task.id}
                     onChange={(e) => setTask({ ...task, id: e.target.value })}
-                    placeholder="daily-reward"
+                    placeholder="留空自动生成 (如 starrail_task_01)"
                   />
                 </label>
                 {task.scope === "game" && <label>

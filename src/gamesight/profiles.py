@@ -194,7 +194,14 @@ class ProfileRegistry:
                     )
 
     def upsert_game(self, profile: GameProfile) -> GameProfile:
-        normalized_id = self._validate_id(profile.id, "Game")
+        existing = {item.id for item in self.games()}
+        if not profile.id.strip():
+            clean_name = re.sub(r"[^a-zA-Z0-9_-]+", "", profile.name.strip()).lower()
+            prefix = f"game_{clean_name}" if clean_name else "game"
+            normalized_id = _generate_sequential_id(prefix, existing)
+        else:
+            normalized_id = self._validate_id(profile.id, "Game")
+
         name = profile.name.strip()
         if not name:
             raise ValueError("Game name cannot be empty")
@@ -230,7 +237,6 @@ class ProfileRegistry:
         self._write(self.games_path, "games", games)
 
     def upsert_script(self, profile: ScriptProfile) -> ScriptProfile:
-        normalized_id = self._validate_id(profile.id, "Script")
         scope = profile.scope if profile.scope in {"global", "game"} else "game"
         game_id = ""
         if scope == "game":
@@ -239,6 +245,13 @@ class ProfileRegistry:
             if raw_gid.lower() not in existing_games:
                 raise ValueError(f"Unknown game id: {raw_gid}")
             game_id = existing_games[raw_gid.lower()]
+
+        existing = {item.id for item in self.scripts()}
+        if not profile.id.strip():
+            prefix = f"{game_id}_script" if game_id else "global_script"
+            normalized_id = _generate_sequential_id(prefix, existing)
+        else:
+            normalized_id = self._validate_id(profile.id, "Script")
 
         name = profile.name.strip()
         if not name:
@@ -262,7 +275,6 @@ class ProfileRegistry:
         self._write(self.scripts_path, "scripts", scripts)
 
     def upsert_task(self, profile: TaskProfile) -> TaskProfile:
-        normalized_id = self._validate_id(profile.id, "Task")
         scope = profile.scope if profile.scope in {"global", "game"} else "game"
         game_id = ""
         if scope == "game":
@@ -271,6 +283,13 @@ class ProfileRegistry:
             if raw_gid.lower() not in existing_games:
                 raise ValueError(f"Unknown game id: {raw_gid}")
             game_id = existing_games[raw_gid.lower()]
+
+        existing = {item.id for item in self.tasks()}
+        if not profile.id.strip():
+            prefix = f"{game_id}_task" if game_id else "global_task"
+            normalized_id = _generate_sequential_id(prefix, existing)
+        else:
+            normalized_id = self._validate_id(profile.id, "Task")
 
         name = profile.name.strip()
         if not name:
@@ -306,12 +325,10 @@ class ProfileRegistry:
     def _validate_id(value: str, kind: str) -> str:
         raw = (value or "").strip().lower()
         if not raw:
-            import time
-            return f"{kind.lower()}_{int(time.time() * 1000) % 1000000}"
+            return ""
         clean = re.sub(r"[^a-z0-9_-]+", "-", raw).strip("-")
         if not clean:
-            import time
-            return f"{kind.lower()}_{int(time.time() * 1000) % 1000000}"
+            return ""
         if not clean[0].isalnum():
             clean = f"id_{clean}"
         return clean
