@@ -25,7 +25,14 @@ type ApiScript = {
 type Step = { id: string; kind: string; params: Record<string, string> };
 type Script = Omit<ApiScript, "steps"> & { steps: Step[] };
 
-export type PipelineStepItem = {
+export type ToastItem = {
+  id: string;
+  type: "success" | "error" | "warn" | "info";
+  title: string;
+  description?: string;
+};
+
+type PipelineStepItem = {
   script_id: string;
   enabled: boolean;
 };
@@ -576,6 +583,35 @@ export default function App() {
   const [games, setGames] = useState<Game[]>([]);
   const [scripts, setScripts] = useState<Script[]>([]);
   const [script, setScript] = useState<Script>(blankScript());
+  const [toasts, setToasts] = useState<ToastItem[]>([]);
+  const scrollVelocityRef = useRef<number>(0);
+
+  const showToast = (title: string, type: ToastItem["type"] = "success", description?: string) => {
+    const id = `${Date.now()}-${Math.random()}`;
+    setToasts((prev) => [...prev.slice(-3), { id, type, title, description }]);
+    setTimeout(() => {
+      setToasts((prev) => prev.filter((t) => t.id !== id));
+    }, 2800);
+  };
+
+  // 拖拽边缘自动滚动引擎
+  useEffect(() => {
+    let animId: number;
+    const stepScroll = () => {
+      if (scrollVelocityRef.current !== 0) {
+        window.scrollBy(0, scrollVelocityRef.current);
+        const editorForm = document.querySelector(".editor form") as HTMLElement;
+        if (editorForm) {
+          editorForm.scrollTop += scrollVelocityRef.current;
+        }
+      }
+      animId = requestAnimationFrame(stepScroll);
+    };
+    animId = requestAnimationFrame(stepScroll);
+    return () => cancelAnimationFrame(animId);
+  }, []);
+
+
   const stepElementsRef = useRef<Map<string, HTMLElement>>(new Map());
   const stepPositionsRef = useRef<Map<string, number>>(new Map());
 
@@ -656,6 +692,42 @@ export default function App() {
   const [runningStepDebugIndex, setRunningStepDebugIndex] = useState<number | null>(null);
   const [inlineAddIndex, setInlineAddIndex] = useState<number | null>(null);
   const [draggingStep, setDraggingStep] = useState<number | null>(null);
+
+  useEffect(() => {
+    const handleGlobalDragOver = (e: DragEvent) => {
+      if (draggingStep === null && !dragSourceId.current) {
+        scrollVelocityRef.current = 0;
+        return;
+      }
+      const EDGE_THRESHOLD = 90;
+      const MAX_SPEED = 18;
+      const clientY = e.clientY;
+      const vh = window.innerHeight;
+
+      if (clientY < EDGE_THRESHOLD) {
+        const ratio = 1 - clientY / EDGE_THRESHOLD;
+        scrollVelocityRef.current = -Math.max(4, ratio * MAX_SPEED);
+      } else if (clientY > vh - EDGE_THRESHOLD) {
+        const ratio = 1 - (vh - clientY) / EDGE_THRESHOLD;
+        scrollVelocityRef.current = Math.max(4, ratio * MAX_SPEED);
+      } else {
+        scrollVelocityRef.current = 0;
+      }
+    };
+
+    const handleGlobalDragEnd = () => {
+      scrollVelocityRef.current = 0;
+    };
+
+    window.addEventListener("dragover", handleGlobalDragOver);
+    window.addEventListener("dragend", handleGlobalDragEnd);
+    window.addEventListener("drop", handleGlobalDragEnd);
+    return () => {
+      window.removeEventListener("dragover", handleGlobalDragOver);
+      window.removeEventListener("dragend", handleGlobalDragEnd);
+      window.removeEventListener("drop", handleGlobalDragEnd);
+    };
+  }, [draggingStep]);
   const [macroStatus, setMacroStatus] = useState<MacroStatus>(emptyMacroStatus);
   const [logs, setLogs] = useState<LogItem[]>([]);
   const [logCategory, setLogCategory] = useState<string>("ALL");
@@ -906,8 +978,10 @@ export default function App() {
       }
       await refresh();
       setNote(`已保存游戏「${game.name || res?.game?.id}」。`);
+      showToast(`游戏「${game.name || res?.game?.id}」已保存`, "success");
     } catch (err: any) {
       setNote(`保存失败: ${err?.message || "请检查游戏配置"}`);
+      showToast("保存游戏失败", "error", err?.message);
     }
   };
 
@@ -929,8 +1003,10 @@ export default function App() {
       }
       await refresh();
       setNote(`已保存脚本「${script.name || res?.script?.id}」。`);
+      showToast(`脚本「${script.name || res?.script?.id}」已保存`, "success");
     } catch (err: any) {
       setNote(`保存失败: ${err?.message || "请检查脚本 ID 和所属游戏"}`);
+      showToast("保存脚本失败", "error", err?.message);
     }
   };
 
@@ -956,8 +1032,10 @@ export default function App() {
       }
       await refresh();
       setNote(`已保存任务「${task.name || res?.task?.id}」。`);
+      showToast(`任务「${task.name || res?.task?.id}」已保存`, "success");
     } catch (err: any) {
       setNote(`保存失败: ${err?.message || "请检查任务 ID 与关联游戏"}`);
+      showToast("保存任务失败", "error", err?.message);
     }
   };
 
@@ -1087,11 +1165,14 @@ export default function App() {
       });
       if (res.success) {
         setNote(`✅ 本步动作执行成功: ${expr}`);
+        showToast("本步动作执行成功", "success", expr);
       } else {
         setNote(`⚠️ 本步动作执行未完成: ${expr}`);
+        showToast("本步动作执行未完成", "warn", expr);
       }
     } catch (e: any) {
       setNote(`❌ 本步动作执行失败: ${e?.message || String(e)}`);
+      showToast("本步动作执行失败", "error", e?.message || String(e));
     } finally {
       setRunningStepDebugIndex(null);
     }
@@ -1110,6 +1191,7 @@ export default function App() {
     steps.splice(index + 1, 0, cloned);
     setScript({ ...script, steps });
     setNote(`已复制动作「${stepTemplate(target.kind).hint}」。`);
+    showToast(`已复制动作「${stepTemplate(target.kind).hint}」`, "success");
   };
 
   const loadAssets = async (gameId: string) => {
@@ -3488,6 +3570,31 @@ export default function App() {
           </div>
         )}
       </section>
+      {/* 全局浮动轻量 Toast 通知气泡 */}
+      <aside className="toast-container" aria-live="polite" aria-atomic="true">
+        {toasts.map((t) => (
+          <div key={t.id} className={`toast-item ${t.type}`} role="alert">
+            <span className="toast-icon" aria-hidden="true">
+              {t.type === "success" && "✓"}
+              {t.type === "error" && "✕"}
+              {t.type === "warn" && "!"}
+              {t.type === "info" && "ℹ"}
+            </span>
+            <div className="toast-text">
+              <strong>{t.title}</strong>
+              {t.description && <span>{t.description}</span>}
+            </div>
+            <button
+              type="button"
+              className="toast-close"
+              aria-label="关闭通知"
+              onClick={() => setToasts((prev) => prev.filter((item) => item.id !== t.id))}
+            >
+              ✕
+            </button>
+          </div>
+        ))}
+      </aside>
     </main>
   );
 }
