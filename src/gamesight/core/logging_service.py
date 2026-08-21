@@ -66,7 +66,19 @@ class LogService:
             if len(self._entries) > self._max_entries:
                 self._entries.pop(0)
             callbacks = list(self._listeners)
-            print(f"[{entry.timestamp}] [{entry.level:<5}] [{entry.category}] {entry.message}", flush=True)
+            
+            # 终端控制台彩色输出
+            level_colors = {
+                "INFO": "\033[92m",   # 亮绿
+                "WARN": "\033[93m",   # 亮黄
+                "ERROR": "\033[91m",  # 亮红
+                "DEBUG": "\033[90m",  # 灰色
+            }
+            c_lvl = level_colors.get(entry.level, "")
+            c_cat = "\033[96m"  # 亮青
+            c_time = "\033[90m" # 灰
+            c_rst = "\033[0m"   # 重置
+            print(f"{c_time}[{entry.timestamp}]{c_rst} [{c_lvl}{entry.level:<5}{c_rst}] [{c_cat}{entry.category}{c_rst}] {entry.message}", flush=True)
 
         for cb in callbacks:
             try:

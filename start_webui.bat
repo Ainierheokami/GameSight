@@ -22,6 +22,10 @@ if errorlevel 1 (
 )
 
 set "PYTHONPATH=%~dp0src;%PYTHONPATH%"
+set "PYTHONIOENCODING=utf-8"
+set "FORCE_COLOR=1"
+set "CLICOLOR_FORCE=1"
+set "PYTHONUNBUFFERED=1"
 
 echo ===================================================
 echo             GameSight 本地自动化控制台

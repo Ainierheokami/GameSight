@@ -732,6 +732,10 @@ def save_osd_target(request: OsdTargetRequest) -> dict[str, object]:
 def run() -> None:
     """Launch the console on localhost only."""
 
+    from gamesight import enable_windows_ansi_support
+
+    enable_windows_ansi_support()
+
     uvicorn.run(
         "gamesight.web.app:app",
         host="127.0.0.1",
@@ -739,8 +743,10 @@ def run() -> None:
         reload=False,
         access_log=False,
         log_level="debug",
+        use_colors=True,
     )
 
 
 if __name__ == "__main__":
     run()
+
