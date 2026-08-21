@@ -1238,6 +1238,7 @@ class ScriptRunner:
             from gamesight.vision.template import TemplateMatcher
             raw_path = params.get("path", "").strip()
             confidence = float(params.get("confidence", "0.85"))
+            timeout = max(0.0, float(params.get("timeout", "0.0")))
             then_script_id = params.get("then_script", "").strip()
             else_script_id = params.get("else_script", "").strip()
 
@@ -1245,15 +1246,30 @@ class ScriptRunner:
             if not candidate_p or not candidate_p.is_file():
                 raise FileNotFoundError(f"条件判断图像素材文件不存在: {raw_path}")
 
-            frame = None
-            if self._capture_manager:
-                frame = self._capture_manager.latest_frame()
-            if frame is None:
-                from gamesight.core.capture import capture_screen
-                frame = capture_screen()
-
             matcher = TemplateMatcher()
-            is_matched, score, _, _ = matcher.locate_detailed(frame, candidate_p, threshold=confidence)
+            start_t = time.monotonic()
+            is_matched = False
+            score = 0.0
+
+            while True:
+                if evt.is_set():
+                    return False
+                frame = None
+                if self._capture_manager:
+                    frame = self._capture_manager.latest_frame()
+                if frame is None:
+                    from gamesight.core.capture import capture_screen
+                    frame = capture_screen()
+
+                is_matched, score, _, _ = matcher.locate_detailed(frame, candidate_p, threshold=confidence)
+                if kind == "if_template" and is_matched:
+                    break
+                if kind == "if_not_template" and not is_matched:
+                    break
+                if timeout <= 0.0 or (time.monotonic() - start_t) >= timeout:
+                    break
+                time.sleep(0.08)
+
             condition_met = is_matched if kind == "if_template" else (not is_matched)
             tmpl_detail = {
                 "template_name": candidate_p.name,
@@ -1261,9 +1277,10 @@ class ScriptRunner:
                 "game_id": getattr(game, "id", "") if game else "",
             }
 
+            timeout_str = f", 等待超时: {timeout}s" if timeout > 0 else ""
             log_service.info(
                 "SCRIPT",
-                f"🔀 条件判断 [{kind}] 素材「{candidate_p.name}」(相似度: {score:.3f}, 阈值: {confidence:.2f}) -> 判断结果: {'【成立】' if condition_met else '【不成立】'}",
+                f"🔀 条件判断 [{kind}] 素材「{candidate_p.name}」(相似度: {score:.3f}, 阈值: {confidence:.2f}{timeout_str}) -> 判断结果: {'【成立】' if condition_met else '【不成立】'}",
                 tmpl_detail,
             )
 
@@ -1291,6 +1308,7 @@ class ScriptRunner:
             target_id = params.get("script_id", params.get("id", "")).strip()
             max_iter = max(1, int(params.get("max_iterations", params.get("max_iter", "20"))))
             interval = max(0.0, float(params.get("interval_seconds", params.get("interval", "1.0"))))
+            timeout = max(0.0, float(params.get("timeout", "60.0")))
 
             candidate_p = _resolve_template_path(raw_path, game=game, profile_registry=self._profile_registry)
             if not candidate_p or not candidate_p.is_file():
@@ -1312,13 +1330,18 @@ class ScriptRunner:
             }
             log_service.info(
                 "SCRIPT",
-                f"🔄 开始条件循环 [{kind}]「{candidate_p.name}」-> 执行「{target_script.name}」(最大保底: {max_iter} 次)",
+                f"🔄 开始条件循环 [{kind}]「{candidate_p.name}」-> 执行「{target_script.name}」(最大保底: {max_iter} 次, 超时: {timeout}s)",
                 tmpl_detail,
             )
 
+            start_t = time.monotonic()
             for iter_i in range(max_iter):
                 if evt.is_set():
                     return False
+                if timeout > 0.0 and (time.monotonic() - start_t) >= timeout:
+                    log_service.warn("SCRIPT", f"🔄 循环超时: 已达最大超时限制 ({timeout:.1f}秒)，安全终止循环")
+                    break
+
                 frame = None
                 if self._capture_manager:
                     frame = self._capture_manager.latest_frame()

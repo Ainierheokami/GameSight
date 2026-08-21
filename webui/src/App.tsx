@@ -375,6 +375,7 @@ const stepTemplates = [
     fields: [
       ["path", "识别素材", "games/<游戏>/assets/button.png"],
       ["confidence", "相似度阈值", "0.85"],
+      ["timeout", "等待超时(秒)", "0"],
       ["then_script", "命中执行脚本", "选择素材命中时执行的脚本"],
       ["else_script", "未命中执行(可选)", "留空则不执行额外动作"],
     ],
@@ -386,6 +387,7 @@ const stepTemplates = [
     fields: [
       ["path", "识别素材", "games/<游戏>/assets/button.png"],
       ["confidence", "相似度阈值", "0.85"],
+      ["timeout", "等待超时(秒)", "0"],
       ["then_script", "未命中执行脚本", "选择素材不存在时执行的脚本"],
       ["else_script", "命中执行(可选)", "留空则不执行额外动作"],
     ],
@@ -397,6 +399,7 @@ const stepTemplates = [
     fields: [
       ["path", "识别素材", "games/<游戏>/assets/button.png"],
       ["confidence", "相似度阈值", "0.85"],
+      ["timeout", "循环超时(秒)", "60"],
       ["script_id", "循环执行脚本", "选择每次循环调用的脚本"],
       ["max_iterations", "最大保底次数", "20"],
       ["interval_seconds", "检查间隔(秒)", "1.0"],
@@ -409,6 +412,7 @@ const stepTemplates = [
     fields: [
       ["path", "识别素材", "games/<游戏>/assets/button.png"],
       ["confidence", "相似度阈值", "0.85"],
+      ["timeout", "循环超时(秒)", "60"],
       ["script_id", "循环执行脚本", "选择每次循环调用的脚本"],
       ["max_iterations", "最大保底次数", "20"],
       ["interval_seconds", "检查间隔(秒)", "1.0"],
