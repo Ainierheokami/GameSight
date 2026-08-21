@@ -1942,7 +1942,31 @@ export default function App() {
                     <span className="macro-breakdown">实时计数：移动 {macroStatus.event_counts.move} · 点击 {macroStatus.event_counts.click} · 滚轮 {macroStatus.event_counts.scroll} · 键盘 {macroStatus.event_counts.key}</span>
                   </>}</p>
                 </section>
-                <div className="step-list">
+                <div
+                  className="step-list"
+                  onDragOver={(event) => {
+                    event.preventDefault();
+                    event.dataTransfer.dropEffect = event.altKey ? "copy" : "move";
+                  }}
+                  onDrop={(event) => {
+                    event.preventDefault();
+                    const draggedId = dragSourceId.current || event.dataTransfer.getData("text/plain");
+                    if (!draggedId) return;
+                    snapshotStepPositions();
+                    const steps = [...script.steps];
+                    const from = steps.findIndex((item) => item.id === draggedId);
+                    if (from >= 0 && dropInsertIndex === null) {
+                      // 兜底拖到末尾
+                      const [moved] = steps.splice(from, 1);
+                      steps.push(moved);
+                      setScript({ ...script, steps });
+                    }
+                    dragSourceId.current = null;
+                    setDropInsertIndex(null);
+                    setDropInsertSide(null);
+                    setDraggingStep(null);
+                  }}
+                >
                 {/* 顶部首行就地插入点 */}
                 <div className={`inline-step-inserter top-inserter ${inlineAddIndex === 0 ? "active" : ""}`}>
                   <button
@@ -2003,6 +2027,67 @@ export default function App() {
                         else stepElementsRef.current.delete(step.id);
                       }}
                       className={`step-card-wrapper ${shiftClass}`}
+                      onDragOver={(event) => {
+                        event.preventDefault();
+                        event.stopPropagation();
+                        const isCopy = event.altKey;
+                        event.dataTransfer.dropEffect = isCopy ? "copy" : "move";
+                        const rect = event.currentTarget.getBoundingClientRect();
+                        const isTopHalf = event.clientY < rect.top + rect.height / 2;
+                        setDropInsertIndex(index);
+                        setDropInsertSide(isTopHalf ? "top" : "bottom");
+                      }}
+                      onDragLeave={(event) => {
+                        // 仅当真正离开当前 wrapper 时才清除（防止子元素抖动）
+                        const rect = event.currentTarget.getBoundingClientRect();
+                        if (
+                          event.clientY < rect.top ||
+                          event.clientY >= rect.bottom ||
+                          event.clientX < rect.left ||
+                          event.clientX >= rect.right
+                        ) {
+                          if (dropInsertIndex === index) {
+                            setDropInsertIndex(null);
+                            setDropInsertSide(null);
+                          }
+                        }
+                      }}
+                      onDrop={(event) => {
+                        event.preventDefault();
+                        event.stopPropagation();
+                        snapshotStepPositions();
+                        const draggedId = dragSourceId.current || event.dataTransfer.getData("text/plain");
+                        const steps = [...script.steps];
+                        const from = steps.findIndex((item) => item.id === draggedId);
+                        const isCopy = event.altKey;
+
+                        if (from >= 0) {
+                          let targetIndex = dropInsertSide === "top" ? index : index + 1;
+                          if (isCopy) {
+                            // 按住 Alt 键复制
+                            const original = steps[from];
+                            const cloned: Step = {
+                              id: `${Date.now()}-${Math.random()}`,
+                              kind: original.kind,
+                              params: { ...original.params },
+                            };
+                            steps.splice(targetIndex, 0, cloned);
+                            setScript({ ...script, steps });
+                            setNote(`已通过 Alt 拖拽复制动作「${stepTemplate(original.kind).hint}」。`);
+                          } else {
+                            // 普通移动
+                            const [moved] = steps.splice(from, 1);
+                            if (from < targetIndex) targetIndex -= 1;
+                            targetIndex = Math.max(0, Math.min(steps.length, targetIndex));
+                            steps.splice(targetIndex, 0, moved);
+                            setScript({ ...script, steps });
+                          }
+                        }
+                        dragSourceId.current = null;
+                        setDropInsertIndex(null);
+                        setDropInsertSide(null);
+                        setDraggingStep(null);
+                      }}
                     >
                       {/* 精致极简插入指示线 (上方插入) */}
                       {isDragOverThis && dropInsertSide === "top" && (
@@ -2011,60 +2096,6 @@ export default function App() {
 
                       <div
                         className={`step ${step.kind.startsWith("input_") ? "recorded-input-step" : ""} ${stepTemplate(step.kind).category === "流程控制" ? "flow-control-step" : ""} ${draggingStep === index ? "dragging" : ""} ${isCurrentStep ? "step-running" : ""} ${isCompletedStep ? "step-done" : ""} ${isFailedStep ? "step-failed" : ""}`}
-                        onDragOver={(event) => {
-                          event.preventDefault();
-                          const isCopy = event.altKey;
-                          event.dataTransfer.dropEffect = isCopy ? "copy" : "move";
-                          const rect = event.currentTarget.getBoundingClientRect();
-                          const isTopHalf = event.clientY < rect.top + rect.height / 2;
-                          setDropInsertIndex(index);
-                          setDropInsertSide(isTopHalf ? "top" : "bottom");
-                        }}
-                        onDragEnd={() => {
-                          dragSourceId.current = null;
-                          setDropInsertIndex(null);
-                          setDropInsertSide(null);
-                          setDraggingStep(null);
-                        }}
-                        onDrop={(event) => {
-                          event.preventDefault();
-                          snapshotStepPositions();
-                          const draggedId = dragSourceId.current || event.dataTransfer.getData("text/plain");
-                          const steps = [...script.steps];
-                          const from = steps.findIndex((item) => item.id === draggedId);
-                          const isCopy = event.altKey;
-
-                          if (from >= 0) {
-                            let targetIndex = dropInsertSide === "top" ? index : index + 1;
-                            if (isCopy) {
-                              // 按住 Alt 键复制
-                              const original = steps[from];
-                              const cloned: Step = {
-                                id: `${Date.now()}-${Math.random()}`,
-                                kind: original.kind,
-                                params: { ...original.params },
-                              };
-                              if (from < targetIndex) {
-                                steps.splice(targetIndex, 0, cloned);
-                              } else {
-                                steps.splice(targetIndex, 0, cloned);
-                              }
-                              setScript({ ...script, steps });
-                              setNote(`已通过 Alt 拖拽复制动作「${stepTemplate(original.kind).hint}」。`);
-                            } else {
-                              // 普通移动
-                              const [moved] = steps.splice(from, 1);
-                              if (from < targetIndex) targetIndex -= 1;
-                              targetIndex = Math.max(0, Math.min(steps.length, targetIndex));
-                              steps.splice(targetIndex, 0, moved);
-                              setScript({ ...script, steps });
-                            }
-                          }
-                          dragSourceId.current = null;
-                          setDropInsertIndex(null);
-                          setDropInsertSide(null);
-                          setDraggingStep(null);
-                        }}
                       >
                         <div
                           className="step-rail"
