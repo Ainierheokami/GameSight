@@ -255,10 +255,12 @@ def _find_window_by_process(process_name: str, window_title: str = "") -> int | 
     title_pattern = window_title.strip().lower() if window_title else ""
     found_hwnd: int | None = None
 
-    @ctypes.WINFUNCTYPE(ctypes.c_bool, ctypes.c_int, ctypes.c_int)
-    def enum_proc(hwnd: int, _: int) -> bool:
+    callback_type = ctypes.WINFUNCTYPE(ctypes.c_bool, ctypes.c_void_p, ctypes.c_void_p)
+
+    def enum_proc(hwnd_ptr: int, _: int) -> bool:
         nonlocal found_hwnd
-        if not user32.IsWindowVisible(hwnd):
+        hwnd = int(hwnd_ptr) if hwnd_ptr else 0
+        if not hwnd or not user32.IsWindowVisible(hwnd):
             return True
         length = user32.GetWindowTextLengthW(hwnd)
         if length == 0:
@@ -272,7 +274,7 @@ def _find_window_by_process(process_name: str, window_title: str = "") -> int | 
             found_hwnd = hwnd
             return False
 
-        pid = ctypes.c_ulong()
+        pid = wintypes.DWORD()
         user32.GetWindowThreadProcessId(hwnd, ctypes.byref(pid))
         if pid.value == 0:
             return True
@@ -283,7 +285,7 @@ def _find_window_by_process(process_name: str, window_title: str = "") -> int | 
             if h_proc:
                 try:
                     buf = ctypes.create_unicode_buffer(1024)
-                    size = ctypes.c_ulong(1024)
+                    size = wintypes.DWORD(len(buf))
                     if hasattr(kernel32, "QueryFullProcessImageNameW") and kernel32.QueryFullProcessImageNameW(h_proc, 0, buf, ctypes.byref(size)):
                         exe_path = buf.value.replace("\\", "/").lower()
                         exe_name = exe_path.split("/")[-1]
@@ -295,8 +297,9 @@ def _find_window_by_process(process_name: str, window_title: str = "") -> int | 
                 break
         return True
 
+    cb = callback_type(enum_proc)
     try:
-        user32.EnumWindows(enum_proc, 0)
+        user32.EnumWindows(cb, 0)
     except Exception:
         pass
     return found_hwnd
