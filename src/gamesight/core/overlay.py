@@ -157,12 +157,30 @@ class LogOverlay:
 
     @staticmethod
     def _format_line(message: str, *, now: datetime | None = None) -> str:
-        """Ensure every HUD row has a compact timestamp and level."""
-
-        if re.match(r"^\d{2}:\d{2}:\d{2}\s+\|\s+[A-Z]+\s+\|", message):
-            return message
+        """Ensure every HUD row has a compact timestamp and level without duplication."""
         timestamp = (now or datetime.now()).strftime("%H:%M:%S")
-        return f"{timestamp} | INFO  | {message}"
+        clean = message.strip()
+
+        # 1. 已经包含时间戳与等级： "HH:MM:SS | LEVEL | message"
+        m1 = re.match(r"^(\d{2}:\d{2}:\d{2})\s+\|\s+([A-Z]+)\s+\|\s*(.*)$", clean)
+        if m1:
+            t_str, lvl_str, body = m1.groups()
+            return f"{t_str} | {lvl_str:<5} | {body}"
+
+        # 2. 包含等级但没有时间戳： "LEVEL | message"
+        m2 = re.match(r"^([A-Z]{3,5})\s*\|\s*(.*)$", clean)
+        if m2:
+            lvl_str, body = m2.groups()
+            return f"{timestamp} | {lvl_str:<5} | {body}"
+
+        # 3. 包含方括号等级： "[LEVEL] message"
+        m3 = re.match(r"^\[([A-Z]+)\]\s*(.*)$", clean)
+        if m3:
+            lvl_str, body = m3.groups()
+            return f"{timestamp} | {lvl_str:<5} | {body}"
+
+        # 4. 普通纯文本
+        return f"{timestamp} | INFO  | {clean}"
 
     def _run(self) -> None:
         self._hwnd = self._create_native_window()

@@ -16,6 +16,9 @@ def test_overlay_formats_legacy_input_audit_record() -> None:
 def test_overlay_adds_timestamp_and_keeps_structured_log_line() -> None:
     assert LogOverlay._format_line("HUD attached", now=datetime(2026, 8, 20, 12, 34, 56)) == "12:34:56 | INFO  | HUD attached"
     assert LogOverlay._format_line("12:34:56 | ERROR | capture failed") == "12:34:56 | ERROR | capture failed"
+    assert LogOverlay._format_line("WARN  | 找图超时", now=datetime(2026, 8, 20, 12, 34, 56)) == "12:34:56 | WARN  | 找图超时"
+    assert LogOverlay._format_line("[ERROR] 执行失败", now=datetime(2026, 8, 20, 12, 34, 56)) == "12:34:56 | ERROR | 执行失败"
+
 
 
 def test_detach_hides_an_existing_hud_window(monkeypatch) -> None:
