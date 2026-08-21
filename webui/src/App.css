@@ -2977,3 +2977,184 @@ textarea {
   from { opacity: 0; transform: scale(0.95); }
   to { opacity: 1; transform: scale(1); }
 }
+
+
+/* ========== 动作卡片多选、框选与右键菜单样式 ========== */
+
+/* 选中状态的高亮卡片 */
+.step-card-wrapper.selected-step-wrapper .step {
+  border-color: #38bdf8 !important;
+  background: rgba(56, 189, 248, 0.08) !important;
+  box-shadow: 0 0 0 1px rgba(56, 189, 248, 0.4), 0 4px 16px rgba(56, 189, 248, 0.12) !important;
+}
+
+.step-card-wrapper.selected-step-wrapper .step-rail {
+  background: rgba(56, 189, 248, 0.22) !important;
+  color: #38bdf8 !important;
+}
+
+.step-card-wrapper.selected-step-wrapper .step-rail b {
+  color: #38bdf8 !important;
+  font-weight: 700 !important;
+}
+
+/* 批量操作顶部悬浮条 */
+.selection-action-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 8px 16px;
+  margin-bottom: 12px;
+  background: linear-gradient(135deg, rgba(15, 23, 42, 0.95), rgba(30, 41, 59, 0.95));
+  border: 1px solid #38bdf8;
+  border-radius: 8px;
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.35), 0 0 12px rgba(56, 189, 248, 0.2);
+  animation: banner-slide-down 0.18s cubic-bezier(0.16, 1, 0.3, 1);
+  z-index: 10;
+}
+
+.selection-info {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.selection-count {
+  font-size: 13px;
+  color: #f1f5f9;
+}
+
+.selection-count strong {
+  color: #38bdf8;
+  font-size: 14px;
+}
+
+.selection-tip {
+  font-size: 11px;
+  color: #94a3b8;
+}
+
+.selection-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.selection-actions .btn-sm {
+  padding: 4px 10px !important;
+  font-size: 12px !important;
+  border-radius: 5px !important;
+}
+
+/* 鼠标拖拽框选矩形 (Marquee Box) */
+.marquee-selection-box {
+  position: fixed;
+  border: 1px dashed #38bdf8;
+  background: rgba(56, 189, 248, 0.15);
+  pointer-events: none;
+  z-index: 9999;
+  border-radius: 4px;
+  box-shadow: 0 0 10px rgba(56, 189, 248, 0.25);
+}
+
+/* 右键悬浮上下文菜单 (Context Menu) */
+.step-context-menu {
+  position: fixed;
+  z-index: 10000;
+  min-width: 190px;
+  background: rgba(15, 23, 42, 0.96);
+  backdrop-filter: blur(16px);
+  -webkit-backdrop-filter: blur(16px);
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  border-radius: 8px;
+  padding: 6px 0;
+  box-shadow: 0 12px 32px rgba(0, 0, 0, 0.6), 0 0 0 1px rgba(255, 255, 255, 0.05);
+  animation: context-menu-fade-in 0.14s ease-out;
+  user-select: none;
+}
+
+@keyframes context-menu-fade-in {
+  from {
+    opacity: 0;
+    transform: scale(0.96);
+  }
+  to {
+    opacity: 1;
+    transform: scale(1);
+  }
+}
+
+.context-menu-header {
+  padding: 4px 14px 6px;
+  font-size: 11px;
+  font-weight: 600;
+  color: #94a3b8;
+  text-transform: uppercase;
+  letter-spacing: 0.5px;
+}
+
+.context-menu-item {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  width: 100%;
+  padding: 6px 14px;
+  background: transparent !important;
+  border: none !important;
+  border-radius: 0 !important;
+  color: #e2e8f0 !important;
+  font-size: 12.5px !important;
+  text-align: left !important;
+  cursor: pointer !important;
+  transition: all 100ms ease !important;
+}
+
+.context-menu-item:hover {
+  background: rgba(56, 189, 248, 0.15) !important;
+  color: #38bdf8 !important;
+}
+
+.context-menu-item.run-item {
+  color: #34d399 !important;
+  font-weight: 600;
+}
+
+.context-menu-item.run-item:hover {
+  background: rgba(52, 211, 153, 0.16) !important;
+  color: #6ee7b7 !important;
+}
+
+.context-menu-item.delete-item {
+  color: #f87171 !important;
+}
+
+.context-menu-item.delete-item:hover {
+  background: rgba(239, 68, 68, 0.18) !important;
+  color: #fca5a5 !important;
+}
+
+.context-menu-item .menu-icon {
+  font-size: 14px;
+  width: 16px;
+  display: inline-block;
+}
+
+.context-menu-item .menu-text {
+  flex: 1;
+}
+
+.context-menu-item .menu-kbd {
+  font-size: 10px;
+  font-family: "JetBrains Mono", monospace;
+  padding: 1px 5px;
+  background: rgba(255, 255, 255, 0.08);
+  border-radius: 3px;
+  color: #94a3b8;
+}
+
+.context-menu-divider {
+  height: 1px;
+  background: rgba(255, 255, 255, 0.08);
+  margin: 4px 0;
+}

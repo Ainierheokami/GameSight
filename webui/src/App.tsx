@@ -40,6 +40,15 @@ type HotkeySettings = {
   stop_label: string;
 };
 
+
+interface StepContextMenuState {
+  visible: boolean;
+  x: number;
+  y: number;
+  targetIndex: number;
+  targetId: string;
+}
+
 type LogArchive = {
   date: string;
   has_txt: boolean;
@@ -695,6 +704,15 @@ export default function App() {
 
 
   const stepElementsRef = useRef<Map<string, HTMLElement>>(new Map());
+  const stepsContainerRef = useRef<HTMLDivElement | null>(null);
+  const [selectedStepIds, setSelectedStepIds] = useState<string[]>([]);
+  const lastSelectedStepIdRef = useRef<string | null>(null);
+  const [stepContextMenu, setStepContextMenu] = useState<StepContextMenuState | null>(null);
+  const [clipboardSteps, setClipboardSteps] = useState<Step[]>([]);
+  const [isMarqueeSelecting, setIsMarqueeSelecting] = useState<boolean>(false);
+  const marqueeStartRef = useRef<{ x: number; y: number } | null>(null);
+  const [marqueeBox, setMarqueeBox] = useState<{ left: number; top: number; width: number; height: number } | null>(null);
+  const [batchRunningIndices, setBatchRunningIndices] = useState<number[]>([]);
   const stepPositionsRef = useRef<Map<string, number>>(new Map());
   const prevStepOrderRef = useRef<string>("");
 
@@ -910,6 +928,222 @@ export default function App() {
     } catch {
       setNote("清空日志失败。");
     }
+  };
+
+
+  // ========== 动作列表多选、框选与右键菜单相关操作 ==========
+  const clearSelection = () => {
+    setSelectedStepIds([]);
+    lastSelectedStepIdRef.current = null;
+  };
+
+  const selectAllSteps = () => {
+    setSelectedStepIds(script.steps.map((s) => s.id));
+  };
+
+  const handleStepClick = (e: React.MouseEvent, stepId: string, index: number) => {
+    const targetTag = (e.target as HTMLElement).tagName.toLowerCase();
+    if (["input", "select", "button", "textarea", "a"].includes(targetTag) || (e.target as HTMLElement).closest("button, select, input")) {
+      return;
+    }
+
+    if (e.ctrlKey || e.metaKey) {
+      // Ctrl/Meta 多选切换
+      setSelectedStepIds((prev) =>
+        prev.includes(stepId) ? prev.filter((id) => id !== stepId) : [...prev, stepId]
+      );
+      lastSelectedStepIdRef.current = stepId;
+    } else if (e.shiftKey) {
+      // Shift 连续范围多选
+      if (!lastSelectedStepIdRef.current) {
+        setSelectedStepIds([stepId]);
+        lastSelectedStepIdRef.current = stepId;
+      } else {
+        const lastIdx = script.steps.findIndex((s) => s.id === lastSelectedStepIdRef.current);
+        const start = Math.min(lastIdx >= 0 ? lastIdx : index, index);
+        const end = Math.max(lastIdx >= 0 ? lastIdx : index, index);
+        const rangeIds = script.steps.slice(start, end + 1).map((s) => s.id);
+        setSelectedStepIds(Array.from(new Set([...selectedStepIds, ...rangeIds])));
+      }
+    } else {
+      // 普通点击：单选
+      setSelectedStepIds([stepId]);
+      lastSelectedStepIdRef.current = stepId;
+    }
+  };
+
+  const handleStepContextMenu = (e: React.MouseEvent, stepId: string, index: number) => {
+    e.preventDefault();
+    e.stopPropagation();
+
+    // 如果右键点击的卡片不在当前多选集合中，则将其设为唯一选中
+    if (!selectedStepIds.includes(stepId)) {
+      setSelectedStepIds([stepId]);
+      lastSelectedStepIdRef.current = stepId;
+    }
+
+    // 智能计算菜单位置，防止超出视口右侧或底部
+    const menuWidth = 200;
+    const menuHeight = 280;
+    const x = Math.min(e.clientX, window.innerWidth - menuWidth - 10);
+    const y = Math.min(e.clientY, window.innerHeight - menuHeight - 10);
+
+    setStepContextMenu({
+      visible: true,
+      x: Math.max(10, x),
+      y: Math.max(10, y),
+      targetIndex: index,
+      targetId: stepId,
+    });
+  };
+
+  // 批量执行所选动作
+  const runSelectedSteps = async () => {
+    const targets = script.steps
+      .map((s, idx) => ({ step: s, index: idx }))
+      .filter((item) => selectedStepIds.includes(item.step.id));
+    if (!targets.length) {
+      showToast("请先选择要执行的动作", "warn");
+      return;
+    }
+    setStepContextMenu(null);
+    showToast(`开始批量执行 ${targets.length} 项动作`, "info");
+
+    for (let i = 0; i < targets.length; i++) {
+      const item = targets[i];
+      const expr = encodeStep(item.step);
+      if (!expr) continue;
+      setRunningStepDebugIndex(item.index);
+      setBatchRunningIndices([item.index]);
+      setNote(`[批量执行 ${i + 1}/${targets.length}] 运行动作: ${expr}`);
+      try {
+        const res = await api<{ success: boolean; step_expr: string }>("/api/scripts/step/run", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            step_expr: expr,
+            game_id: script.scope === "game" ? script.game_id : "",
+          }),
+        });
+        if (!res.success) {
+          showToast(`动作 [${item.index + 1}] 执行未完成`, "warn", expr);
+          break;
+        }
+      } catch (err: any) {
+        showToast(`动作 [${item.index + 1}] 执行失败`, "error", err?.message || String(err));
+        break;
+      }
+    }
+    setRunningStepDebugIndex(null);
+    setBatchRunningIndices([]);
+    setNote(`批量执行已结束。`);
+  };
+
+  // 复制所选动作
+  const copySelectedSteps = () => {
+    const targets = script.steps.filter((s) => selectedStepIds.includes(s.id));
+    if (!targets.length) return;
+    setClipboardSteps(targets);
+    try {
+      navigator.clipboard.writeText(JSON.stringify(targets, null, 2));
+    } catch {}
+    setStepContextMenu(null);
+    showToast(`已复制 ${targets.length} 项动作`, "success");
+  };
+
+  // 粘贴动作
+  const pasteSteps = async (targetIndex?: number) => {
+    let toPaste: Step[] = clipboardSteps;
+    if (!toPaste.length) {
+      try {
+        const text = await navigator.clipboard.readText();
+        const parsed = JSON.parse(text);
+        if (Array.isArray(parsed) && parsed.length && parsed[0].kind) {
+          toPaste = parsed;
+        }
+      } catch {}
+    }
+    if (!toPaste.length) {
+      showToast("剪贴板中无有效动作", "warn");
+      return;
+    }
+
+    snapshotStepPositions();
+    const clonedList: Step[] = toPaste.map((s) => ({
+      id: `${Date.now()}-${Math.random()}`,
+      kind: s.kind,
+      params: { ...s.params },
+    }));
+
+    const steps = [...script.steps];
+    const insertAt = targetIndex !== undefined ? targetIndex + 1 : steps.length;
+    steps.splice(insertAt, 0, ...clonedList);
+    setScript({ ...script, steps });
+    setSelectedStepIds(clonedList.map((s) => s.id));
+    setStepContextMenu(null);
+    showToast(`已成功粘贴 ${clonedList.length} 项动作`, "success");
+  };
+
+  // 克隆所选动作
+  const duplicateSelectedSteps = (targetIndex?: number) => {
+    const targets = script.steps.filter((s) => selectedStepIds.includes(s.id));
+    if (!targets.length) return;
+    snapshotStepPositions();
+    const clonedList: Step[] = targets.map((s) => ({
+      id: `${Date.now()}-${Math.random()}`,
+      kind: s.kind,
+      params: { ...s.params },
+    }));
+
+    const steps = [...script.steps];
+    const maxIdx = targetIndex !== undefined
+      ? targetIndex
+      : Math.max(...targets.map((t) => steps.findIndex((s) => s.id === t.id)));
+    steps.splice(maxIdx + 1, 0, ...clonedList);
+    setScript({ ...script, steps });
+    setSelectedStepIds(clonedList.map((s) => s.id));
+    setStepContextMenu(null);
+    showToast(`已克隆 ${clonedList.length} 项动作`, "success");
+  };
+
+  // 批量删除所选动作
+  const deleteSelectedSteps = () => {
+    if (!selectedStepIds.length) return;
+    snapshotStepPositions();
+    const count = selectedStepIds.length;
+    const nextSteps = script.steps.filter((s) => !selectedStepIds.includes(s.id));
+    setScript({ ...script, steps: nextSteps });
+    clearSelection();
+    setStepContextMenu(null);
+    showToast(`已删除 ${count} 项动作`, "info");
+  };
+
+  // 批量移动所选动作
+  const moveSelectedSteps = (direction: -1 | 1) => {
+    if (!selectedStepIds.length) return;
+    snapshotStepPositions();
+    const steps = [...script.steps];
+    if (direction === -1) {
+      // 上移：从前向后扫描
+      for (let i = 1; i < steps.length; i++) {
+        if (selectedStepIds.includes(steps[i].id) && !selectedStepIds.includes(steps[i - 1].id)) {
+          const temp = steps[i];
+          steps[i] = steps[i - 1];
+          steps[i - 1] = temp;
+        }
+      }
+    } else {
+      // 下移：从后向前扫描
+      for (let i = steps.length - 2; i >= 0; i--) {
+        if (selectedStepIds.includes(steps[i].id) && !selectedStepIds.includes(steps[i + 1].id)) {
+          const temp = steps[i];
+          steps[i] = steps[i + 1];
+          steps[i + 1] = temp;
+        }
+      }
+    }
+    setScript({ ...script, steps });
+    setStepContextMenu(null);
   };
 
   const selectGame = (item: Game) => {
@@ -1455,6 +1689,101 @@ export default function App() {
       await uploadAssetAndSelect(file, cropTargetGameId, cropStepIndex);
     }, "image/png");
   };
+
+
+  // 全局键盘快捷键与右键菜单关闭监听
+  useEffect(() => {
+    const handleGlobalKeyDown = (e: KeyboardEvent) => {
+      // 如果焦点在输入框/文本域中，不拦截快捷键
+      const activeTag = document.activeElement?.tagName.toLowerCase();
+      if (["input", "textarea", "select"].includes(activeTag || "")) return;
+
+      if (view !== "脚本") return;
+
+      if (e.key === "Escape") {
+        setStepContextMenu(null);
+        clearSelection();
+      } else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "a") {
+        e.preventDefault();
+        selectAllSteps();
+      } else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "c") {
+        if (selectedStepIds.length > 0) {
+          e.preventDefault();
+          copySelectedSteps();
+        }
+      } else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "v") {
+        e.preventDefault();
+        void pasteSteps();
+      } else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "d") {
+        if (selectedStepIds.length > 0) {
+          e.preventDefault();
+          duplicateSelectedSteps();
+        }
+      } else if (e.key === "Delete" || e.key === "Backspace") {
+        if (selectedStepIds.length > 0) {
+          e.preventDefault();
+          deleteSelectedSteps();
+        }
+      }
+    };
+
+    const handleGlobalClick = () => {
+      if (stepContextMenu?.visible) {
+        setStepContextMenu(null);
+      }
+    };
+
+    window.addEventListener("keydown", handleGlobalKeyDown);
+    window.addEventListener("click", handleGlobalClick);
+    return () => {
+      window.removeEventListener("keydown", handleGlobalKeyDown);
+      window.removeEventListener("click", handleGlobalClick);
+    };
+  }, [view, selectedStepIds, clipboardSteps, script.steps, stepContextMenu]);
+
+  // 框选滑动多选监听 (Marquee Drag Selection)
+  useEffect(() => {
+    if (!isMarqueeSelecting) return;
+
+    const onMouseMove = (e: MouseEvent) => {
+      if (!marqueeStartRef.current) return;
+      const start = marqueeStartRef.current;
+      const left = Math.min(start.x, e.clientX);
+      const top = Math.min(start.y, e.clientY);
+      const width = Math.abs(e.clientX - start.x);
+      const height = Math.abs(e.clientY - start.y);
+
+      setMarqueeBox({ left, top, width, height });
+
+      // 计算相交的卡片
+      const intersectingIds: string[] = [];
+      stepElementsRef.current.forEach((el, id) => {
+        const rect = el.getBoundingClientRect();
+        const intersects = !(
+          rect.right < left ||
+          rect.left > left + width ||
+          rect.bottom < top ||
+          rect.top > top + height
+        );
+        if (intersects) intersectingIds.push(id);
+      });
+
+      setSelectedStepIds(intersectingIds);
+    };
+
+    const onMouseUp = () => {
+      setIsMarqueeSelecting(false);
+      marqueeStartRef.current = null;
+      setMarqueeBox(null);
+    };
+
+    window.addEventListener("mousemove", onMouseMove);
+    window.addEventListener("mouseup", onMouseUp);
+    return () => {
+      window.removeEventListener("mousemove", onMouseMove);
+      window.removeEventListener("mouseup", onMouseUp);
+    };
+  }, [isMarqueeSelecting]);
 
   useEffect(() => {
     const handlePaste = (e: ClipboardEvent) => {
@@ -2165,8 +2494,46 @@ export default function App() {
                     <span className="macro-breakdown">实时计数：移动 {macroStatus.event_counts.move} · 点击 {macroStatus.event_counts.click} · 滚轮 {macroStatus.event_counts.scroll} · 键盘 {macroStatus.event_counts.key}</span>
                   </>}</p>
                 </section>
+                {/* 批量操作浮条 */}
+                {selectedStepIds.length > 0 && (
+                  <div className="selection-action-bar">
+                    <div className="selection-info">
+                      <span className="selection-count">已选中 <strong>{selectedStepIds.length}</strong> 项动作</span>
+                      <small className="selection-tip">（右键可呼出操作菜单，支持 Ctrl+C / Ctrl+V / Del）</small>
+                    </div>
+                    <div className="selection-actions">
+                      <button type="button" className="primary btn-sm" onClick={() => void runSelectedSteps()}>
+                        ▶️ 执行所选 ({selectedStepIds.length})
+                      </button>
+                      <button type="button" className="secondary btn-sm" onClick={copySelectedSteps}>
+                        📋 复制
+                      </button>
+                      <button type="button" className="secondary btn-sm" onClick={() => duplicateSelectedSteps()}>
+                        📑 克隆
+                      </button>
+                      <button type="button" className="secondary btn-sm remove-btn" onClick={deleteSelectedSteps}>
+                        🗑️ 删除
+                      </button>
+                      <button type="button" className="secondary btn-sm" onClick={clearSelection}>
+                        ✕ 取消
+                      </button>
+                    </div>
+                  </div>
+                )}
                 <div
                   className="step-list"
+                  ref={stepsContainerRef}
+                  onMouseDown={(e) => {
+                    // 如果点击在卡片外部的空白区域，开启框选
+                    const targetTag = (e.target as HTMLElement).tagName.toLowerCase();
+                    if (e.button === 0 && !["input", "select", "button", "textarea"].includes(targetTag)) {
+                      if ((e.target as HTMLElement).classList.contains("step-list")) {
+                        if (!e.ctrlKey && !e.shiftKey) clearSelection();
+                        marqueeStartRef.current = { x: e.clientX, y: e.clientY };
+                        setIsMarqueeSelecting(true);
+                      }
+                    }
+                  }}
                   onDragOver={(event) => {
                     event.preventDefault();
                     event.dataTransfer.dropEffect = event.altKey ? "copy" : "move";
@@ -2249,7 +2616,9 @@ export default function App() {
                         if (el) stepElementsRef.current.set(step.id, el);
                         else stepElementsRef.current.delete(step.id);
                       }}
-                      className={`step-card-wrapper ${shiftClass}`}
+                      className={`step-card-wrapper ${shiftClass} ${selectedStepIds.includes(step.id) ? "selected-step-wrapper" : ""}`}
+                      onClick={(e) => handleStepClick(e, step.id, index)}
+                      onContextMenu={(e) => handleStepContextMenu(e, step.id, index)}
                       onDragOver={(event) => {
                         event.preventDefault();
                         event.stopPropagation();
@@ -2318,7 +2687,7 @@ export default function App() {
                       )}
 
                       <div
-                        className={`step ${step.kind.startsWith("input_") ? "recorded-input-step" : ""} ${stepTemplate(step.kind).category === "流程控制" ? "flow-control-step" : ""} ${draggingStep === index ? "dragging" : ""} ${isCurrentStep ? "step-running" : ""} ${isCompletedStep ? "step-done" : ""} ${isFailedStep ? "step-failed" : ""}`}
+                        className={`step ${step.kind.startsWith("input_") ? "recorded-input-step" : ""} ${stepTemplate(step.kind).category === "流程控制" ? "flow-control-step" : ""} ${draggingStep === index ? "dragging" : ""} ${isCurrentStep || batchRunningIndices.includes(index) ? "step-running" : ""} ${isCompletedStep ? "step-done" : ""} ${isFailedStep ? "step-failed" : ""} ${selectedStepIds.includes(step.id) ? "is-selected" : ""}`}
                       >
                         <div
                           className="step-rail"
@@ -3906,6 +4275,107 @@ export default function App() {
             </section>
           </div>
         )}
+
+        {/* 框选矩形视觉元素 */}
+        {isMarqueeSelecting && marqueeBox && (
+          <div
+            className="marquee-selection-box"
+            style={{
+              left: `${marqueeBox.left}px`,
+              top: `${marqueeBox.top}px`,
+              width: `${marqueeBox.width}px`,
+              height: `${marqueeBox.height}px`,
+            }}
+          />
+        )}
+
+        {/* 动作卡片右键悬浮上下文菜单 */}
+        {stepContextMenu && stepContextMenu.visible && (
+          <div
+            className="step-context-menu"
+            style={{ left: `${stepContextMenu.x}px`, top: `${stepContextMenu.y}px` }}
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="context-menu-header">
+              <span>动作操作 ({selectedStepIds.length} 项)</span>
+            </div>
+            <button
+              type="button"
+              className="context-menu-item run-item"
+              onClick={() => void runSelectedSteps()}
+            >
+              <span className="menu-icon">▶️</span>
+              <span className="menu-text">执行所选动作</span>
+              <kbd className="menu-kbd">Run</kbd>
+            </button>
+            <div className="context-menu-divider" />
+            <button
+              type="button"
+              className="context-menu-item"
+              onClick={copySelectedSteps}
+            >
+              <span className="menu-icon">📋</span>
+              <span className="menu-text">复制所选</span>
+              <kbd className="menu-kbd">Ctrl+C</kbd>
+            </button>
+            <button
+              type="button"
+              className="context-menu-item"
+              onClick={() => void pasteSteps(stepContextMenu.targetIndex)}
+            >
+              <span className="menu-icon">📥</span>
+              <span className="menu-text">粘贴到此下方</span>
+              <kbd className="menu-kbd">Ctrl+V</kbd>
+            </button>
+            <button
+              type="button"
+              className="context-menu-item"
+              onClick={() => duplicateSelectedSteps(stepContextMenu.targetIndex)}
+            >
+              <span className="menu-icon">📑</span>
+              <span className="menu-text">快速克隆</span>
+              <kbd className="menu-kbd">Ctrl+D</kbd>
+            </button>
+            <div className="context-menu-divider" />
+            <button
+              type="button"
+              className="context-menu-item"
+              onClick={() => moveSelectedSteps(-1)}
+            >
+              <span className="menu-icon">⬆️</span>
+              <span className="menu-text">整体上移</span>
+            </button>
+            <button
+              type="button"
+              className="context-menu-item"
+              onClick={() => moveSelectedSteps(1)}
+            >
+              <span className="menu-icon">⬇️</span>
+              <span className="menu-text">整体下移</span>
+            </button>
+            <div className="context-menu-divider" />
+            <button
+              type="button"
+              className="context-menu-item delete-item"
+              onClick={deleteSelectedSteps}
+            >
+              <span className="menu-icon">🗑️</span>
+              <span className="menu-text">删除所选</span>
+              <kbd className="menu-kbd">Del</kbd>
+            </button>
+            <div className="context-menu-divider" />
+            <button
+              type="button"
+              className="context-menu-item"
+              onClick={selectAllSteps}
+            >
+              <span className="menu-icon">✨</span>
+              <span className="menu-text">全选所有步骤</span>
+              <kbd className="menu-kbd">Ctrl+A</kbd>
+            </button>
+          </div>
+        )}
+
         {previewingImage && (
           <div
             className="image-viewer-backdrop"
