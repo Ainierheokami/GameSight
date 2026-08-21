@@ -472,9 +472,11 @@ class ScriptRunner:
         self._current_status = ExecutionStatus()
 
         def _forward_to_overlay(entry: Any) -> None:
+            lvl = str(getattr(entry, "level", "INFO")).upper()
+            if lvl == "DEBUG":
+                return
             if self._overlay and getattr(entry, "category", "") in {"SCRIPT", "TASK", "INPUT"}:
                 msg = str(getattr(entry, "message", ""))
-                lvl = str(getattr(entry, "level", "INFO"))
                 self._overlay.write(f"{lvl:<5} | {msg}")
 
         log_service.add_listener(_forward_to_overlay)

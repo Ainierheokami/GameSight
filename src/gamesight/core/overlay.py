@@ -51,8 +51,11 @@ class OverlayLogHandler(logging.Handler):
     def __init__(self, overlay: "LogOverlay") -> None:
         super().__init__()
         self.overlay = overlay
+        self.setLevel(logging.INFO)
 
     def emit(self, record: logging.LogRecord) -> None:
+        if record.levelno < logging.INFO:
+            return
         self.overlay.write(self.format(record))
 
 
