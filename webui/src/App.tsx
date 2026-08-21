@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import type { FormEvent } from "react";
 import "./App.css";
 
@@ -576,6 +576,65 @@ export default function App() {
   const [games, setGames] = useState<Game[]>([]);
   const [scripts, setScripts] = useState<Script[]>([]);
   const [script, setScript] = useState<Script>(blankScript());
+  const stepElementsRef = useRef<Map<string, HTMLElement>>(new Map());
+  const stepPositionsRef = useRef<Map<string, number>>(new Map());
+
+  const snapshotStepPositions = () => {
+    const map = new Map<string, number>();
+    stepElementsRef.current.forEach((el, id) => {
+      if (el) {
+        map.set(id, el.getBoundingClientRect().top);
+      }
+    });
+    stepPositionsRef.current = map;
+  };
+
+  useLayoutEffect(() => {
+    const prevPositions = stepPositionsRef.current;
+    if (!prevPositions || prevPositions.size === 0) {
+      snapshotStepPositions();
+      return;
+    }
+
+    const animations: Array<() => void> = [];
+
+    stepElementsRef.current.forEach((el, id) => {
+      if (!el) return;
+      const newTop = el.getBoundingClientRect().top;
+      const oldTop = prevPositions.get(id);
+
+      if (oldTop !== undefined && Math.abs(oldTop - newTop) > 1) {
+        const deltaY = oldTop - newTop;
+        el.style.transform = `translateY(${deltaY}px)`;
+        el.style.transition = "none";
+
+        animations.push(() => {
+          el.style.transform = "";
+          el.style.transition = "transform 280ms cubic-bezier(0.16, 1, 0.3, 1)";
+        });
+      } else if (oldTop === undefined) {
+        el.style.opacity = "0";
+        el.style.transform = "scale(0.96) translateY(-8px)";
+        el.style.transition = "none";
+
+        animations.push(() => {
+          el.style.opacity = "1";
+          el.style.transform = "";
+          el.style.transition = "opacity 240ms ease, transform 280ms cubic-bezier(0.16, 1, 0.3, 1)";
+        });
+      }
+    });
+
+    snapshotStepPositions();
+
+    if (animations.length > 0) {
+      requestAnimationFrame(() => {
+        requestAnimationFrame(() => {
+          animations.forEach((fn) => fn());
+        });
+      });
+    }
+  }, [script.steps]);
   const [tasks, setTasks] = useState<Task[]>([]);
   const [task, setTask] = useState<Task>(blankTask());
   const [pipelineScriptToAdd, setPipelineScriptToAdd] = useState<string>("");
@@ -1001,6 +1060,7 @@ export default function App() {
   };
 
   const addStep = (kind: string, insertIndex?: number) => {
+    snapshotStepPositions();
     const step = newStep(kind);
     if (insertIndex !== undefined && insertIndex >= 0 && insertIndex <= script.steps.length) {
       const steps = [...script.steps];
@@ -1038,6 +1098,7 @@ export default function App() {
   };
 
   const cloneStep = (index: number) => {
+    snapshotStepPositions();
     const target = script.steps[index];
     if (!target) return;
     const cloned: Step = {
@@ -1935,7 +1996,14 @@ export default function App() {
                     const shiftClass = isShiftTarget ? (dropInsertSide === "top" ? "shift-down" : "shift-up") : "";
 
                     return (
-                    <div key={step.id} className={`step-card-wrapper ${shiftClass}`}>
+                    <div
+                      key={step.id}
+                      ref={(el) => {
+                        if (el) stepElementsRef.current.set(step.id, el);
+                        else stepElementsRef.current.delete(step.id);
+                      }}
+                      className={`step-card-wrapper ${shiftClass}`}
+                    >
                       {/* 精致极简插入指示线 (上方插入) */}
                       {isDragOverThis && dropInsertSide === "top" && (
                         <div className="drop-indicator-line top" />
@@ -1960,6 +2028,7 @@ export default function App() {
                         }}
                         onDrop={(event) => {
                           event.preventDefault();
+                          snapshotStepPositions();
                           const draggedId = dragSourceId.current || event.dataTransfer.getData("text/plain");
                           const steps = [...script.steps];
                           const from = steps.findIndex((item) => item.id === draggedId);
@@ -2001,6 +2070,7 @@ export default function App() {
                           className="step-rail"
                           draggable
                           onDragStart={(event) => {
+                            snapshotStepPositions();
                             event.dataTransfer.effectAllowed = event.altKey ? "copyMove" : "move";
                             if (!dragSourceId.current) {
                               dragSourceId.current = step.id;
@@ -2370,12 +2440,13 @@ export default function App() {
                             type="button"
                             className="step-delete"
                             aria-label={`删除动作 ${index + 1}`}
-                            onClick={() =>
+                            onClick={() => {
+                              snapshotStepPositions();
                               setScript({
                                 ...script,
                                 steps: script.steps.filter((_, i) => i !== index),
-                              })
-                            }
+                              });
+                            }}
                           >
                             删除
                           </button>
