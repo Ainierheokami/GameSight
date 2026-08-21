@@ -47,15 +47,20 @@ WEBUI_DIST_DIR = WEBUI_DIR / "dist"
 FRONTEND_DIR = WEBUI_DIST_DIR if WEBUI_DIST_DIR.is_dir() else STATIC_DIR
 IMAGE_SUFFIXES = {".png", ".jpg", ".jpeg", ".bmp", ".webp"}
 MAX_ASSET_BYTES = 20 * 1024 * 1024
+from gamesight.core.execution_hotkeys import ExecutionHotkeyConfig, ExecutionHotkeyManager
+
 MIGRATION_REPORT = migrate_legacy_layout(app_paths)
+
 
 @asynccontextmanager
 async def lifespan(_app: FastAPI):
     macro_runtime.start()
+    execution_hotkey_manager.start()
     log_service.info("SYSTEM", f"GameSight 服务已启动 (v{__version__})，端口 8787 就绪。")
     try:
         yield
     finally:
+        execution_hotkey_manager.stop()
         macro_runtime.close()
         capture_manager.close()
         log_service.info("SYSTEM", "GameSight 服务正在退出...")
@@ -74,6 +79,10 @@ overlay = LogOverlay(lines=4, style=hud_registry.load())
 osd_registry = OsdRegistry()
 profile_registry = ProfileRegistry()
 script_runner = ScriptRunner(overlay, profile_registry=profile_registry, capture_manager=capture_manager)
+execution_hotkey_manager = ExecutionHotkeyManager(
+    config_path=app_paths.config_dir / "execution_hotkeys.json",
+    script_runner=script_runner,
+)
 app.mount("/static", StaticFiles(directory=STATIC_DIR), name="static")
 if WEBUI_DIST_DIR.is_dir():
     app.mount("/assets", StaticFiles(directory=WEBUI_DIST_DIR / "assets"), name="webui-assets")
@@ -452,10 +461,55 @@ def execution_status() -> dict[str, object]:
     return {"status": script_runner.get_status().json()}
 
 
+@app.post("/api/execution/pause")
+def pause_execution() -> dict[str, object]:
+    paused = script_runner.pause()
+    return {"paused": paused, "status": script_runner.get_status().json()}
+
+
+@app.post("/api/execution/resume")
+def resume_execution() -> dict[str, object]:
+    resumed = script_runner.resume()
+    return {"resumed": resumed, "status": script_runner.get_status().json()}
+
+
+@app.post("/api/execution/toggle-pause")
+def toggle_pause_execution() -> dict[str, object]:
+    success = script_runner.toggle_pause()
+    return {"success": success, "status": script_runner.get_status().json()}
+
+
 @app.post("/api/execution/stop")
 def stop_execution() -> dict[str, object]:
     stopped = script_runner.stop()
-    return {"stopped": stopped}
+    return {"stopped": stopped, "status": script_runner.get_status().json()}
+
+
+class ExecutionHotkeyRequest(BaseModel):
+    enabled: bool = True
+    pause_hotkey: str = "<f7>"
+    pause_label: str = "F7"
+    stop_hotkey: str = "<f12>"
+    stop_label: str = "F12"
+
+
+@app.get("/api/settings/hotkeys")
+def get_execution_hotkeys() -> dict[str, object]:
+    return {"hotkeys": execution_hotkey_manager.get_config().json()}
+
+
+@app.put("/api/settings/hotkeys")
+def save_execution_hotkeys(request: ExecutionHotkeyRequest) -> dict[str, object]:
+    config = ExecutionHotkeyConfig(
+        enabled=request.enabled,
+        pause_hotkey=request.pause_hotkey,
+        pause_label=request.pause_label,
+        stop_hotkey=request.stop_hotkey,
+        stop_label=request.stop_label,
+    )
+    execution_hotkey_manager.save_config(config)
+    return {"hotkeys": config.json()}
+
 
 
 class TemplateTestRequest(BaseModel):

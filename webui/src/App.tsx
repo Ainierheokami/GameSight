@@ -32,6 +32,14 @@ export type ToastItem = {
   description?: string;
 };
 
+type HotkeySettings = {
+  enabled: boolean;
+  pause_hotkey: string;
+  pause_label: string;
+  stop_hotkey: string;
+  stop_label: string;
+};
+
 type PipelineStepItem = {
   script_id: string;
   enabled: boolean;
@@ -522,6 +530,7 @@ const getSavedView = (): View => {
 
 interface ExecutionStatus {
   is_running: boolean;
+  is_paused?: boolean;
   runner_type: "script" | "task" | "step" | "idle";
   target_id: string;
   target_name: string;
@@ -529,7 +538,7 @@ interface ExecutionStatus {
   current_step_index: number;
   current_step_hint: string;
   current_step_expr: string;
-  status: "idle" | "running" | "completed" | "failed" | "stopped";
+  status: "idle" | "running" | "paused" | "completed" | "failed" | "stopped";
   error_message: string | null;
   failed_step_index: number | null;
   failed_step_expr: string | null;
@@ -542,6 +551,7 @@ interface ExecutionStatus {
 
 const emptyExecStatus: ExecutionStatus = {
   is_running: false,
+  is_paused: false,
   runner_type: "idle",
   target_id: "",
   target_name: "",
@@ -587,6 +597,32 @@ export default function App() {
   const [scripts, setScripts] = useState<Script[]>([]);
   const [script, setScript] = useState<Script>(blankScript());
   const [toasts, setToasts] = useState<ToastItem[]>([]);
+  const [hotkeys, setHotkeys] = useState<HotkeySettings>({
+    enabled: true,
+    pause_hotkey: "<f7>",
+    pause_label: "F7",
+    stop_hotkey: "<f12>",
+    stop_label: "F12",
+  });
+
+  const togglePauseCurrentExecution = async () => {
+    try {
+      const res = await api<{ success: boolean; status: ExecutionStatus }>("/api/execution/toggle-pause", {
+        method: "POST",
+      });
+      setExecStatus(res.status);
+      if (res.status.is_paused) {
+        setNote(`⏸️ 自动化流程已暂停 (按 ${hotkeys.pause_label || "F7"} 或点击继续以恢复)`);
+        showToast("执行已暂停", "warn", `按 ${hotkeys.pause_label || "F7"} 恢复`);
+      } else {
+        setNote("▶️ 自动化流程已恢复继续执行。");
+        showToast("执行已恢复", "info");
+      }
+    } catch (e: any) {
+      setNote(`切换暂停状态失败: ${e?.message || String(e)}`);
+      showToast("操作失败", "error", e?.message || String(e));
+    }
+  };
   const scrollVelocityRef = useRef<number>(0);
 
   const showToast = (title: string, type: ToastItem["type"] = "success", description?: string) => {
@@ -848,6 +884,10 @@ export default function App() {
       setHudTarget(overlayStatus.target_hwnd);
       setHud(hudSettings.settings);
       setMacroStatus(macro);
+      try {
+        const hk = await api<{ hotkeys: HotkeySettings }>("/api/settings/hotkeys");
+        if (hk?.hotkeys) setHotkeys(hk.hotkeys);
+      } catch {}
       macroState.current = macro.state;
       if (importedMacroRevision.current === null) importedMacroRevision.current = macro.revision;
 
@@ -1563,10 +1603,19 @@ export default function App() {
             <div className="exec-banner-right">
               <button
                 type="button"
+                className={`secondary exec-pause-btn ${execStatus.is_paused ? "is-paused" : ""}`}
+                onClick={() => void togglePauseCurrentExecution()}
+                title={`快捷键: ${hotkeys.pause_label || "F7"}`}
+              >
+                {execStatus.is_paused ? `▶️ 继续 (${hotkeys.pause_label || "F7"})` : `⏸️ 暂停 (${hotkeys.pause_label || "F7"})`}
+              </button>
+              <button
+                type="button"
                 className="secondary exec-stop-btn"
                 onClick={() => void stopCurrentExecution()}
+                title={`快捷键: ${hotkeys.stop_label || "F12"}`}
               >
-                ⏹ 中止流程
+                ⏹ 中止 ({hotkeys.stop_label || "F12"})
               </button>
             </div>
           </div>
@@ -2663,13 +2712,24 @@ export default function App() {
                       ▶️ 运行测试
                     </button>
                     {execStatus.is_running && (
-                      <button
-                        type="button"
-                        className="floating-btn stop-btn"
-                        onClick={() => void stopCurrentExecution()}
-                      >
-                        ⏹️ 中止
-                      </button>
+                      <>
+                        <button
+                          type="button"
+                          className={`floating-btn pause-btn ${execStatus.is_paused ? "is-paused" : ""}`}
+                          onClick={() => void togglePauseCurrentExecution()}
+                          title={`快捷键: ${hotkeys.pause_label || "F7"}`}
+                        >
+                          {execStatus.is_paused ? "▶️ 继续" : "⏸️ 暂停"}
+                        </button>
+                        <button
+                          type="button"
+                          className="floating-btn stop-btn"
+                          onClick={() => void stopCurrentExecution()}
+                          title={`快捷键: ${hotkeys.stop_label || "F12"}`}
+                        >
+                          ⏹️ 停止
+                        </button>
+                      </>
                     )}
                     <button
                       type="button"
@@ -3081,6 +3141,101 @@ export default function App() {
               <label>帧率上限（FPS）<input type="number" min="1" max="120" value={captureFps} onChange={(event) => setCaptureFps(Number(event.target.value))} /></label>
               <button onClick={async () => { try { const result = await api<{ fps: number }>("/api/capture/settings", { method: "PUT", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ fps: captureFps }) }); setCaptureFps(result.fps); setNote(`捕获帧率已限制为 ${result.fps} FPS。`) } catch { setNote("捕获设置保存失败。") } }}>应用捕获性能设置</button>
             </section>
+            <section className="tool-card hotkey-card">
+              <small>全局热键</small>
+              <h2>执行控制快捷键</h2>
+              <p>
+                在游戏运行过程中，无需切换回浏览器，可直接按下全局快捷键对当前执行的脚本或流水线进行即时暂停/恢复或紧急停止。
+              </p>
+              <div className="form-grid">
+                <label>
+                  启用全局执行快捷键
+                  <select
+                    value={hotkeys.enabled ? "true" : "false"}
+                    onChange={(e) => setHotkeys({ ...hotkeys, enabled: e.target.value === "true" })}
+                  >
+                    <option value="true">开启</option>
+                    <option value="false">关闭</option>
+                  </select>
+                </label>
+                <label>
+                  暂停 / 恢复 热键
+                  <select
+                    value={hotkeys.pause_hotkey}
+                    onChange={(e) => {
+                      const mapping: Record<string, string> = {
+                        "<f7>": "F7",
+                        "<f8>": "F8",
+                        "<f9>": "F9",
+                        "<f10>": "F10",
+                        "<f11>": "F11",
+                        "<ctrl>+<shift>+p": "Ctrl+Shift+P",
+                        "<ctrl>+<alt>+p": "Ctrl+Alt+P",
+                      };
+                      setHotkeys({
+                        ...hotkeys,
+                        pause_hotkey: e.target.value,
+                        pause_label: mapping[e.target.value] || e.target.value,
+                      });
+                    }}
+                  >
+                    <option value="<f7>">F7</option>
+                    <option value="<f8>">F8</option>
+                    <option value="<f9>">F9</option>
+                    <option value="<f10>">F10</option>
+                    <option value="<f11>">F11</option>
+                    <option value="<ctrl>+<shift>+p">Ctrl+Shift+P</option>
+                    <option value="<ctrl>+<alt>+p">Ctrl+Alt+P</option>
+                  </select>
+                </label>
+                <label>
+                  紧急停止 / 中止 热键
+                  <select
+                    value={hotkeys.stop_hotkey}
+                    onChange={(e) => {
+                      const mapping: Record<string, string> = {
+                        "<f12>": "F12",
+                        "<f10>": "F10",
+                        "<f11>": "F11",
+                        "<ctrl>+<shift>+s": "Ctrl+Shift+S",
+                        "<ctrl>+<alt>+s": "Ctrl+Alt+S",
+                      };
+                      setHotkeys({
+                        ...hotkeys,
+                        stop_hotkey: e.target.value,
+                        stop_label: mapping[e.target.value] || e.target.value,
+                      });
+                    }}
+                  >
+                    <option value="<f12>">F12</option>
+                    <option value="<f10>">F10</option>
+                    <option value="<f11>">F11</option>
+                    <option value="<ctrl>+<shift>+s">Ctrl+Shift+S</option>
+                    <option value="<ctrl>+<alt>+s">Ctrl+Alt+S</option>
+                  </select>
+                </label>
+              </div>
+              <button
+                type="button"
+                onClick={async () => {
+                  try {
+                    await api("/api/settings/hotkeys", {
+                      method: "PUT",
+                      headers: { "Content-Type": "application/json" },
+                      body: JSON.stringify(hotkeys),
+                    });
+                    setNote("全局执行控制快捷键已更新生效。");
+                    showToast("快捷键配置已保存", "success");
+                  } catch (err: any) {
+                    setNote("保存快捷键配置失败。");
+                    showToast("保存快捷键失败", "error", err?.message);
+                  }
+                }}
+              >
+                保存快捷键设置
+              </button>
+            </section>
+
             <section className="tool-card hud-card">
               <small>全局 HUD</small>
               <h2>叠加层外观</h2>

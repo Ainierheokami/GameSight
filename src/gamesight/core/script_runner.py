@@ -77,10 +77,12 @@ class ExecutionStatus:
     captured_hwnd: int | None = None
     captured_process: str = ""
     error_screenshot: str | None = None
+    is_paused: bool = False
 
     def json(self) -> dict[str, Any]:
         return {
             "is_running": self.is_running,
+            "is_paused": self.is_paused,
             "runner_type": self.runner_type,
             "target_id": self.target_id,
             "target_name": self.target_name,
@@ -508,6 +510,8 @@ class ScriptRunner:
         self._controller: InputController | None = None
         self._lock = threading.Lock()
         self._stop_event = Event()
+        self._pause_event = Event()
+        self._pause_event.set()
         self._current_status = ExecutionStatus()
 
         def _forward_to_overlay(entry: Any) -> None:
@@ -526,13 +530,58 @@ class ScriptRunner:
                 self._current_status.elapsed_seconds = round(time.time() - self._current_status.started_at, 1)
             return self._current_status
 
+    def pause(self) -> bool:
+        with self._lock:
+            if not self._current_status.is_running or self._current_status.is_paused:
+                return False
+            self._pause_event.clear()
+            self._current_status.is_paused = True
+            self._current_status.status = "paused"
+        log_service.warn("SCRIPT", "⏸️ 脚本执行已暂停 (可按热键或点击继续恢复)")
+        if self._overlay:
+            self._overlay.write("⏸️ 任务已暂停")
+        return True
+
+    def resume(self) -> bool:
+        with self._lock:
+            if not self._current_status.is_running or not self._current_status.is_paused:
+                return False
+            self._pause_event.set()
+            self._current_status.is_paused = False
+            self._current_status.status = "running"
+        log_service.info("SCRIPT", "▶️ 脚本执行已恢复继续")
+        if self._overlay:
+            self._overlay.write("▶️ 任务恢复执行")
+        return True
+
+    def toggle_pause(self) -> bool:
+        with self._lock:
+            if not self._current_status.is_running:
+                return False
+            if self._current_status.is_paused:
+                return self.resume()
+            else:
+                return self.pause()
+
+    def _wait_if_paused(self, stop_event: Event | None = None) -> bool:
+        """如果处于暂停状态则在此挂起等待。返回 False 表示已收到终止信号。"""
+        evt = stop_event or self._stop_event
+        while not self._pause_event.is_set():
+            if evt.is_set() or self._stop_event.is_set():
+                return False
+            time.sleep(0.06)
+        return not (evt.is_set() or self._stop_event.is_set())
+
     def stop(self) -> bool:
         with self._lock:
             self._stop_event.set()
+            self._pause_event.set()  # 唤醒挂起的暂停
             if self._current_status.is_running:
                 self._current_status.is_running = False
+                self._current_status.is_paused = False
                 self._current_status.status = "stopped"
                 self._current_status.error_message = "执行已被用户手动中止。"
+                self._current_status.elapsed_seconds = round(time.time() - self._current_status.started_at, 1)
                 log_service.warn("SCRIPT", "自动化执行流程已被用户手动中止。")
                 if self._overlay:
                     self._overlay.write("已中止执行")
@@ -762,6 +811,8 @@ class ScriptRunner:
             log_service.info("SCRIPT", f"延时等待: {secs:.2f} 秒")
             end_t = time.monotonic() + secs
             while time.monotonic() < end_t:
+                if not self._wait_if_paused(evt):
+                    return False
                 if evt.is_set():
                     return False
                 time.sleep(min(0.05, max(0.001, end_t - time.monotonic())))
@@ -1160,6 +1211,7 @@ class ScriptRunner:
         game_desc = f" (所属游戏: {resolved_game.name})" if resolved_game else ""
         evt = stop_event or self._stop_event
         evt.clear()
+        self._pause_event.set()
 
         with self._lock:
             self._current_status = ExecutionStatus(
@@ -1178,6 +1230,8 @@ class ScriptRunner:
             self._overlay.write(f"正在执行: {script.name}")
 
         for idx, step_expr in enumerate(script.steps, 1):
+            if not self._wait_if_paused(evt):
+                break
             if evt.is_set():
                 with self._lock:
                     self._current_status.is_running = False

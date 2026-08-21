@@ -1862,6 +1862,38 @@ textarea {
   box-shadow: 0 0 8px #38bdf8;
   transition: width 0.25s ease-out;
 }
+.exec-banner-right {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.exec-pause-btn {
+  border-color: #f59e0b !important;
+  color: #fde68a !important;
+  background: rgba(245, 158, 11, 0.18) !important;
+  font-size: 12px !important;
+  padding: 4px 12px !important;
+  height: 30px !important;
+  transition: all 120ms ease;
+}
+.exec-pause-btn:hover {
+  background: #f59e0b !important;
+  color: #1e293b !important;
+}
+.exec-pause-btn.is-paused {
+  border-color: #10b981 !important;
+  color: #a7f3d0 !important;
+  background: rgba(16, 185, 129, 0.25) !important;
+  animation: pause-pulse 1.2s ease-in-out infinite;
+}
+.exec-pause-btn.is-paused:hover {
+  background: #10b981 !important;
+  color: #fff !important;
+}
+@keyframes pause-pulse {
+  0%, 100% { opacity: 1; transform: scale(1); }
+  50% { opacity: 0.85; transform: scale(0.98); }
+}
 .exec-stop-btn {
   border-color: #ef4444 !important;
   color: #fca5a5 !important;
@@ -1873,6 +1905,24 @@ textarea {
 .exec-stop-btn:hover {
   background: #ef4444 !important;
   color: #fff !important;
+}
+
+.floating-btn.pause-btn {
+  background: #fef3c7;
+  color: #92400e;
+  border-color: #fde68a;
+}
+.floating-btn.pause-btn:hover {
+  background: #fde68a;
+}
+.floating-btn.pause-btn.is-paused {
+  background: #d1fae5;
+  color: #065f46;
+  border-color: #a7f3d0;
+  animation: pause-pulse 1.2s ease-in-out infinite;
+}
+.hotkey-card {
+  border-top: 3px solid #f59e0b;
 }
 
 /* Step Execution Highlighting & Badges */
