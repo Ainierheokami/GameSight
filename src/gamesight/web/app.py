@@ -646,11 +646,51 @@ def get_logs(
     return {"logs": [entry.json() for entry in log_service.list(since_id=since_id, limit=limit, category=category, level=level)]}
 
 
+@app.get("/api/logs/archives")
+def get_log_archives() -> dict[str, object]:
+    """List available historical log archive dates and summary information."""
+    return {"archives": log_service.list_archives()}
+
+
+@app.get("/api/logs/archives/{date_str}")
+def get_log_archive_entries(
+    date_str: str,
+    limit: int = 500,
+    category: str = "ALL",
+    level: str = "ALL",
+    search: str = "",
+) -> dict[str, object]:
+    """Query logs from a specific historical archive date."""
+    entries = log_service.get_archive_entries(
+        date_str=date_str,
+        limit=limit,
+        category=category,
+        level=level,
+        search=search,
+    )
+    return {"date": date_str, "logs": entries}
+
+
+@app.get("/api/logs/export")
+def export_logs(date: str = "") -> FileResponse:
+    """Download plain-text log archive file for a specific date or today."""
+    date_str = date.strip() or datetime.date.today().isoformat()
+    export_file = log_service.get_export_file(date_str)
+    if not export_file or not export_file.is_file():
+        raise HTTPException(404, f"No log archive found for date: {date_str}")
+    return FileResponse(
+        export_file,
+        media_type="text/plain; charset=utf-8",
+        filename=f"gamesight-{date_str}.log",
+    )
+
+
 @app.post("/api/logs/clear")
 def clear_logs() -> dict[str, object]:
     log_service.clear()
     log_service.info("SYSTEM", "日志已手动清空。")
     return {"cleared": True}
+
 
 
 

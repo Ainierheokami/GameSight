@@ -2762,6 +2762,55 @@ textarea {
 }
 
 
+
+/* 历史日志归档提示横幅与工具栏增强 */
+.log-archive-banner {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 8px 16px;
+  margin-bottom: 12px;
+  background: rgba(245, 158, 11, 0.12);
+  border: 1px solid #f59e0b;
+  border-radius: 8px;
+  color: #fbbf24;
+  font-size: 13px;
+  animation: banner-slide-down 0.2s cubic-bezier(0.16, 1, 0.3, 1);
+}
+.log-archive-icon {
+  font-size: 16px;
+}
+.log-archive-text {
+  flex: 1;
+}
+.log-archive-text strong {
+  color: #fff;
+  font-family: "JetBrains Mono", monospace;
+}
+.log-archive-reset-btn {
+  padding: 3px 10px !important;
+  font-size: 12px !important;
+  background: #f59e0b !important;
+  color: #1e293b !important;
+  border: none !important;
+  border-radius: 5px !important;
+  cursor: pointer !important;
+  font-weight: 600 !important;
+  transition: all 140ms ease !important;
+}
+.log-archive-reset-btn:hover {
+  background: #fbbf24 !important;
+  transform: translateY(-1px);
+}
+.logs-actions .export-btn {
+  border-color: #38bdf8 !important;
+  color: #bae6fd !important;
+}
+.logs-actions .export-btn:hover {
+  background: rgba(56, 189, 248, 0.18) !important;
+  color: #fff !important;
+}
+
 /* 日志列表行内图像素材预览胶囊 */
 .log-template-attachment {
   display: inline-flex;

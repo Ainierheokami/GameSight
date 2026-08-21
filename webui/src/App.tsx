@@ -40,6 +40,14 @@ type HotkeySettings = {
   stop_label: string;
 };
 
+type LogArchive = {
+  date: string;
+  has_txt: boolean;
+  has_jsonl: boolean;
+  size_bytes: number;
+  updated_at: number;
+};
+
 type PipelineStepItem = {
   script_id: string;
   enabled: boolean;
@@ -823,6 +831,8 @@ export default function App() {
   }, [draggingStep]);
   const [macroStatus, setMacroStatus] = useState<MacroStatus>(emptyMacroStatus);
   const [logs, setLogs] = useState<LogItem[]>([]);
+  const [logDate, setLogDate] = useState<string>("today");
+  const [logArchives, setLogArchives] = useState<LogArchive[]>([]);
   const [logCategory, setLogCategory] = useState<string>("ALL");
   const [logLevel, setLogLevel] = useState<string>("ALL");
   const [logSearch, setLogSearch] = useState<string>("");
@@ -861,10 +871,23 @@ export default function App() {
     if (targetView === "日志") void fetchLogs();
   };
 
-  const fetchLogs = async () => {
+  const fetchLogs = async (overrideDate?: string) => {
+    const targetDate = overrideDate !== undefined ? overrideDate : logDate;
     try {
-      const res = await api<{ logs: LogItem[] }>(`/api/logs?limit=300&category=${encodeURIComponent(logCategory)}&level=${encodeURIComponent(logLevel)}`);
-      setLogs(res.logs);
+      if (targetDate === "today") {
+        const res = await api<{ logs: LogItem[] }>(
+          `/api/logs?limit=300&category=${encodeURIComponent(logCategory)}&level=${encodeURIComponent(logLevel)}`
+        );
+        setLogs(res.logs);
+      } else {
+        const res = await api<{ logs: LogItem[] }>(
+          `/api/logs/archives/${encodeURIComponent(targetDate)}?limit=500&category=${encodeURIComponent(logCategory)}&level=${encodeURIComponent(logLevel)}&search=${encodeURIComponent(logSearch)}`
+        );
+        setLogs(res.logs);
+      }
+      void api<{ archives: LogArchive[] }>("/api/logs/archives").then((res) => {
+        if (res?.archives) setLogArchives(res.archives);
+      });
     } catch {}
   };
 
@@ -1553,11 +1576,12 @@ export default function App() {
   useEffect(() => {
     if (view !== "日志") return;
     void fetchLogs();
+    if (logDate !== "today") return;
     const interval = setInterval(() => {
       void fetchLogs();
     }, 1000);
     return () => clearInterval(interval);
-  }, [view, logCategory, logLevel]);
+  }, [view, logCategory, logLevel, logDate]);
 
   useEffect(() => {
     if (autoScrollLogs && logScrollRef.current) {
@@ -3469,6 +3493,24 @@ export default function App() {
           <div className="logs-layout">
             <div className="logs-toolbar">
               <div className="logs-filters">
+                <div className="filter-group date-group">
+                  <span>留档日期</span>
+                  <select
+                    value={logDate}
+                    onChange={(e) => {
+                      const newDate = e.target.value;
+                      setLogDate(newDate);
+                      void fetchLogs(newDate);
+                    }}
+                  >
+                    <option value="today">🟢 实时运行日志 (今日)</option>
+                    {logArchives.map((a) => (
+                      <option key={a.date} value={a.date}>
+                        📁 {a.date} ({(a.size_bytes / 1024).toFixed(1)} KB)
+                      </option>
+                    ))}
+                  </select>
+                </div>
                 <div className="filter-group">
                   <span>分类来源</span>
                   <select value={logCategory} onChange={(e) => setLogCategory(e.target.value)}>
@@ -3523,6 +3565,18 @@ export default function App() {
                 >
                   复制日志
                 </button>
+                <button
+                  type="button"
+                  className="secondary export-btn"
+                  title="下载并导出当前日期的完整日志文件"
+                  onClick={() => {
+                    const exportUrl = `/api/logs/export${logDate !== "today" ? `?date=${logDate}` : ""}`;
+                    window.open(exportUrl, "_blank");
+                    showToast("日志导出已开始下载", "info");
+                  }}
+                >
+                  📥 导出日志
+                </button>
                 <button type="button" className="secondary" onClick={() => void fetchLogs()}>
                   刷新
                 </button>
@@ -3532,6 +3586,24 @@ export default function App() {
               </div>
             </div>
 
+            {logDate !== "today" && (
+              <div className="log-archive-banner">
+                <span className="log-archive-icon">📜</span>
+                <span className="log-archive-text">
+                  正在查看历史归档日志（日期：<strong>{logDate}</strong>），实时监听已暂停。
+                </span>
+                <button
+                  type="button"
+                  className="log-archive-reset-btn"
+                  onClick={() => {
+                    setLogDate("today");
+                    void fetchLogs("today");
+                  }}
+                >
+                  切回实时日志
+                </button>
+              </div>
+            )}
             <div className="logs-terminal" ref={logScrollRef}>
               {logs.filter((l) => !logSearch || l.message.toLowerCase().includes(logSearch.toLowerCase())).length ? (
                 logs
