@@ -1,0 +1,227 @@
+"""Portable application paths, workspace assets, and legacy data migration."""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+from datetime import datetime, timezone
+import json
+import os
+from pathlib import Path
+import re
+import shutil
+from typing import Any
+
+
+SCHEMA_VERSION = 2
+_SAFE_ID = re.compile(r"[^a-z0-9_-]+")
+
+
+def safe_id(value: str, fallback: str = "item") -> str:
+    normalized = _SAFE_ID.sub("-", value.strip().lower()).strip("-")
+    return normalized or fallback
+
+
+def read_json(path: Path, default: Any) -> Any:
+    try:
+        return json.loads(path.read_text(encoding="utf-8"))
+    except (FileNotFoundError, json.JSONDecodeError, OSError):
+        return default
+
+
+def write_json(path: Path, value: Any) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    temporary = path.with_suffix(path.suffix + ".tmp")
+    temporary.write_text(json.dumps(value, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+    temporary.replace(path)
+
+
+@dataclass(frozen=True, slots=True)
+class AppPaths:
+    """All mutable paths are portable and anchored outside the source package."""
+
+    project_root: Path
+    config_dir: Path
+    workspace_dir: Path
+    var_dir: Path
+
+    @classmethod
+    def discover(cls, project_root: Path | None = None) -> "AppPaths":
+        root = (project_root or Path(__file__).resolve().parents[2]).resolve()
+        config_dir = root / "config" / "local"
+        configured_workspace = os.environ.get("GAMESIGHT_WORKSPACE", "").strip()
+        if not configured_workspace:
+            app_config = read_json(config_dir / "app.json", {})
+            configured_workspace = str(app_config.get("workspace_path", "")).strip()
+        workspace = Path(configured_workspace) if configured_workspace else root / "workspace"
+        if not workspace.is_absolute():
+            workspace = root / workspace
+        configured_var = os.environ.get("GAMESIGHT_VAR_DIR", "").strip()
+        var_dir = Path(configured_var) if configured_var else root / "var"
+        if not var_dir.is_absolute():
+            var_dir = root / var_dir
+        return cls(root, config_dir, workspace.resolve(), var_dir.resolve())
+
+    @classmethod
+    def for_project(cls, root: Path, workspace: Path | None = None) -> "AppPaths":
+        root = root.resolve()
+        return cls(root, root / "config" / "local", (workspace or root / "workspace").resolve(), root / "var")
+
+    @property
+    def installations_file(self) -> Path:
+        return self.config_dir / "installations.json"
+
+    @property
+    def migration_file(self) -> Path:
+        return self.config_dir / "storage.json"
+
+    def game_dir(self, game_id: str) -> Path:
+        return self.workspace_dir / "games" / safe_id(game_id, "game")
+
+    def assets_dir(self, game_id: str) -> Path:
+        return self.game_dir(game_id) / "assets"
+
+    def content_dir(self, kind: str, game_id: str = "", scope: str = "game") -> Path:
+        if scope == "global":
+            return self.workspace_dir / "global" / kind
+        return self.game_dir(game_id) / kind
+
+
+def _legacy_asset_reference(step: str, assets_dir: str) -> str:
+    if "path=" not in step:
+        return step
+    legacy_root = Path(assets_dir).as_posix().rstrip("/")
+
+    def replace(match: re.Match[str]) -> str:
+        raw = match.group(2).replace("\\", "/")
+        relative = raw
+        if legacy_root and raw.lower().startswith(legacy_root.lower() + "/"):
+            relative = raw[len(legacy_root) + 1 :]
+        elif "/assets/" in raw.lower():
+            relative = re.split(r"/assets/", raw, maxsplit=1, flags=re.IGNORECASE)[-1]
+        if Path(relative).name != relative:
+            relative = Path(relative).name
+        return f'path="asset://{Path(relative).stem}"'
+
+    return re.sub(r"path=([\"'])(.*?)(?:\1)", replace, step)
+
+
+def _copy_legacy_assets(source: Path, destination: Path) -> list[dict[str, str]]:
+    records: list[dict[str, str]] = []
+    if not source.is_dir():
+        return records
+    files_dir = destination / "files"
+    used: set[str] = set()
+    for source_file in sorted(source.rglob("*")):
+        if not source_file.is_file():
+            continue
+        asset_id = safe_id(source_file.stem, "asset")
+        base_id = asset_id
+        counter = 2
+        while asset_id in used:
+            asset_id = f"{base_id}-{counter}"
+            counter += 1
+        used.add(asset_id)
+        target = files_dir / f"{asset_id}{source_file.suffix.lower()}"
+        target.parent.mkdir(parents=True, exist_ok=True)
+        if not target.exists():
+            shutil.copy2(source_file, target)
+        records.append({"id": asset_id, "name": source_file.stem, "file": target.relative_to(destination).as_posix()})
+    if records:
+        write_json(destination / "index.json", {"schema_version": SCHEMA_VERSION, "assets": records})
+    return records
+
+
+def migrate_legacy_layout(paths: AppPaths) -> dict[str, Any]:
+    """Copy V1 project data into V2 without deleting or overwriting the source."""
+
+    marker = read_json(paths.migration_file, {})
+    if marker.get("schema_version") == SCHEMA_VERSION:
+        return marker
+
+    legacy_profiles = paths.project_root / "profiles"
+    legacy_games = paths.project_root / "games"
+    backup = paths.var_dir / "backups" / "storage-v1"
+    backup.mkdir(parents=True, exist_ok=True)
+    for name in ("local.games.json", "local.scripts.json", "local.tasks.json", "local.hud.json", "local.osd.json"):
+        source = legacy_profiles / name
+        target = backup / "profiles" / name
+        if source.is_file() and not target.exists():
+            target.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(source, target)
+
+    games = read_json(legacy_profiles / "local.games.json", {}).get("games", [])
+    installations: list[dict[str, Any]] = []
+    game_assets: dict[str, str] = {}
+    for game in games:
+        game_id = safe_id(str(game.get("id", "")), "game")
+        assets_dir = str(game.get("assets_dir", "") or f"games/{game_id}/assets")
+        game_assets[game_id] = assets_dir
+        write_json(
+            paths.game_dir(game_id) / "game.json",
+            {
+                "schema_version": SCHEMA_VERSION,
+                "id": game_id,
+                "name": game.get("name", game_id),
+                "process_name": game.get("process_name", ""),
+                "archived": False,
+            },
+        )
+        installations.append(
+            {
+                "game_id": game_id,
+                "process_name": game.get("process_name", ""),
+                "launch_path": game.get("launch_path", ""),
+                "launch_args": game.get("launch_args", ""),
+                "launch_cwd": game.get("launch_cwd", ""),
+                "launch_wait_seconds": game.get("launch_wait_seconds", 8),
+            }
+        )
+        source_assets = Path(assets_dir)
+        if not source_assets.is_absolute():
+            source_assets = paths.project_root / source_assets
+        _copy_legacy_assets(source_assets.resolve(), paths.assets_dir(game_id))
+    write_json(paths.installations_file, {"schema_version": SCHEMA_VERSION, "installations": installations})
+
+    scripts = read_json(legacy_profiles / "local.scripts.json", {}).get("scripts", [])
+    for item in scripts:
+        scope = item.get("scope", "game")
+        game_id = safe_id(str(item.get("game_id", "")), "game") if scope != "global" else ""
+        migrated = {
+            **item,
+            "schema_version": SCHEMA_VERSION,
+            "steps": [_legacy_asset_reference(step, game_assets.get(game_id, "")) for step in item.get("steps", [])],
+        }
+        write_json(paths.content_dir("scripts", game_id, scope) / f"{safe_id(str(item.get('id', 'script')), 'script')}.json", migrated)
+
+    tasks = read_json(legacy_profiles / "local.tasks.json", {}).get("tasks", [])
+    for item in tasks:
+        scope = item.get("scope", "game")
+        game_id = safe_id(str(item.get("game_id", "")), "game") if scope != "global" else ""
+        write_json(
+            paths.content_dir("tasks", game_id, scope) / f"{safe_id(str(item.get('id', 'task')), 'task')}.json",
+            {**item, "schema_version": SCHEMA_VERSION},
+        )
+
+    for old_name, new_name in (("local.hud.json", "hud.json"), ("local.osd.json", "osd.json")):
+        source = legacy_profiles / old_name
+        target = paths.config_dir / new_name
+        if source.is_file() and not target.exists():
+            target.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(source, target)
+
+    report = {
+        "schema_version": SCHEMA_VERSION,
+        "migrated_at": datetime.now(timezone.utc).isoformat(),
+        "source": str(paths.project_root),
+        "workspace": str(paths.workspace_dir),
+        "backup": str(backup),
+        "games": len(games),
+        "scripts": len(scripts),
+        "tasks": len(tasks),
+        "legacy_data_preserved": True,
+    }
+    write_json(paths.migration_file, report)
+    return report
+
+
+app_paths = AppPaths.discover()

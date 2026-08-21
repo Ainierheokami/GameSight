@@ -6,6 +6,10 @@ import json
 import re
 from dataclasses import asdict, dataclass
 from pathlib import Path
+import shutil
+from typing import Any
+
+from gamesight.storage import AppPaths, SCHEMA_VERSION, app_paths, read_json, safe_id, write_json
 
 
 _IDENTIFIER = re.compile(r"^[a-z0-9][a-z0-9_-]*$")
@@ -80,13 +84,17 @@ class ProfileRegistry:
 
     def __init__(
         self,
-        games_path: Path = Path("profiles/local.games.json"),
-        tasks_path: Path = Path("profiles/local.tasks.json"),
-        scripts_path: Path = Path("profiles/local.scripts.json"),
+        games_path: Path | None = None,
+        tasks_path: Path | None = None,
+        scripts_path: Path | None = None,
+        *,
+        paths: AppPaths | None = None,
     ) -> None:
-        self.games_path = games_path
-        self.tasks_path = tasks_path
-        self.scripts_path = scripts_path
+        self.paths = paths or app_paths
+        self._legacy_mode = any(path is not None for path in (games_path, tasks_path, scripts_path))
+        self.games_path = games_path or self.paths.config_dir / "legacy.games.json"
+        self.tasks_path = tasks_path or self.paths.config_dir / "legacy.tasks.json"
+        self.scripts_path = scripts_path or self.paths.config_dir / "legacy.scripts.json"
 
     @staticmethod
     def _read(path: Path, key: str) -> list[dict[str, object]]:
@@ -103,9 +111,48 @@ class ProfileRegistry:
         path.write_text(json.dumps({key: items}, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
 
     def games(self) -> list[GameProfile]:
-        return [GameProfile(**item) for item in self._read(self.games_path, "games")]
+        if self._legacy_mode:
+            return [GameProfile(**item) for item in self._read(self.games_path, "games")]
+        installations = {
+            item.get("game_id", ""): item
+            for item in read_json(self.paths.installations_file, {}).get("installations", [])
+        }
+        result: list[GameProfile] = []
+        for path in sorted((self.paths.workspace_dir / "games").glob("*/game.json")):
+            item = read_json(path, {})
+            if not item or item.get("archived", False):
+                continue
+            game_id = str(item.get("id", path.parent.name))
+            local = installations.get(game_id, {})
+            result.append(
+                GameProfile(
+                    game_id,
+                    str(item.get("name", game_id)),
+                    str(local.get("process_name") or item.get("process_name", "")),
+                    str(self.paths.assets_dir(game_id) / "files"),
+                    str(local.get("launch_path", "")),
+                    str(local.get("launch_args", "")),
+                    str(local.get("launch_cwd", "")),
+                    int(local.get("launch_wait_seconds", 8)),
+                )
+            )
+        return result
 
     def scripts(self) -> list[ScriptProfile]:
+        if not self._legacy_mode:
+            raw_scripts = self._workspace_items("scripts")
+            return [
+                ScriptProfile(
+                    id=str(item.get("id", "")),
+                    game_id=str(item.get("game_id", "")),
+                    name=str(item.get("name", "")),
+                    description=str(item.get("description", "")),
+                    enabled=bool(item.get("enabled", True)),
+                    steps=tuple(item.get("steps", [])),
+                    scope=str(item.get("scope", "game")),
+                )
+                for item in raw_scripts
+            ]
         return [
             ScriptProfile(
                 **{
@@ -118,7 +165,7 @@ class ProfileRegistry:
         ]
 
     def tasks(self) -> list[TaskProfile]:
-        raw_tasks = self._read(self.tasks_path, "tasks")
+        raw_tasks = self._read(self.tasks_path, "tasks") if self._legacy_mode else self._workspace_items("tasks")
         result: list[TaskProfile] = []
         for item in raw_tasks:
             scripts = tuple(item.get("scripts", []))
@@ -137,7 +184,30 @@ class ProfileRegistry:
             )
         return result
 
+    def _workspace_items(self, kind: str) -> list[dict[str, object]]:
+        paths = list((self.paths.workspace_dir / "games").glob(f"*/{kind}/*.json"))
+        paths += list((self.paths.workspace_dir / "global" / kind).glob("*.json"))
+        return [item for path in sorted(paths) if (item := read_json(path, {}))]
+
+    def _item_path(self, kind: str, item_id: str, game_id: str, scope: str) -> Path:
+        return self.paths.content_dir(kind, game_id, scope) / f"{safe_id(item_id, kind[:-1])}.json"
+
+    def _save_installation(self, profile: GameProfile) -> None:
+        document = read_json(self.paths.installations_file, {"schema_version": SCHEMA_VERSION, "installations": []})
+        items = {str(item.get("game_id", "")): item for item in document.get("installations", [])}
+        items[profile.id] = {
+            "game_id": profile.id,
+            "process_name": profile.process_name,
+            "launch_path": profile.launch_path,
+            "launch_args": profile.launch_args,
+            "launch_cwd": profile.launch_cwd,
+            "launch_wait_seconds": profile.launch_wait_seconds,
+        }
+        write_json(self.paths.installations_file, {"schema_version": SCHEMA_VERSION, "installations": list(items.values())})
+
     def ensure_defaults(self) -> None:
+        if not self._legacy_mode:
+            return
         if not self.games_path.exists():
             self.upsert_game(GameProfile("test", "test", "msedge.exe", "games/test/assets"))
 
@@ -239,12 +309,44 @@ class ProfileRegistry:
             launch_cwd,
             wait_seconds,
         )
+        if not self._legacy_mode:
+            write_json(
+                self.paths.game_dir(normalized.id) / "game.json",
+                {
+                    "schema_version": SCHEMA_VERSION,
+                    "id": normalized.id,
+                    "name": normalized.name,
+                    "process_name": normalized.process_name,
+                    "archived": False,
+                },
+            )
+            self._save_installation(normalized)
+            return GameProfile(
+                normalized.id,
+                normalized.name,
+                normalized.process_name,
+                str(self.paths.assets_dir(normalized.id) / "files"),
+                normalized.launch_path,
+                normalized.launch_args,
+                normalized.launch_cwd,
+                normalized.launch_wait_seconds,
+            )
         games = {item.id: item for item in self.games()}
         games[normalized.id] = normalized
         self._write(self.games_path, "games", [item.json() for item in games.values()])
         return normalized
 
     def delete_game(self, game_id: str) -> None:
+        if not self._legacy_mode:
+            game_path = self.paths.game_dir(game_id) / "game.json"
+            item = read_json(game_path, {})
+            if item:
+                item["archived"] = True
+                write_json(game_path, item)
+            document = read_json(self.paths.installations_file, {})
+            remaining = [item for item in document.get("installations", []) if item.get("game_id") != game_id]
+            write_json(self.paths.installations_file, {"schema_version": SCHEMA_VERSION, "installations": remaining})
+            return
         games = [item.json() for item in self.games() if item.id != game_id]
         self._write(self.games_path, "games", games)
 
@@ -277,12 +379,33 @@ class ProfileRegistry:
             tuple(step.strip() for step in profile.steps if step.strip()),
             scope,
         )
+        if not self._legacy_mode:
+            write_json(
+                self._item_path("scripts", normalized.id, normalized.game_id, normalized.scope),
+                {"schema_version": SCHEMA_VERSION, **normalized.json()},
+            )
+            return normalized
         scripts = {item.id: item for item in self.scripts()}
         scripts[normalized.id] = normalized
         self._write(self.scripts_path, "scripts", [item.json() for item in scripts.values()])
         return normalized
 
     def delete_script(self, script_id: str) -> None:
+        if not self._legacy_mode:
+            references = []
+            for task in self.tasks():
+                for item in task.scripts:
+                    reference = item if isinstance(item, str) else item.get("script_id", "")
+                    if reference == script_id:
+                        references.append(task.name)
+            if references:
+                raise ValueError(f"脚本仍被任务引用：{', '.join(references)}")
+            target = next((path for path in self.paths.workspace_dir.rglob(f"scripts/{safe_id(script_id, 'script')}.json")), None)
+            if target:
+                archive = self.paths.workspace_dir / ".archive" / "scripts" / target.name
+                archive.parent.mkdir(parents=True, exist_ok=True)
+                shutil.move(str(target), str(archive))
+            return
         scripts = [item.json() for item in self.scripts() if item.id != script_id]
         self._write(self.scripts_path, "scripts", scripts)
 
@@ -324,12 +447,25 @@ class ProfileRegistry:
             tuple(step.strip() for step in profile.steps if step.strip()),
             scope,
         )
+        if not self._legacy_mode:
+            write_json(
+                self._item_path("tasks", normalized.id, normalized.game_id, normalized.scope),
+                {"schema_version": SCHEMA_VERSION, **normalized.json()},
+            )
+            return normalized
         tasks = {item.id: item for item in self.tasks()}
         tasks[normalized.id] = normalized
         self._write(self.tasks_path, "tasks", [item.json() for item in tasks.values()])
         return normalized
 
     def delete_task(self, task_id: str) -> None:
+        if not self._legacy_mode:
+            target = next((path for path in self.paths.workspace_dir.rglob(f"tasks/{safe_id(task_id, 'task')}.json")), None)
+            if target:
+                archive = self.paths.workspace_dir / ".archive" / "tasks" / target.name
+                archive.parent.mkdir(parents=True, exist_ok=True)
+                shutil.move(str(target), str(archive))
+            return
         tasks = [item.json() for item in self.tasks() if item.id != task_id]
         self._write(self.tasks_path, "tasks", tasks)
 
