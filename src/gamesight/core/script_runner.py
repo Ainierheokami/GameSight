@@ -3,9 +3,12 @@
 from __future__ import annotations
 
 import ctypes
+import os
 import re
+import subprocess
 import sys
 import time
+from pathlib import Path
 from threading import Event, Thread
 from typing import Any
 
@@ -245,6 +248,91 @@ def _calculate_anchor_point(box: Rect, anchor: str = "center", offset_x: int = 0
     return px + offset_x, py + offset_y
 
 
+def _resolve_template_path(
+    raw_path: str,
+    game: Any | None = None,
+    profile_registry: Any | None = None,
+) -> Path | None:
+    """全路径与资产库自动寻址辅助函数，支持 asset:// 协议、ID、纯文件名、files/ 子目录及多游戏库递归查找。"""
+    from gamesight.storage import app_paths, resolve_asset_reference
+
+    clean_raw = raw_path.strip()
+    if not clean_raw:
+        return None
+
+    # 1. 尝试直接作为绝对或当前工作目录相对路径
+    p = Path(clean_raw)
+    if p.is_file():
+        return p.resolve()
+
+    # 2. asset:// 协议解析
+    storage_paths = getattr(profile_registry, "paths", app_paths) if profile_registry else app_paths
+    if clean_raw.startswith("asset://") and game and getattr(game, "id", None):
+        resolved = resolve_asset_reference(storage_paths, game.id, clean_raw)
+        if resolved and resolved.is_file():
+            return resolved.resolve()
+
+    # 3. 剥离前缀尝试在当前 game 与所有已注册 game 中查找
+    clean_name = clean_raw.removeprefix("asset://").strip()
+    clean_stem = Path(clean_name).stem
+    candidates_sub = [
+        clean_raw,
+        clean_name,
+        f"{clean_stem}.png",
+        f"files/{clean_name}",
+        f"files/{clean_stem}.png",
+    ]
+
+    games_to_check = []
+    if game:
+        games_to_check.append(game)
+    if profile_registry and hasattr(profile_registry, "games"):
+        try:
+            for g in profile_registry.games():
+                if not game or g.id != getattr(game, "id", None):
+                    games_to_check.append(g)
+        except Exception:
+            pass
+
+    for g in games_to_check:
+        assets_dir = getattr(g, "assets_dir", None)
+        roots: list[Path] = []
+        if assets_dir:
+            roots.append(Path(assets_dir))
+        g_id = getattr(g, "id", None)
+        if g_id:
+            try:
+                roots.append(storage_paths.assets_dir(g_id))
+            except Exception:
+                pass
+            roots.append(Path.cwd() / "workspace" / "games" / g_id / "assets")
+            roots.append(Path.cwd() / "games" / g_id / "assets")
+        for root in roots:
+            if not root.is_dir():
+                continue
+            for sub in candidates_sub:
+                cand = (root / sub).resolve()
+                if cand.is_file():
+                    return cand
+            for f in root.rglob("*"):
+                if f.is_file() and (f.name.lower() == clean_name.lower() or f.stem.lower() == clean_stem.lower()):
+                    return f.resolve()
+
+    # 4. 全局工作区与项目目录递归匹配
+    for base in [Path.cwd() / "workspace", Path.cwd()]:
+        if not base.is_dir():
+            continue
+        for sub in candidates_sub:
+            cand = (base / sub).resolve()
+            if cand.is_file():
+                return cand
+        for f in base.rglob("*"):
+            if f.is_file() and (f.name.lower() == clean_name.lower() or f.stem.lower() == clean_stem.lower()):
+                return f.resolve()
+
+    return None
+
+
 def _find_window_by_process(process_name: str, window_title: str = "") -> int | None:
     if sys.platform != "win32" or (not process_name and not window_title):
         return None
@@ -370,8 +458,6 @@ def launch_executable(
     cwd: str | Any | None = None,
     auto_elevate: bool = True,
 ) -> int | None:
-    from pathlib import Path
-    import subprocess
     exe_p = Path(executable).resolve()
     if not exe_p.is_file():
         raise FileNotFoundError(f"可执行文件不存在: {executable}")
@@ -957,7 +1043,6 @@ class ScriptRunner:
             return True
 
         elif kind == "find_template":
-            from pathlib import Path
             from gamesight.core.capture import capture_screen
             from gamesight.storage import app_paths, resolve_asset_reference
             from gamesight.vision.template import TemplateMatcher
@@ -972,27 +1057,8 @@ class ScriptRunner:
             raw_timeout = params.get("timeout_seconds", "").strip()
             timeout = float(raw_timeout) if (raw_timeout and float(raw_timeout) > 0) else 0.0
 
-            candidate_p = Path(raw_path)
-            if raw_path.startswith("asset://") and game and getattr(game, "id", None):
-                storage_paths = getattr(self._profile_registry, "paths", app_paths)
-                resolved_asset = resolve_asset_reference(storage_paths, game.id, raw_path)
-                if resolved_asset:
-                    candidate_p = resolved_asset
-            if not candidate_p.is_file():
-                if game and getattr(game, "assets_dir", None):
-                    p = (Path(game.assets_dir) / raw_path).resolve()
-                    if p.is_file():
-                        candidate_p = p
-                if not candidate_p.is_file() and game and getattr(game, "id", None):
-                    p = (Path.cwd() / "games" / game.id / "assets" / raw_path).resolve()
-                    if p.is_file():
-                        candidate_p = p
-                if not candidate_p.is_file():
-                    p = (Path.cwd() / raw_path).resolve()
-                    if p.is_file():
-                        candidate_p = p
-
-            if not candidate_p.is_file():
+            candidate_p = _resolve_template_path(raw_path, game=game, profile_registry=self._profile_registry)
+            if not candidate_p or not candidate_p.is_file():
                 if on_failure in {"skip", "continue", "ignore"}:
                     log_service.warn("SCRIPT", f"⚠️ 图像素材不存在「{raw_path}」，按失败策略【跳过】继续执行后续步骤。")
                     return True
@@ -1170,33 +1236,13 @@ class ScriptRunner:
 
         elif kind in {"if_template", "if_not_template"}:
             from gamesight.vision.template import TemplateMatcher
-            from gamesight.storage import resolve_asset_reference, app_paths
             raw_path = params.get("path", "").strip()
             confidence = float(params.get("confidence", "0.85"))
             then_script_id = params.get("then_script", "").strip()
             else_script_id = params.get("else_script", "").strip()
 
-            candidate_p = Path(raw_path)
-            if raw_path.startswith("asset://") and game and getattr(game, "id", None):
-                storage_paths = getattr(self._profile_registry, "paths", app_paths)
-                resolved_asset = resolve_asset_reference(storage_paths, game.id, raw_path)
-                if resolved_asset:
-                    candidate_p = resolved_asset
-            if not candidate_p.is_file():
-                if game and getattr(game, "assets_dir", None):
-                    p = (Path(game.assets_dir) / raw_path).resolve()
-                    if p.is_file():
-                        candidate_p = p
-                if not candidate_p.is_file() and game and getattr(game, "id", None):
-                    p = (Path.cwd() / "games" / game.id / "assets" / raw_path).resolve()
-                    if p.is_file():
-                        candidate_p = p
-                if not candidate_p.is_file():
-                    p = (Path.cwd() / raw_path).resolve()
-                    if p.is_file():
-                        candidate_p = p
-
-            if not candidate_p.is_file():
+            candidate_p = _resolve_template_path(raw_path, game=game, profile_registry=self._profile_registry)
+            if not candidate_p or not candidate_p.is_file():
                 raise FileNotFoundError(f"条件判断图像素材文件不存在: {raw_path}")
 
             frame = None
@@ -1240,34 +1286,14 @@ class ScriptRunner:
 
         elif kind in {"while_template", "while_not_template"}:
             from gamesight.vision.template import TemplateMatcher
-            from gamesight.storage import resolve_asset_reference, app_paths
             raw_path = params.get("path", "").strip()
             confidence = float(params.get("confidence", "0.85"))
             target_id = params.get("script_id", params.get("id", "")).strip()
             max_iter = max(1, int(params.get("max_iterations", params.get("max_iter", "20"))))
             interval = max(0.0, float(params.get("interval_seconds", params.get("interval", "1.0"))))
 
-            candidate_p = Path(raw_path)
-            if raw_path.startswith("asset://") and game and getattr(game, "id", None):
-                storage_paths = getattr(self._profile_registry, "paths", app_paths)
-                resolved_asset = resolve_asset_reference(storage_paths, game.id, raw_path)
-                if resolved_asset:
-                    candidate_p = resolved_asset
-            if not candidate_p.is_file():
-                if game and getattr(game, "assets_dir", None):
-                    p = (Path(game.assets_dir) / raw_path).resolve()
-                    if p.is_file():
-                        candidate_p = p
-                if not candidate_p.is_file() and game and getattr(game, "id", None):
-                    p = (Path.cwd() / "games" / game.id / "assets" / raw_path).resolve()
-                    if p.is_file():
-                        candidate_p = p
-                if not candidate_p.is_file():
-                    p = (Path.cwd() / raw_path).resolve()
-                    if p.is_file():
-                        candidate_p = p
-
-            if not candidate_p.is_file():
+            candidate_p = _resolve_template_path(raw_path, game=game, profile_registry=self._profile_registry)
+            if not candidate_p or not candidate_p.is_file():
                 raise FileNotFoundError(f"条件循环图像素材文件不存在: {raw_path}")
 
             if not target_id:
