@@ -1758,12 +1758,17 @@ export default function App() {
       const start = marqueeStartRef.current;
       const dist = Math.hypot(e.clientX - start.x, e.clientY - start.y);
 
-      // 拖拽移动超过 4 像素才正式激活框选矩形
+      // 拖拽移动超过 4 像素才正式激活框选矩形并彻底屏蔽浏览器文本选中
       if (dist > 4) {
         if (!isDraggingMarqueeRef.current) {
           isDraggingMarqueeRef.current = true;
           setIsMarqueeSelecting(true);
+          document.body.classList.add("is-marquee-active");
+          window.getSelection()?.removeAllRanges();
         }
+        e.preventDefault();
+        window.getSelection()?.removeAllRanges();
+
         const left = Math.min(start.x, e.clientX);
         const top = Math.min(start.y, e.clientY);
         const width = Math.abs(e.clientX - start.x);
@@ -1793,6 +1798,8 @@ export default function App() {
       if (isDraggingMarqueeRef.current) {
         setIsMarqueeSelecting(false);
         setMarqueeBox(null);
+        document.body.classList.remove("is-marquee-active");
+        window.getSelection()?.removeAllRanges();
         setTimeout(() => {
           isDraggingMarqueeRef.current = false;
         }, 50);
@@ -1803,6 +1810,7 @@ export default function App() {
     window.addEventListener("mousemove", onMouseMove);
     window.addEventListener("mouseup", onMouseUp);
     return () => {
+      document.body.classList.remove("is-marquee-active");
       window.removeEventListener("mousemove", onMouseMove);
       window.removeEventListener("mouseup", onMouseUp);
     };

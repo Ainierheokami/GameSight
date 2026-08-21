@@ -3177,3 +3177,22 @@ textarea {
   background: rgba(255, 255, 255, 0.08);
   margin: 4px 0;
 }
+
+
+/* 框选激活期间全局屏蔽任何文本选择与高亮重叠 */
+body.is-marquee-active,
+body.is-marquee-active * {
+  user-select: none !important;
+  -webkit-user-select: none !important;
+  cursor: crosshair !important;
+}
+
+/* 动作卡片结构区域默认不可选中文本（保证拖拽手感） */
+.step-card-wrapper,
+.step-rail,
+.step-summary,
+.step-summary-title,
+.inline-step-inserter {
+  user-select: none;
+  -webkit-user-select: none;
+}
