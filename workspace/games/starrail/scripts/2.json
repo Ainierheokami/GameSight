@@ -1,0 +1,13 @@
+{
+  "id": "2",
+  "game_id": "starrail",
+  "name": "登陆游戏",
+  "description": "",
+  "enabled": true,
+  "steps": [
+    "foreground_window",
+    "find_template(path=\"asset://crop_096637\", timeout_seconds=120)"
+  ],
+  "scope": "game",
+  "schema_version": 2
+}

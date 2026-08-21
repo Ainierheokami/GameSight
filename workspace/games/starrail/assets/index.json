@@ -1,0 +1,70 @@
+{
+  "schema_version": 2,
+  "assets": [
+    {
+      "id": "crop_033310",
+      "name": "crop_033310",
+      "file": "files/crop_033310.png"
+    },
+    {
+      "id": "crop_038457",
+      "name": "crop_038457",
+      "file": "files/crop_038457.png"
+    },
+    {
+      "id": "crop_046836",
+      "name": "crop_046836",
+      "file": "files/crop_046836.png"
+    },
+    {
+      "id": "crop_073683",
+      "name": "crop_073683",
+      "file": "files/crop_073683.png"
+    },
+    {
+      "id": "crop_096637",
+      "name": "crop_096637",
+      "file": "files/crop_096637.png"
+    },
+    {
+      "id": "crop_122009",
+      "name": "crop_122009",
+      "file": "files/crop_122009.png"
+    },
+    {
+      "id": "crop_143625",
+      "name": "crop_143625",
+      "file": "files/crop_143625.png"
+    },
+    {
+      "id": "crop_465015",
+      "name": "crop_465015",
+      "file": "files/crop_465015.png"
+    },
+    {
+      "id": "crop_510620",
+      "name": "crop_510620",
+      "file": "files/crop_510620.png"
+    },
+    {
+      "id": "crop_708543",
+      "name": "crop_708543",
+      "file": "files/crop_708543.png"
+    },
+    {
+      "id": "crop_747897",
+      "name": "crop_747897",
+      "file": "files/crop_747897.png"
+    },
+    {
+      "id": "crop_828301",
+      "name": "crop_828301",
+      "file": "files/crop_828301.png"
+    },
+    {
+      "id": "crop_978735",
+      "name": "crop_978735",
+      "file": "files/crop_978735.png"
+    }
+  ]
+}

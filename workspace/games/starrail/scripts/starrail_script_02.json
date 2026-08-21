@@ -1,0 +1,25 @@
+{
+  "id": "starrail_script_02",
+  "game_id": "starrail",
+  "name": "自动培养目标",
+  "description": "以现有队伍自动刷培养角色素材",
+  "enabled": true,
+  "steps": [
+    "foreground_window",
+    "input_key_down(scan_code=Alt)",
+    "find_template(path=\"asset://crop_046836\", timeout_seconds=5, on_failure=\"skip\")",
+    "find_template(path=\"asset://crop_465015\", timeout_seconds=5, on_failure=\"skip\")",
+    "find_template(path=\"asset://crop_510620\", timeout_seconds=5, on_failure=\"skip\")",
+    "find_template(path=\"asset://crop_708543\", action=\"move\", timeout_seconds=5, on_failure=\"skip\")",
+    "input_mouse_down()",
+    "sleep(seconds=5)",
+    "input_mouse_up()",
+    "find_template(path=\"asset://crop_747897\", action=\"click\", timeout_seconds=5, on_failure=\"skip\")",
+    "find_template(path=\"asset://crop_828301\", timeout_seconds=5, on_failure=\"skip\")",
+    "input_key_up(scan_code=Alt)",
+    "find_template(path=\"asset://crop_038457\", timeout_seconds=180, on_failure=\"skip\")",
+    "find_template(path=\"asset://crop_073683\", timeout_seconds=5)"
+  ],
+  "scope": "game",
+  "schema_version": 2
+}

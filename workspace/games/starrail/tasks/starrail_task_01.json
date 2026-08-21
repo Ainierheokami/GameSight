@@ -1,0 +1,32 @@
+{
+  "id": "starrail_task_01",
+  "game_id": "starrail",
+  "name": "1",
+  "description": "",
+  "enabled": true,
+  "scripts": [
+    {
+      "script_id": "1",
+      "enabled": true
+    },
+    {
+      "script_id": "2",
+      "enabled": true
+    },
+    {
+      "script_id": "starrail_script_01",
+      "enabled": true
+    },
+    {
+      "script_id": "starrail_script_02",
+      "enabled": true
+    },
+    {
+      "script_id": "starrail_script_01",
+      "enabled": true
+    }
+  ],
+  "steps": [],
+  "scope": "game",
+  "schema_version": 2
+}

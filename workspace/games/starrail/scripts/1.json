@@ -1,0 +1,14 @@
+{
+  "id": "1",
+  "game_id": "starrail",
+  "name": "打开游戏并等待就绪",
+  "description": "",
+  "enabled": true,
+  "steps": [
+    "launch_process()",
+    "wait_window()",
+    "foreground_window"
+  ],
+  "scope": "game",
+  "schema_version": 2
+}

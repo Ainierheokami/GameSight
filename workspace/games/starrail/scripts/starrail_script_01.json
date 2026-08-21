@@ -1,0 +1,18 @@
+{
+  "id": "starrail_script_01",
+  "game_id": "starrail",
+  "name": "领取每日活跃奖励",
+  "description": "",
+  "enabled": true,
+  "steps": [
+    "input_key_down(scan_code=Alt)",
+    "find_template(path=\"asset://crop_046836\", action=\"click\", timeout_seconds=5, on_failure=\"skip\")",
+    "input_key_up(scan_code=Alt)",
+    "find_template(path=\"asset://crop_978735\", timeout_seconds=5, on_failure=\"skip\")",
+    "find_template(path=\"asset://crop_143625\", timeout_seconds=5, on_failure=\"skip\")",
+    "find_template(path=\"asset://crop_033310\", timeout_seconds=5, on_failure=\"skip\")",
+    "find_template(path=\"asset://crop_073683\", timeout_seconds=5, on_failure=\"skip\")"
+  ],
+  "scope": "game",
+  "schema_version": 2
+}
