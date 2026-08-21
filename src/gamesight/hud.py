@@ -5,11 +5,12 @@ from dataclasses import asdict
 from pathlib import Path
 
 from gamesight.core.overlay import HudStyle
+from gamesight.storage import app_paths
 
 
 class HudSettingsRegistry:
-    def __init__(self, path: Path = Path("profiles/local.hud.json")) -> None:
-        self.path = path
+    def __init__(self, path: Path | None = None) -> None:
+        self.path = path or app_paths.config_dir / "hud.json"
 
     def load(self) -> HudStyle:
         if not self.path.exists():

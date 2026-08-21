@@ -30,6 +30,14 @@ from gamesight.core.overlay import HudStyle
 from gamesight.input.macro_runtime import MacroRuntime
 from gamesight.osd import OsdRegistry, OsdTarget
 from gamesight.profiles import GameProfile, ProfileRegistry, ScriptProfile, TaskProfile
+from gamesight.storage import (
+    app_paths,
+    archive_asset,
+    asset_records,
+    migrate_legacy_layout,
+    register_asset,
+    resolve_asset_reference,
+)
 
 WEB_DIR = Path(__file__).parent
 PROJECT_DIR = WEB_DIR.parents[2]
@@ -39,6 +47,7 @@ WEBUI_DIST_DIR = WEBUI_DIR / "dist"
 FRONTEND_DIR = WEBUI_DIST_DIR if WEBUI_DIST_DIR.is_dir() else STATIC_DIR
 IMAGE_SUFFIXES = {".png", ".jpg", ".jpeg", ".bmp", ".webp"}
 MAX_ASSET_BYTES = 20 * 1024 * 1024
+MIGRATION_REPORT = migrate_legacy_layout(app_paths)
 
 @asynccontextmanager
 async def lifespan(_app: FastAPI):
@@ -90,6 +99,17 @@ def health() -> dict[str, str]:
     """Return a small, dependency-free service readiness response."""
 
     return {"status": "ready", "version": __version__}
+
+
+@app.get("/api/storage")
+def storage_status() -> dict[str, object]:
+    return {
+        "schema_version": MIGRATION_REPORT.get("schema_version", 2),
+        "config_dir": str(app_paths.config_dir),
+        "workspace_dir": str(app_paths.workspace_dir),
+        "var_dir": str(app_paths.var_dir),
+        "migration": MIGRATION_REPORT,
+    }
 
 
 class GameProfileRequest(BaseModel):
@@ -228,8 +248,7 @@ def _game_profile(game_id: str) -> GameProfile:
 
 
 def _assets_root(game: GameProfile) -> Path:
-    configured = Path(game.assets_dir) if game.assets_dir else PROJECT_DIR / "games" / game.id / "assets"
-    return (configured if configured.is_absolute() else PROJECT_DIR / configured).resolve()
+    return profile_registry.paths.assets_dir(game.id).resolve()
 
 
 def _asset_file(game: GameProfile, asset_path: str) -> tuple[Path, Path]:
@@ -240,13 +259,12 @@ def _asset_file(game: GameProfile, asset_path: str) -> tuple[Path, Path]:
     return root, candidate
 
 
-def _asset_json(game: GameProfile, root: Path, asset: Path) -> dict[str, str]:
-    relative_path = asset.relative_to(root).as_posix()
-    configured = Path(game.assets_dir)
-    task_path = str(asset) if configured.is_absolute() else (configured / relative_path).as_posix()
+def _asset_json(game: GameProfile, record: dict[str, str]) -> dict[str, str]:
+    relative_path = record["file"]
     return {
-        "name": asset.name,
-        "path": task_path,
+        "id": record["id"],
+        "name": record.get("name", record["id"]),
+        "path": f"asset://{record['id']}",
         "relative_path": relative_path,
         "url": f"/api/games/{quote(game.id, safe='')}/assets/{quote(relative_path, safe='/')}",
     }
@@ -255,21 +273,13 @@ def _asset_json(game: GameProfile, root: Path, asset: Path) -> dict[str, str]:
 @app.get("/api/games/{game_id}/assets")
 def game_assets(game_id: str) -> dict[str, object]:
     game = _game_profile(game_id)
-    root = _assets_root(game)
-    if not root.is_dir():
-        return {"game_id": game.id, "assets": []}
-    assets = [
-        _asset_json(game, root, path)
-        for path in sorted(root.rglob("*"), key=lambda item: item.as_posix().lower())
-        if path.is_file() and path.suffix.lower() in IMAGE_SUFFIXES
-    ]
+    assets = [_asset_json(game, record) for record in asset_records(profile_registry.paths, game.id)]
     return {"game_id": game.id, "assets": assets}
 
 
 @app.post("/api/games/{game_id}/assets")
 async def upload_game_asset(game_id: str, file: UploadFile = File(...)) -> dict[str, object]:
     game = _game_profile(game_id)
-    root = _assets_root(game)
     raw_name = Path(file.filename or "upload.png").name
     stem = Path(raw_name).stem or "image"
     suffix = Path(raw_name).suffix.lower() or ".png"
@@ -280,16 +290,8 @@ async def upload_game_asset(game_id: str, file: UploadFile = File(...)) -> dict[
         raise HTTPException(422, "Uploaded asset is empty")
     if len(contents) > MAX_ASSET_BYTES:
         raise HTTPException(413, "Uploaded asset exceeds the 20 MB limit")
-    root.mkdir(parents=True, exist_ok=True)
-    target = (root / f"{stem}{suffix}").resolve()
-    if root not in target.parents:
-        raise HTTPException(422, "Invalid asset filename")
-    counter = 1
-    while target.exists():
-        target = (root / f"{stem}_{counter}{suffix}").resolve()
-        counter += 1
-    target.write_bytes(contents)
-    return {"asset": _asset_json(game, root, target)}
+    record = register_asset(profile_registry.paths, game.id, f"{stem}{suffix}", contents)
+    return {"asset": _asset_json(game, record)}
 
 
 @app.get("/api/games/{game_id}/assets/{asset_path:path}")
@@ -304,11 +306,9 @@ def serve_game_asset(game_id: str, asset_path: str) -> FileResponse:
 @app.delete("/api/games/{game_id}/assets/{asset_path:path}")
 def delete_game_asset(game_id: str, asset_path: str) -> dict[str, object]:
     game = _game_profile(game_id)
-    _, asset = _asset_file(game, asset_path)
-    if not asset.is_file():
+    if not archive_asset(profile_registry.paths, game.id, asset_path):
         raise HTTPException(404, "Asset not found")
-    asset.unlink()
-    return {"deleted": True, "relative_path": asset_path}
+    return {"deleted": True, "archived": True, "relative_path": asset_path}
 
 
 @app.get("/api/processes")
@@ -355,7 +355,10 @@ def save_script(request: ScriptProfileRequest) -> dict[str, object]:
 
 @app.delete("/api/scripts/{script_id}")
 def delete_script(script_id: str) -> dict[str, object]:
-    profile_registry.delete_script(script_id)
+    try:
+        profile_registry.delete_script(script_id)
+    except ValueError as error:
+        raise HTTPException(409, str(error)) from error
     return {"deleted": True, "id": script_id}
 
 
@@ -451,6 +454,10 @@ def test_template_match_api(request: TemplateTestRequest) -> dict[str, object]:
         raise HTTPException(422, "Template path cannot be empty")
 
     candidate_p = Path(raw_path)
+    if request.game_id and raw_path.startswith("asset://"):
+        resolved_asset = resolve_asset_reference(profile_registry.paths, request.game_id, raw_path)
+        if resolved_asset:
+            candidate_p = resolved_asset
     if not candidate_p.is_file():
         if request.game_id:
             try:
@@ -712,4 +719,3 @@ def run() -> None:
 
 if __name__ == "__main__":
     run()
-

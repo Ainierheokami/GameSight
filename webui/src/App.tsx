@@ -273,7 +273,7 @@ const stepTemplates = [
     category: "图像与识别",
     hint: "🖼️ 图像素材匹配",
     fields: [
-      ["path", "识别素材", "games/<游戏>/assets/button.png"],
+      ["path", "识别素材", "从游戏素材库选择"],
       ["confidence", "相似度阈值", "0.85"],
       ["action", "命中子动作", "click"],
       ["anchor", "目标对齐锚点", "center"],
@@ -824,41 +824,41 @@ export default function App() {
   };
 
   const deleteGame = async (gameId: string, gameName: string) => {
-    if (!window.confirm(`确定要永久删除游戏配置「${gameName}」吗？`)) return;
+    if (!window.confirm(`归档游戏「${gameName}」并移除本机启动绑定？脚本、任务和素材都会保留。`)) return;
     try {
       await api(`/api/games/${encodeURIComponent(gameId)}`, { method: "DELETE" });
       const remaining = games.filter((g) => g.id !== gameId);
       setGames(remaining);
       selectGame(remaining[0] || blankGame());
-      setNote(`已删除游戏「${gameName}」。`);
+      setNote(`已归档游戏「${gameName}」，关联自动化内容仍保留在工作区。`);
     } catch {
-      setNote(`删除游戏「${gameName}」失败。`);
+      setNote(`归档游戏「${gameName}」失败。`);
     }
   };
 
   const deleteScript = async (scriptId: string, scriptName: string) => {
-    if (!window.confirm(`确定要永久删除脚本「${scriptName}」吗？`)) return;
+    if (!window.confirm(`归档脚本「${scriptName}」？被任务引用时系统会阻止此操作。`)) return;
     try {
       await api(`/api/scripts/${encodeURIComponent(scriptId)}`, { method: "DELETE" });
       const remaining = scripts.filter((s) => s.id !== scriptId);
       setScripts(remaining);
       selectScript(remaining[0] || { ...blankScript(), game_id: games[0]?.id || "" });
-      setNote(`已删除脚本「${scriptName}」。`);
-    } catch {
-      setNote(`删除脚本「${scriptName}」失败。`);
+      setNote(`已归档脚本「${scriptName}」。`);
+    } catch (err: any) {
+      setNote(`无法归档脚本「${scriptName}」：${err?.message || "请检查任务引用"}`);
     }
   };
 
   const deleteTask = async (taskId: string, taskName: string) => {
-    if (!window.confirm(`确定要永久删除自动化任务「${taskName}」吗？`)) return;
+    if (!window.confirm(`归档任务「${taskName}」？任务文件仍可从工作区归档目录恢复。`)) return;
     try {
       await api(`/api/tasks/${encodeURIComponent(taskId)}`, { method: "DELETE" });
       const remaining = tasks.filter((t) => t.id !== taskId);
       setTasks(remaining);
       selectTask(remaining[0] || { ...blankTask(), game_id: games[0]?.id || "" });
-      setNote(`已删除任务「${taskName}」。`);
+      setNote(`已归档任务「${taskName}」。`);
     } catch {
-      setNote(`删除任务「${taskName}」失败。`);
+      setNote(`归档任务「${taskName}」失败。`);
     }
   };
 
@@ -932,7 +932,7 @@ export default function App() {
       setAssetGameId(result.game_id);
     } catch {
       setAssets([]);
-      setNote("素材库读取失败：请检查游戏素材目录。");
+      setNote("素材库读取失败：请检查工作区配置。");
     } finally {
       setAssetLoading(false);
     }
@@ -940,7 +940,7 @@ export default function App() {
 
   const openAssetPicker = async (index: number) => {
     const gameId = script.scope === "game" ? script.game_id : assetGameId || games[0]?.id;
-    if (!gameId) return setNote("请先创建游戏并设置素材目录。");
+    if (!gameId) return setNote("请先创建游戏。");
     setAssetPickerStep(index);
     await loadAssets(gameId);
   };
@@ -1416,7 +1416,7 @@ export default function App() {
                         className="secondary remove-btn"
                         onClick={() => void deleteGame(game.id, game.name || game.id)}
                       >
-                        删除游戏
+                        归档游戏
                       </button>
                     </>
                   )}
@@ -1430,15 +1430,11 @@ export default function App() {
                     onChange={(e) => {
                       const newId = e.target.value;
                       const oldId = game.id;
-                      let newAssets = game.assets_dir;
                       let newProcess = game.process_name;
-                      if (!newAssets || newAssets === `games/${oldId}/assets` || newAssets.startsWith("games/")) {
-                        newAssets = newId ? `games/${newId}/assets` : "";
-                      }
                       if (!newProcess || newProcess === `${oldId}.exe` || newProcess === "game.exe") {
                         newProcess = newId ? `${newId}.exe` : "";
                       }
-                      setGame({ ...game, id: newId, assets_dir: newAssets, process_name: newProcess });
+                      setGame({ ...game, id: newId, process_name: newProcess });
                     }}
                     placeholder="留空自动生成 (如 game_01)"
                   />
@@ -1461,17 +1457,8 @@ export default function App() {
                     placeholder={game.id ? `${game.id}.exe（留空自动使用）` : "StarRail.exe"}
                   />
                 </label>
-                <label>
-                  素材目录
-                  <input
-                    value={game.assets_dir}
-                    onChange={(e) =>
-                      setGame({ ...game, assets_dir: e.target.value })
-                    }
-                    placeholder={game.id ? `games/${game.id}/assets（留空自动使用）` : "games/StarRail/assets"}
-                  />
-                </label>
               </div>
+              <p className="note">游戏素材由工作区统一管理，脚本只保存 asset:// 逻辑引用，不再填写磁盘路径。</p>
               <h3>启动项（可选）</h3>
               <label>
                 可执行文件
@@ -1598,7 +1585,7 @@ export default function App() {
                         className="secondary remove-btn"
                         onClick={() => void deleteScript(script.id, script.name || script.id)}
                       >
-                        删除脚本
+                        归档脚本
                       </button>
                     </>
                   )}
@@ -2148,7 +2135,7 @@ export default function App() {
                       className="secondary remove-btn"
                       onClick={() => void deleteTask(task.id, task.name || task.id)}
                     >
-                      删除任务
+                      归档任务
                     </button>
                   )}
                   <label className="switch">
@@ -2433,7 +2420,7 @@ export default function App() {
                 <div><small>MATERIAL LIBRARY</small><h2>图像素材</h2></div>
                 <span>{assets.length} 个素材</span>
               </div>
-              <p>按游戏素材目录自动读取图片。上传后即可在“图像识别”步骤中直接选择，不再填写文件路径。</p>
+              <p>从自动化工作区读取游戏素材。上传后脚本只保存 asset:// 逻辑引用，不再依赖磁盘路径。</p>
               <div className="asset-library-actions">
                 <select aria-label="选择素材库游戏" value={assetGameId} onChange={(event) => void loadAssets(event.target.value)}>
                   <option value="">选择游戏素材库</option>
@@ -2988,4 +2975,3 @@ export default function App() {
     </main>
   );
 }
-

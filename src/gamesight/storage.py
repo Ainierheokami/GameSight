@@ -13,6 +13,7 @@ from typing import Any
 
 
 SCHEMA_VERSION = 2
+ASSET_SUFFIXES = {".png", ".jpg", ".jpeg", ".bmp", ".webp"}
 _SAFE_ID = re.compile(r"[^a-z0-9_-]+")
 
 
@@ -129,6 +130,85 @@ def _copy_legacy_assets(source: Path, destination: Path) -> list[dict[str, str]]
     if records:
         write_json(destination / "index.json", {"schema_version": SCHEMA_VERSION, "assets": records})
     return records
+
+
+def asset_records(paths: AppPaths, game_id: str) -> list[dict[str, str]]:
+    root = paths.assets_dir(game_id)
+    document = read_json(root / "index.json", {"schema_version": SCHEMA_VERSION, "assets": []})
+    records = [dict(item) for item in document.get("assets", []) if item.get("id") and item.get("file")]
+    known_files = {str(item["file"]).replace("\\", "/") for item in records}
+    used_ids = {str(item["id"]) for item in records}
+    changed = False
+    for file in sorted((root / "files").rglob("*")) if (root / "files").is_dir() else ():
+        if not file.is_file() or file.suffix.lower() not in ASSET_SUFFIXES:
+            continue
+        relative = file.relative_to(root).as_posix()
+        if relative in known_files:
+            continue
+        asset_id = safe_id(file.stem, "asset")
+        base_id = asset_id
+        counter = 2
+        while asset_id in used_ids:
+            asset_id = f"{base_id}-{counter}"
+            counter += 1
+        records.append({"id": asset_id, "name": file.stem, "file": relative})
+        known_files.add(relative)
+        used_ids.add(asset_id)
+        changed = True
+    valid = [item for item in records if (root / str(item["file"])).is_file()]
+    if changed or len(valid) != len(records):
+        write_json(root / "index.json", {"schema_version": SCHEMA_VERSION, "assets": valid})
+    return valid
+
+
+def resolve_asset_reference(paths: AppPaths, game_id: str, reference: str) -> Path | None:
+    if not reference.startswith("asset://"):
+        candidate = Path(reference)
+        return candidate.resolve() if candidate.is_file() else None
+    asset_id = reference.removeprefix("asset://").strip()
+    record = next((item for item in asset_records(paths, game_id) if item["id"] == asset_id), None)
+    if not record:
+        return None
+    root = paths.assets_dir(game_id).resolve()
+    candidate = (root / record["file"]).resolve()
+    return candidate if root in candidate.parents and candidate.is_file() else None
+
+
+def register_asset(paths: AppPaths, game_id: str, filename: str, contents: bytes) -> dict[str, str]:
+    root = paths.assets_dir(game_id)
+    suffix = Path(filename).suffix.lower() or ".png"
+    asset_id = safe_id(Path(filename).stem, "asset")
+    records = asset_records(paths, game_id)
+    used_ids = {item["id"] for item in records}
+    base_id = asset_id
+    counter = 2
+    while asset_id in used_ids:
+        asset_id = f"{base_id}-{counter}"
+        counter += 1
+    target = root / "files" / f"{asset_id}{suffix}"
+    target.parent.mkdir(parents=True, exist_ok=True)
+    target.write_bytes(contents)
+    record = {"id": asset_id, "name": Path(filename).stem or asset_id, "file": target.relative_to(root).as_posix()}
+    records.append(record)
+    write_json(root / "index.json", {"schema_version": SCHEMA_VERSION, "assets": records})
+    return record
+
+
+def archive_asset(paths: AppPaths, game_id: str, relative_path: str) -> bool:
+    root = paths.assets_dir(game_id).resolve()
+    candidate = (root / relative_path).resolve()
+    if root not in candidate.parents or not candidate.is_file():
+        return False
+    archive = paths.workspace_dir / ".archive" / "assets" / safe_id(game_id, "game") / candidate.name
+    archive.parent.mkdir(parents=True, exist_ok=True)
+    counter = 2
+    while archive.exists():
+        archive = archive.with_name(f"{archive.stem}-{counter}{archive.suffix}")
+        counter += 1
+    shutil.move(str(candidate), str(archive))
+    remaining = [item for item in asset_records(paths, game_id) if item["file"] != relative_path]
+    write_json(root / "index.json", {"schema_version": SCHEMA_VERSION, "assets": remaining})
+    return True
 
 
 def migrate_legacy_layout(paths: AppPaths) -> dict[str, Any]:

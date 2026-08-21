@@ -1,7 +1,6 @@
-# Profiles
+# Legacy Profiles (V1)
 
-Keep machine- or account-specific settings here. Commit only reusable examples;
-use `local.*` names for private settings, which are ignored by Git.
+This directory is retained only as a non-destructive migration source.
 
 Suggested future files:
 
@@ -11,10 +10,10 @@ genshin.1920x1080.example.toml
 local.toml
 ```
 
-WebUI currently maintains these ignored local files automatically:
+New writes use the portable V2 layout:
 
 ```text
-local.games.json  # game process, assets, and optional launch command
-local.tasks.json  # task metadata and ordered automation steps
-local.osd.json    # explicit OSD target whitelist
+config/local/  # machine-only settings and installation bindings
+workspace/     # versionable games, assets, scripts, and tasks
+var/           # logs, captures, cache, and migration backups
 ```

@@ -141,13 +141,14 @@ class ProfileRegistry:
     def scripts(self) -> list[ScriptProfile]:
         if not self._legacy_mode:
             raw_scripts = self._workspace_items("scripts")
+            game_ids = {game.id for game in self.games()}
             return [
                 ScriptProfile(
                     id=str(item.get("id", "")),
                     game_id=str(item.get("game_id", "")),
                     name=str(item.get("name", "")),
                     description=str(item.get("description", "")),
-                    enabled=bool(item.get("enabled", True)),
+                    enabled=bool(item.get("enabled", True)) and (item.get("scope", "game") == "global" or item.get("game_id", "") in game_ids),
                     steps=tuple(item.get("steps", [])),
                     scope=str(item.get("scope", "game")),
                 )
@@ -166,6 +167,7 @@ class ProfileRegistry:
 
     def tasks(self) -> list[TaskProfile]:
         raw_tasks = self._read(self.tasks_path, "tasks") if self._legacy_mode else self._workspace_items("tasks")
+        game_ids = {game.id for game in self.games()} if not self._legacy_mode else set()
         result: list[TaskProfile] = []
         for item in raw_tasks:
             scripts = tuple(item.get("scripts", []))
@@ -176,7 +178,7 @@ class ProfileRegistry:
                     game_id=item.get("game_id", ""),
                     name=item.get("name", ""),
                     description=item.get("description", ""),
-                    enabled=item.get("enabled", True),
+                    enabled=bool(item.get("enabled", True)) and (self._legacy_mode or item.get("scope", "game") == "global" or item.get("game_id", "") in game_ids),
                     scripts=scripts,
                     steps=steps,
                     scope=item.get("scope", "game"),
@@ -436,6 +438,16 @@ class ProfileRegistry:
                 scripts_list.append(s.strip())
             elif isinstance(s, dict) and s.get("script_id"):
                 scripts_list.append({"script_id": str(s["script_id"]).strip(), "enabled": bool(s.get("enabled", True))})
+
+        if not self._legacy_mode:
+            known_scripts = {script.id for script in self.scripts()}
+            missing = [
+                item if isinstance(item, str) else item.get("script_id", "")
+                for item in scripts_list
+                if (item if isinstance(item, str) else item.get("script_id", "")) not in known_scripts
+            ]
+            if missing:
+                raise ValueError(f"Unknown script id: {', '.join(missing)}")
 
         normalized = TaskProfile(
             normalized_id,

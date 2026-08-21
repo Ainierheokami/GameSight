@@ -9,6 +9,7 @@ from pathlib import Path
 from threading import Thread
 
 from gamesight.core.overlay import LogOverlay
+from gamesight.storage import app_paths
 
 
 def _format_audit_event(event: dict[str, object]) -> str | None:
@@ -47,7 +48,7 @@ def _follow_input_audit(overlay: LogOverlay, audit_path: Path) -> None:
 def main() -> None:
     parser = argparse.ArgumentParser(description="Attach the GameSight HUD to a game window.")
     parser.add_argument("--hwnd", required=True, type=int, help="Target game window handle (decimal)")
-    parser.add_argument("--audit-log", type=Path, default=Path("logs/mcp-input.jsonl"))
+    parser.add_argument("--audit-log", type=Path, default=app_paths.var_dir / "logs" / "mcp-input.jsonl")
     arguments = parser.parse_args()
 
     overlay = LogOverlay(lines=4, close_when_target_lost=True)

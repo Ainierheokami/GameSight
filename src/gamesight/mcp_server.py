@@ -8,6 +8,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 from mcp.server.fastmcp import FastMCP
+from gamesight.storage import app_paths
 
 from gamesight import __version__
 from gamesight.games import available_games
@@ -34,7 +35,7 @@ def _windows() -> WindowController:
     return _window_controller
 
 def _audit(action: str, **details: object) -> None:
-    path = Path("logs") / "mcp-input.jsonl"; path.parent.mkdir(exist_ok=True)
+    path = app_paths.var_dir / "logs" / "mcp-input.jsonl"; path.parent.mkdir(parents=True, exist_ok=True)
     with path.open("a", encoding="utf-8") as file:
         file.write(json.dumps({"at": datetime.now(timezone.utc).isoformat(), "action": action, **details}) + "\n")
 

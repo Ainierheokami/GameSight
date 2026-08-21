@@ -18,6 +18,9 @@ profiles/local.*
 assets/private/
 output/
 .playwright-cli/
+config/local/
+workspace/
+var/
 
 # Editors and operating systems
 .vscode/

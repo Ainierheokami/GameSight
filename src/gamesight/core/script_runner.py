@@ -757,6 +757,7 @@ class ScriptRunner:
         elif kind == "find_template":
             from pathlib import Path
             from gamesight.core.capture import capture_screen
+            from gamesight.storage import app_paths, resolve_asset_reference
             from gamesight.vision.template import TemplateMatcher
 
             raw_path = params.get("path", "").strip()
@@ -770,6 +771,11 @@ class ScriptRunner:
             timeout = float(raw_timeout) if (raw_timeout and float(raw_timeout) > 0) else 0.0
 
             candidate_p = Path(raw_path)
+            if raw_path.startswith("asset://") and game and getattr(game, "id", None):
+                storage_paths = getattr(self._profile_registry, "paths", app_paths)
+                resolved_asset = resolve_asset_reference(storage_paths, game.id, raw_path)
+                if resolved_asset:
+                    candidate_p = resolved_asset
             if not candidate_p.is_file():
                 if game and getattr(game, "assets_dir", None):
                     p = (Path(game.assets_dir) / raw_path).resolve()

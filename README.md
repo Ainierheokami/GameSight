@@ -5,19 +5,21 @@
 ## 目录
 
 ```text
-src/gamesight/
-  core/       截图、输入、日志、重试等与游戏无关的能力
-  vision/     OCR、模板匹配、颜色/特征识别的抽象接口
-  games/      每款游戏独立的流程、素材引用和配置
-assets/       共用图片等静态资源
-profiles/     本机显示、窗口和任务方案配置
-tests/        不依赖实际游戏窗口的单元测试
+src/gamesight/  程序核心代码
+config/local/   本机设置和游戏安装绑定（不提交）
+workspace/      游戏定义、素材、脚本和任务；可独立建立 Git 仓库
+var/            日志、捕获、缓存、备份和临时文件（不提交）
+profiles/       V1 旧数据，仅作为迁移来源保留
+games/          V1 旧素材，仅作为迁移来源保留
+tests/          不依赖实际游戏窗口的单元测试
 ```
 
 ## 原则
 
 - `core` 不得包含游戏名称、坐标或图片素材。
-- 游戏专用坐标、识别条件和流程只放在 `games/<game>/`。
+- 游戏专用素材、脚本和任务只放在 `workspace/games/<game>/`。
+- 本机 EXE 路径等安装信息只放在 `config/local/installations.json`，不得写入工作区。
+- 脚本通过 `asset://<素材ID>` 引用图片，不保存磁盘路径。
 - 复杂判断可写 Python；可调参数应留在配置或游戏模块中。
 - 不提交账号、密码、令牌、截图录像等个人数据。
 
@@ -50,11 +52,11 @@ HUD 以窗口句柄（HWND）为目标，随游戏窗口移动和缩放，不会
 gamesight-overlay --hwnd 123456
 ```
 
-它会将状态和 `logs/mcp-input.jsonl` 中的 MCP 键鼠操作显示在游戏客户端区域左上角。也可通过 `POST /api/overlay/attach/{source_id}` 附着已发现的窗口源；只支持窗口化或无边框窗口化游戏，独占全屏通常不会让普通桌面 HUD 显示在上方。
+它会将状态和 `var/logs/mcp-input.jsonl` 中的 MCP 键鼠操作显示在游戏客户端区域左上角。也可通过 `POST /api/overlay/attach/{source_id}` 附着已发现的窗口源；只支持窗口化或无边框窗口化游戏，独占全屏通常不会让普通桌面 HUD 显示在上方。
 
 真正覆盖独占全屏的 Steam 式 OSD 必须在游戏进程内挂接 DirectX/OpenGL/Vulkan 的呈现过程。它和外置 HUD 是不同的高风险能力（也可能触发游戏反作弊），因此不会默认启用或注入；当前稳定路径是无边框窗口化 + 外置 HUD。
 
-OSD 目标只能由用户填写并写入 `profiles/local.osd.json`（该文件不提交）。每一项需明确进程名、图形后端与是否启用；可参考 [osd.example.json](profiles/osd.example.json)。本地 API 提供 `GET/PUT /api/osd/targets` 供 WebUI 保存这份白名单。
+OSD 目标只能由用户填写并写入 `config/local/osd.json`（该文件不提交）。每一项需明确进程名、图形后端与是否启用；可参考 [osd.example.json](profiles/osd.example.json)。本地 API 提供 `GET/PUT /api/osd/targets` 供 WebUI 保存这份白名单。
 
 ## 通用窗口快捷操作
 
@@ -85,7 +87,19 @@ gamesight-web
 
 ## MCP 智能体接入
 
-运行 `gamesight-mcp` 可启动标准 MCP stdio Server。它提供 `gamesight_status`、`list_capture_sources`、`select_capture_source`、`selected_capture_source`、`foreground_window`、`press_scan_codes`、`press_chord`、`type_text`、`move_mouse` 与 `click_screen_position` 工具。键鼠操作仅作用于前台窗口，并写入 `logs/mcp-input.jsonl` 审计日志。
+运行 `gamesight-mcp` 可启动标准 MCP stdio Server。它提供 `gamesight_status`、`list_capture_sources`、`select_capture_source`、`selected_capture_source`、`foreground_window`、`press_scan_codes`、`press_chord`、`type_text`、`move_mouse` 与 `click_screen_position` 工具。键鼠操作仅作用于前台窗口，并写入 `var/logs/mcp-input.jsonl` 审计日志。
+
+## 自动化工作区
+
+默认工作区是仓库根目录的 `workspace/`。需要把脚本、任务和素材独立成另一个仓库时，可在 `config/local/app.json` 设置相对或绝对路径：
+
+```json
+{
+  "workspace_path": "../GameSight-Automations"
+}
+```
+
+也可以使用环境变量 `GAMESIGHT_WORKSPACE` 临时覆盖。首次启动 V2 存储时会把旧 `profiles/local.*` 和 `games/` 内容复制到新结构，并在 `var/backups/storage-v1/` 保存备份；旧数据不会被删除。
 
 ## 输入录制与回放
 

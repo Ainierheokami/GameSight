@@ -5,6 +5,7 @@ import numpy as np
 from gamesight.osd import OsdRegistry
 from gamesight.input.macro_runtime import MacroRuntime
 from gamesight.profiles import ProfileRegistry
+from gamesight.storage import AppPaths
 from gamesight.web import app as web_app
 from gamesight.web.app import app
 
@@ -62,17 +63,17 @@ def test_profile_endpoints_save_user_configuration(tmp_path) -> None:
 
 def test_asset_library_lists_serves_uploads_and_deletes_game_images(tmp_path) -> None:
     original = web_app.profile_registry
-    assets_dir = tmp_path / "demo-assets"
-    web_app.profile_registry = ProfileRegistry(tmp_path / "local.games.json", tmp_path / "local.tasks.json", tmp_path / "local.scripts.json")
+    paths = AppPaths.for_project(tmp_path)
+    assets_dir = paths.assets_dir("demo") / "files"
+    web_app.profile_registry = ProfileRegistry(paths=paths)
     try:
-        client.get("/api/games")
         game = client.put(
             "/api/games",
-            json={"id": "demo", "name": "Demo Game", "assets_dir": str(assets_dir)},
+            json={"id": "demo", "name": "Demo Game"},
         )
         assert game.status_code == 200
 
-        assets_dir.mkdir()
+        assets_dir.mkdir(parents=True)
         (assets_dir / "button.PNG").write_bytes(b"first-image")
         (assets_dir / "notes.txt").write_text("not an image", encoding="utf-8")
 
@@ -80,22 +81,24 @@ def test_asset_library_lists_serves_uploads_and_deletes_game_images(tmp_path) ->
         assert listed.status_code == 200
         assert listed.json()["assets"] == [
             {
-                "name": "button.PNG",
-                "path": str(assets_dir / "button.PNG"),
-                "relative_path": "button.PNG",
-                "url": "/api/games/demo/assets/button.PNG",
+                "id": "button",
+                "name": "button",
+                "path": "asset://button",
+                "relative_path": "files/button.PNG",
+                "url": "/api/games/demo/assets/files/button.PNG",
             }
         ]
-        assert client.get("/api/games/demo/assets/button.PNG").content == b"first-image"
+        assert client.get("/api/games/demo/assets/files/button.PNG").content == b"first-image"
 
         uploaded = client.post(
             "/api/games/demo/assets",
             files={"file": ("target.webp", b"second-image", "image/webp")},
         )
         assert uploaded.status_code == 200
-        assert uploaded.json()["asset"]["relative_path"] == "target.webp"
+        assert uploaded.json()["asset"]["path"] == "asset://target"
+        assert uploaded.json()["asset"]["relative_path"] == "files/target.webp"
 
-        assert client.delete("/api/games/demo/assets/button.PNG").status_code == 200
+        assert client.delete("/api/games/demo/assets/files/button.PNG").status_code == 200
         assert not (assets_dir / "button.PNG").exists()
         assert client.get("/api/games/demo/assets/../local.games.json").status_code == 404
     finally:
@@ -221,6 +224,4 @@ def test_delete_profiles_endpoints(tmp_path) -> None:
         assert len(registry.games()) == 0
     finally:
         web_app.profile_registry = original
-
-
 

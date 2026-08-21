@@ -6,6 +6,8 @@ import json
 from dataclasses import asdict, dataclass
 from pathlib import Path
 
+from gamesight.storage import app_paths
+
 
 BACKENDS = ("d3d11", "d3d12", "opengl", "vulkan")
 
@@ -24,8 +26,8 @@ class OsdTarget:
 class OsdRegistry:
     """Small local whitelist persisted separately from committed profiles."""
 
-    def __init__(self, path: Path = Path("profiles/local.osd.json")) -> None:
-        self.path = path
+    def __init__(self, path: Path | None = None) -> None:
+        self.path = path or app_paths.config_dir / "osd.json"
 
     def list(self) -> list[OsdTarget]:
         if not self.path.exists():
