@@ -14,7 +14,6 @@ dist/
 # Local runtime data
 logs/
 captures/
-profiles/local.*
 assets/private/
 output/
 .playwright-cli/

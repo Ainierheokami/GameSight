@@ -9,8 +9,6 @@ src/gamesight/  程序核心代码
 config/local/   本机设置和游戏安装绑定（不提交）
 workspace/      游戏定义、素材、脚本和任务；可独立建立 Git 仓库
 var/            日志、捕获、缓存、备份和临时文件（不提交）
-profiles/       V1 旧数据，仅作为迁移来源保留
-games/          V1 旧素材，仅作为迁移来源保留
 tests/          不依赖实际游戏窗口的单元测试
 ```
 
@@ -56,7 +54,7 @@ gamesight-overlay --hwnd 123456
 
 真正覆盖独占全屏的 Steam 式 OSD 必须在游戏进程内挂接 DirectX/OpenGL/Vulkan 的呈现过程。它和外置 HUD 是不同的高风险能力（也可能触发游戏反作弊），因此不会默认启用或注入；当前稳定路径是无边框窗口化 + 外置 HUD。
 
-OSD 目标只能由用户填写并写入 `config/local/osd.json`（该文件不提交）。每一项需明确进程名、图形后端与是否启用；可参考 [osd.example.json](profiles/osd.example.json)。本地 API 提供 `GET/PUT /api/osd/targets` 供 WebUI 保存这份白名单。
+OSD 目标只能由用户填写并写入 `config/local/osd.json`（该文件不提交）。每一项需明确进程名、图形后端与是否启用；可参考 [osd.example.json](config/defaults/osd.example.json)。本地 API 提供 `GET/PUT /api/osd/targets` 供 WebUI 保存这份白名单。
 
 ## 通用窗口快捷操作
 
@@ -99,7 +97,7 @@ gamesight-web
 }
 ```
 
-也可以使用环境变量 `GAMESIGHT_WORKSPACE` 临时覆盖。首次启动 V2 存储时会把旧 `profiles/local.*` 和 `games/` 内容复制到新结构，并在 `var/backups/storage-v1/` 保存备份；旧数据不会被删除。
+也可以使用环境变量 `GAMESIGHT_WORKSPACE` 临时覆盖。V1 兼容导入器只用于旧版本升级；当前项目不再保留或读取旧目录作为活动数据源，迁移备份位于 `var/backups/storage-v1/`。
 
 ## 输入录制与回放
 
