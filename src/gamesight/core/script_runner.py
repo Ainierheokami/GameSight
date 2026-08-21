@@ -76,6 +76,7 @@ class ExecutionStatus:
     elapsed_seconds: float = 0.0
     captured_hwnd: int | None = None
     captured_process: str = ""
+    error_screenshot: str | None = None
 
     def json(self) -> dict[str, Any]:
         return {
@@ -95,7 +96,45 @@ class ExecutionStatus:
             "elapsed_seconds": self.elapsed_seconds,
             "captured_hwnd": self.captured_hwnd,
             "captured_process": self.captured_process,
+            "error_screenshot": self.error_screenshot,
         }
+
+
+def _capture_error_snapshot(capture_manager: Any | None = None) -> str | None:
+    """发生异常时抓取当前画面的轻量 Base64 现场截图（供 WebUI 报错弹窗与日志详情直接预览）。"""
+    try:
+        frame = None
+        if capture_manager:
+            try:
+                frame = capture_manager.latest_frame()
+            except Exception:
+                pass
+        if frame is None:
+            from gamesight.core.capture import capture_screen
+
+            frame = capture_screen()
+
+        if frame is None:
+            return None
+
+        import base64
+        import cv2
+
+        h, w = frame.shape[:2]
+        max_dim = 1280
+        if max(h, w) > max_dim:
+            scale = max_dim / float(max(h, w))
+            new_w, new_h = int(w * scale), int(h * scale)
+            frame = cv2.resize(frame, (new_w, new_h), interpolation=cv2.INTER_AREA)
+
+        success, buffer = cv2.imencode(".jpg", frame, [int(cv2.IMWRITE_JPEG_QUALITY), 75])
+        if not success:
+            return None
+        b64_str = base64.b64encode(buffer).decode("ascii")
+        return f"data:image/jpeg;base64,{b64_str}"
+    except Exception as e:
+        log_service.debug("CAPTURE", f"错误现场快照抓取跳过: {e}")
+        return None
 
 
 def _get_step_hint(step_expr: str) -> str:
@@ -1099,8 +1138,17 @@ class ScriptRunner:
     ) -> bool:
         resolved_game = _resolve_game_for_script(ScriptProfile("", "", ""), game, self._profile_registry) if game is None else game
         evt = Event()
-        log_service.info("SCRIPT", f"🛠️ 单步即时调试: {step_expr}")
-        return self.execute_step(step_expr, game=resolved_game, stop_event=evt, depth=0)
+        log_service.info("SCRIPT", f"🛠️ 运行本步动作: {step_expr}")
+        try:
+            return self.execute_step(step_expr, game=resolved_game, stop_event=evt, depth=0)
+        except Exception as e:
+            err_text = str(e)
+            screenshot = _capture_error_snapshot(self._capture_manager)
+            detail: dict[str, Any] = {"step": step_expr, "error": err_text}
+            if screenshot:
+                detail["error_screenshot"] = screenshot
+            log_service.error("SCRIPT", f"单步运行失败: {err_text}", detail)
+            raise e
 
     def run_script(
         self,
@@ -1150,14 +1198,20 @@ class ScriptRunner:
                 self.execute_step(step_expr, game=resolved_game, stop_event=evt)
             except Exception as e:
                 err_text = str(e)
+                screenshot = _capture_error_snapshot(self._capture_manager)
                 with self._lock:
                     self._current_status.is_running = False
                     self._current_status.status = "failed"
                     self._current_status.failed_step_index = idx
                     self._current_status.failed_step_expr = step_expr
                     self._current_status.error_message = err_text
+                    self._current_status.error_screenshot = screenshot
                     self._current_status.elapsed_seconds = round(time.time() - self._current_status.started_at, 1)
-                log_service.error("SCRIPT", f"步骤 [{idx}] 执行失败: {err_text}", {"step": step_expr, "error": err_text})
+                
+                detail: dict[str, Any] = {"step": step_expr, "error": err_text}
+                if screenshot:
+                    detail["error_screenshot"] = screenshot
+                log_service.error("SCRIPT", f"步骤 [{idx}] 执行失败: {err_text}", detail)
                 if self._overlay:
                     self._overlay.write(f"执行中断: {script.name}")
                 return False

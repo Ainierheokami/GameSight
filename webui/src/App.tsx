@@ -96,7 +96,7 @@ type LogItem = {
   level: "INFO" | "WARN" | "ERROR" | "DEBUG";
   category: "SYSTEM" | "SCRIPT" | "TASK" | "INPUT" | "MCP" | "CAPTURE";
   message: string;
-  detail?: Record<string, object> | null;
+  detail?: Record<string, any> | null;
 };
 type View = "概览" | "游戏" | "脚本" | "任务" | "进程" | "设置" | "日志";
 
@@ -537,6 +537,7 @@ interface ExecutionStatus {
   elapsed_seconds: number;
   captured_hwnd?: number | null;
   captured_process?: string;
+  error_screenshot?: string | null;
 }
 
 const emptyExecStatus: ExecutionStatus = {
@@ -556,6 +557,7 @@ const emptyExecStatus: ExecutionStatus = {
   elapsed_seconds: 0,
   captured_hwnd: null,
   captured_process: "",
+  error_screenshot: null,
 };
 
 interface TemplateTestResult {
@@ -577,6 +579,7 @@ export default function App() {
   const [view, setView] = useState<View>(getSavedView());
   const [execStatus, setExecStatus] = useState<ExecutionStatus>(emptyExecStatus);
   const [showErrorModal, setShowErrorModal] = useState<boolean>(false);
+  const [previewingImage, setPreviewingImage] = useState<string | null>(null);
   const [testingTemplateIndex, setTestingTemplateIndex] = useState<number | null>(null);
   const [templateTestResult, setTemplateTestResult] = useState<TemplateTestResult | null>(null);
   const [health, setHealth] = useState<Health | null>(null);
@@ -3307,7 +3310,22 @@ export default function App() {
                       <span className="log-time">{entry.timestamp}</span>
                       <span className={`log-level-badge ${entry.level.toLowerCase()}`}>{entry.level}</span>
                       <span className="log-category-badge">{entry.category}</span>
-                      <span className="log-message">{entry.message}</span>
+                      <span className="log-message">
+                        {entry.message}
+                        {entry.detail?.error_screenshot && (
+                          <span className="log-screenshot-attachment">
+                            <button
+                              type="button"
+                              className="log-screenshot-thumb-btn"
+                              title="点击放大查看故障现场画面"
+                              onClick={() => setPreviewingImage(String(entry.detail?.error_screenshot))}
+                            >
+                              <img src={String(entry.detail?.error_screenshot)} alt="故障现场缩略图" />
+                              <span>📸 查看现场截图</span>
+                            </button>
+                          </span>
+                        )}
+                      </span>
                     </div>
                   ))
               ) : (
@@ -3504,6 +3522,25 @@ export default function App() {
                   <div className="error-message-text">{execStatus.error_message || "执行遇到未捕获的错误。"}</div>
                 </div>
 
+                {execStatus.error_screenshot && (
+                  <div className="error-screenshot-box">
+                    <div className="error-screenshot-header">
+                      <span>📸 故障发生时的现场画面</span>
+                      <small>点击查看大图</small>
+                    </div>
+                    <div
+                      className="error-screenshot-preview"
+                      role="button"
+                      tabIndex={0}
+                      title="点击全屏放大查看现场截图"
+                      onClick={() => setPreviewingImage(execStatus.error_screenshot || null)}
+                    >
+                      <img src={execStatus.error_screenshot} alt="执行故障现场截图" />
+                      <div className="error-screenshot-overlay-hint">🔍 点击放大查看全图</div>
+                    </div>
+                  </div>
+                )}
+
                 <div className="error-troubleshoot-box">
                   <b>💡 排查与处理建议：</b>
                   <ul>
@@ -3531,6 +3568,43 @@ export default function App() {
             </section>
           </div>
         )}
+        {previewingImage && (
+          <div
+            className="image-viewer-backdrop"
+            role="presentation"
+            onMouseDown={(e) => {
+              if (e.target === e.currentTarget) setPreviewingImage(null);
+            }}
+          >
+            <section className="image-viewer-modal" role="dialog" aria-modal="true">
+              <header className="image-viewer-header">
+                <div>
+                  <small>FAILURE SNAPSHOT</small>
+                  <h2>故障发生时的现场画面捕获</h2>
+                </div>
+                <button type="button" className="secondary" onClick={() => setPreviewingImage(null)}>
+                  关闭
+                </button>
+              </header>
+              <div className="image-viewer-body">
+                <img src={previewingImage} alt="故障现场全屏截图" />
+              </div>
+              <footer className="image-viewer-footer">
+                <a
+                  href={previewingImage}
+                  download={`gamesight_error_${Date.now()}.jpg`}
+                  className="image-download-link"
+                >
+                  ⬇️ 下载现场原图
+                </a>
+                <button type="button" className="primary" onClick={() => setPreviewingImage(null)}>
+                  我知道了
+                </button>
+              </footer>
+            </section>
+          </div>
+        )}
+
         {templateTestResult && (
           <div className="test-modal-backdrop" role="presentation" onMouseDown={(e) => { if (e.target === e.currentTarget) setTemplateTestResult(null); }}>
             <section className="test-modal" role="dialog" aria-modal="true">

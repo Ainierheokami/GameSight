@@ -2644,3 +2644,198 @@ textarea {
     transform: translateX(0) scale(1);
   }
 }
+
+/* ==========================================================================
+   Error Screenshot & Failure Snapshot Viewer (故障现场快照与图片查看器)
+   ========================================================================== */
+
+/* 报错弹窗内部现场画面卡片 */
+.error-screenshot-box {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin-top: 14px;
+  padding: 12px;
+  background: #f8fafc;
+  border: 1px solid #e2e8f0;
+  border-radius: 8px;
+}
+
+.error-screenshot-header {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  font-size: 12px;
+  color: #334155;
+  font-weight: 600;
+}
+.error-screenshot-header small {
+  color: #3b82f6;
+  font-weight: normal;
+  font-size: 11px;
+}
+
+.error-screenshot-preview {
+  position: relative;
+  width: 100%;
+  max-height: 220px;
+  border-radius: 6px;
+  overflow: hidden;
+  background: #0f172a;
+  cursor: pointer;
+  border: 1px solid #cbd5e1;
+  display: flex;
+  justify-content: center;
+  align-items: center;
+}
+.error-screenshot-preview img {
+  width: 100%;
+  max-height: 220px;
+  object-fit: contain;
+  transition: transform 160ms ease;
+}
+.error-screenshot-preview:hover img {
+  transform: scale(1.02);
+}
+.error-screenshot-overlay-hint {
+  position: absolute;
+  bottom: 8px;
+  right: 8px;
+  padding: 3px 8px;
+  background: rgba(15, 23, 42, 0.75);
+  backdrop-filter: blur(4px);
+  color: #fff;
+  font-size: 10px;
+  border-radius: 4px;
+  pointer-events: none;
+  transition: opacity 160ms ease;
+}
+
+/* 日志列表行内现场截图附件按钮 */
+.log-screenshot-attachment {
+  display: inline-flex;
+  align-items: center;
+  margin-left: 10px;
+  vertical-align: middle;
+}
+.log-screenshot-thumb-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 2px 8px 2px 4px;
+  background: #fee2e2;
+  border: 1px solid #fca5a5;
+  border-radius: 6px;
+  color: #991b1b;
+  font-size: 11px;
+  cursor: pointer;
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.05);
+  transition: all 140ms ease;
+}
+.log-screenshot-thumb-btn:hover {
+  background: #fecaca;
+  border-color: #f87171;
+  transform: translateY(-1px);
+  box-shadow: 0 2px 6px rgba(239, 68, 68, 0.2);
+}
+.log-screenshot-thumb-btn img {
+  width: 22px;
+  height: 18px;
+  border-radius: 3px;
+  object-fit: cover;
+  background: #000;
+}
+
+/* 全屏大图查看器弹窗 (Image Viewer Modal) */
+.image-viewer-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 100000;
+  display: grid;
+  place-items: center;
+  padding: 24px;
+  background: rgba(15, 23, 42, 0.82);
+  backdrop-filter: blur(12px);
+  -webkit-backdrop-filter: blur(12px);
+  animation: viewer-fade-in 180ms ease-out;
+}
+
+.image-viewer-modal {
+  display: flex;
+  flex-direction: column;
+  width: 90vw;
+  max-width: 1100px;
+  max-height: 88vh;
+  background: #fff;
+  border-radius: 12px;
+  box-shadow: 0 20px 50px rgba(0, 0, 0, 0.4);
+  overflow: hidden;
+  animation: viewer-scale-in 200ms cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+.image-viewer-header {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  padding: 16px 20px;
+  border-bottom: 1px solid #e2e8f0;
+  background: #f8fafc;
+}
+.image-viewer-header small {
+  color: #64748b;
+  font: 10px "JetBrains Mono";
+  text-transform: uppercase;
+}
+.image-viewer-header h2 {
+  margin: 2px 0 0;
+  font-size: 16px;
+  color: #0f172a;
+}
+
+.image-viewer-body {
+  display: grid;
+  place-items: center;
+  padding: 16px;
+  background: #090d16;
+  overflow: auto;
+  min-height: 300px;
+  max-height: calc(88vh - 140px);
+}
+.image-viewer-body img {
+  max-width: 100%;
+  max-height: 100%;
+  object-fit: contain;
+  border-radius: 4px;
+  box-shadow: 0 4px 20px rgba(0, 0, 0, 0.5);
+}
+
+.image-viewer-footer {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  padding: 12px 20px;
+  border-top: 1px solid #e2e8f0;
+  background: #fff;
+}
+.image-download-link {
+  font-size: 13px;
+  color: #2563eb;
+  text-decoration: none;
+  font-weight: 500;
+  padding: 6px 12px;
+  border-radius: 6px;
+  transition: background 120ms ease;
+}
+.image-download-link:hover {
+  background: #eff6ff;
+  text-decoration: underline;
+}
+
+@keyframes viewer-fade-in {
+  from { opacity: 0; }
+  to { opacity: 1; }
+}
+@keyframes viewer-scale-in {
+  from { opacity: 0; transform: scale(0.95); }
+  to { opacity: 1; transform: scale(1); }
+}
