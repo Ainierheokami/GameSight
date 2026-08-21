@@ -630,6 +630,15 @@ const extractTemplateImageFromLog = (entry: LogItem, assets: Asset[]): { name: s
   return null;
 };
 
+const normalizeImageUrl = (url: string | null | undefined): string => {
+  if (!url) return "";
+  let clean = url.trim();
+  while (clean.startsWith("data:image/jpeg;base64,data:image/jpeg;base64,")) {
+    clean = clean.slice("data:image/jpeg;base64,".length);
+  }
+  return clean;
+};
+
 export default function App() {
   const dragSourceId = useRef<string | null>(null);
   const macroState = useRef<MacroStatus["state"]>("idle");
@@ -3916,11 +3925,11 @@ export default function App() {
                 </button>
               </header>
               <div className="image-viewer-body">
-                <img src={previewingImage} alt="故障现场全屏截图" />
+                <img src={normalizeImageUrl(previewingImage)} alt="故障现场全屏截图" />
               </div>
               <footer className="image-viewer-footer">
                 <a
-                  href={previewingImage}
+                  href={normalizeImageUrl(previewingImage)}
                   download={`gamesight_error_${Date.now()}.jpg`}
                   className="image-download-link"
                 >

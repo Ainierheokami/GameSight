@@ -856,8 +856,6 @@ class ScriptRunner:
             game_title = getattr(game, "name", "") if game else ""
             hwnd = _find_window_by_process(proc_name, game_title) if (proc_name or game_title) else None
             if hwnd and sys.platform == "win32":
-                import ctypes
-
                 # 发送 WM_CLOSE (0x0010)
                 ctypes.windll.user32.PostMessageW(hwnd, 0x0010, 0, 0)
                 log_service.info("SCRIPT", f"🚪 已向窗口 [{hwnd}] 发送优雅退出信号 (WM_CLOSE)")
@@ -1083,7 +1081,7 @@ class ScriptRunner:
                             "template_name": candidate_p.name,
                             "template_path": str(candidate_p),
                             "game_id": getattr(game, "id", "") if game else "",
-                            "error_screenshot": f"data:image/jpeg;base64,{snapshot_b64}" if snapshot_b64 else None,
+                            "error_screenshot": snapshot_b64,
                         }
                         if on_failure in {"skip", "continue", "ignore"}:
                             log_service.warn(
@@ -1100,7 +1098,7 @@ class ScriptRunner:
                         "template_name": candidate_p.name,
                         "template_path": str(candidate_p),
                         "game_id": getattr(game, "id", "") if game else "",
-                        "error_screenshot": f"data:image/jpeg;base64,{snapshot_b64}" if snapshot_b64 else None,
+                        "error_screenshot": snapshot_b64,
                     }
                     if on_failure in {"skip", "continue", "ignore"}:
                         log_service.warn(
