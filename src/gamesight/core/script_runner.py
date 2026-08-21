@@ -1074,14 +1074,36 @@ class ScriptRunner:
 
                 if timeout > 0:
                     if time.monotonic() - start_t >= timeout:
+                        snapshot_b64 = self._capture_error_snapshot()
+                        warn_detail = {
+                            "template_name": candidate_p.name,
+                            "template_path": str(candidate_p),
+                            "game_id": getattr(game, "id", "") if game else "",
+                            "error_screenshot": f"data:image/jpeg;base64,{snapshot_b64}" if snapshot_b64 else None,
+                        }
                         if on_failure in {"skip", "continue", "ignore"}:
-                            log_service.warn("SCRIPT", f"⚠️ 在 {timeout:.1f} 秒内未匹配到素材「{candidate_p.name}」，按失败策略【跳过】继续执行后续步骤。")
+                            log_service.warn(
+                                "SCRIPT",
+                                f"⚠️ 在 {timeout:.1f} 秒内未匹配到素材「{candidate_p.name}」，按失败策略【跳过】继续执行后续步骤。",
+                                warn_detail,
+                            )
                             return True
                         raise TimeoutError(f"在 {timeout:.1f} 秒内未能在画面中匹配到素材「{candidate_p.name}」（最高相似度: {score:.3f} < {confidence:.2f}）")
                     time.sleep(0.3)
                 else:
+                    snapshot_b64 = self._capture_error_snapshot()
+                    warn_detail = {
+                        "template_name": candidate_p.name,
+                        "template_path": str(candidate_p),
+                        "game_id": getattr(game, "id", "") if game else "",
+                        "error_screenshot": f"data:image/jpeg;base64,{snapshot_b64}" if snapshot_b64 else None,
+                    }
                     if on_failure in {"skip", "continue", "ignore"}:
-                        log_service.warn("SCRIPT", f"⚠️ 画面中未匹配到素材「{candidate_p.name}」，按失败策略【跳过】继续执行后续步骤。")
+                        log_service.warn(
+                            "SCRIPT",
+                            f"⚠️ 画面中未匹配到素材「{candidate_p.name}」，按失败策略【跳过】继续执行后续步骤。",
+                            warn_detail,
+                        )
                         return True
                     raise RuntimeError(f"画面中未匹配到素材「{candidate_p.name}」（最高相似度: {score:.3f} < {confidence:.2f}）")
 

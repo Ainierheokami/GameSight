@@ -612,8 +612,9 @@ const extractTemplateImageFromLog = (entry: LogItem, assets: Asset[]): { name: s
   if (entry.detail?.template_name || entry.detail?.template_path) {
     const rawName = String(entry.detail.template_name || entry.detail.template_path);
     const fileName = rawName.split(/[/\\]/).pop() || rawName;
+    const stemName = fileName.replace(/\.[^/.]+$/, "");
     const gameId = String(entry.detail.game_id || "");
-    const matched = assets.find((a) => a.name === fileName || a.relative_path === rawName || a.path.endsWith(fileName));
+    const matched = assets.find((a) => a.name === fileName || a.name === stemName || a.relative_path === rawName || a.path.endsWith(fileName) || a.path.includes(stemName));
     const url = matched?.url || `/api/assets/preview?path=${encodeURIComponent(rawName)}&game_id=${encodeURIComponent(gameId)}`;
     return { name: fileName, url };
   }
@@ -621,7 +622,8 @@ const extractTemplateImageFromLog = (entry: LogItem, assets: Asset[]): { name: s
   if (match && match[1]) {
     const rawName = match[1];
     const fileName = rawName.split(/[/\\]/).pop() || rawName;
-    const matched = assets.find((a) => a.name === fileName || a.relative_path === rawName || a.path.endsWith(fileName));
+    const stemName = fileName.replace(/\.[^/.]+$/, "");
+    const matched = assets.find((a) => a.name === fileName || a.name === stemName || a.relative_path === rawName || a.path.endsWith(fileName) || a.path.includes(stemName));
     const url = matched?.url || `/api/assets/preview?path=${encodeURIComponent(rawName)}`;
     return { name: fileName, url };
   }

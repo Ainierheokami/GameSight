@@ -322,46 +322,69 @@ def delete_game_asset(game_id: str, asset_path: str) -> dict[str, object]:
 
 @app.get("/api/assets/preview")
 def preview_asset_image(path: str, game_id: str = "") -> FileResponse:
-    """Flexible image asset preview endpoint supporting relative names, asset URLs, and full paths."""
+    """Flexible image asset preview endpoint supporting relative names, asset IDs, files subfolder, and paths."""
     raw_path = path.strip()
     if not raw_path:
         raise HTTPException(422, "Image path is required")
 
+    # 1. 尝试直接作为绝对路径
     p = Path(raw_path)
     if p.is_file() and p.suffix.lower() in IMAGE_SUFFIXES:
         return FileResponse(p)
 
-    if game_id and raw_path.startswith("asset://"):
-        resolved = resolve_asset_reference(profile_registry.paths, game_id, raw_path)
-        if resolved and resolved.is_file():
-            return FileResponse(resolved)
+    # 2. 如果包含 asset:// 前缀
+    clean_ref = raw_path
+    if clean_ref.startswith("asset://"):
+        asset_id = clean_ref.removeprefix("asset://").strip()
+        # 尝试使用特定 game 或遍历所有 game
+        games_to_check = [profile_registry.game(game_id)] if game_id and profile_registry.game(game_id) else profile_registry.games()
+        for g in games_to_check:
+            resolved = resolve_asset_reference(profile_registry.paths, g.id, f"asset://{asset_id}")
+            if resolved and resolved.is_file():
+                return FileResponse(resolved)
 
-    if game_id:
-        game = profile_registry.game(game_id)
-        if game:
-            root = _assets_root(game)
-            target = (root / raw_path).resolve()
-            if target.is_file() and target.suffix.lower() in IMAGE_SUFFIXES:
-                return FileResponse(target)
+    # 3. 提取纯文件名与纯 ID stem
+    clean_name = Path(raw_path.removeprefix("asset://")).name
+    clean_stem = Path(clean_name).stem.lower()
+    clean_name_lower = clean_name.lower()
 
-    fname = Path(raw_path).name.lower()
-    for g in profile_registry.games():
+    # 4. 优先在指定 game 中查找
+    games_list = []
+    if game_id and profile_registry.game(game_id):
+        games_list.append(profile_registry.game(game_id))
+    games_list.extend([g for g in profile_registry.games() if not game_id or g.id != game_id])
+
+    for g in games_list:
         root = _assets_root(g)
-        if root.is_dir():
-            for f in root.rglob("*"):
-                if f.is_file() and f.name.lower() == fname and f.suffix.lower() in IMAGE_SUFFIXES:
+        if not root.is_dir():
+            continue
+        # 直接路径检测
+        for candidate_sub in [raw_path, f"files/{clean_name}", clean_name, f"files/{clean_stem}.png", f"{clean_stem}.png"]:
+            cand = (root / candidate_sub).resolve()
+            if cand.is_file() and cand.suffix.lower() in IMAGE_SUFFIXES:
+                return FileResponse(cand)
+
+        # 遍历 root 及 files 目录递归匹配
+        for f in root.rglob("*"):
+            if f.is_file() and f.suffix.lower() in IMAGE_SUFFIXES:
+                if f.name.lower() == clean_name_lower or f.stem.lower() == clean_stem:
                     return FileResponse(f)
 
+    # 5. 在项目根目录与 workspace 目录递归查找
     for base in [app_paths.workspace_dir, app_paths.project_root]:
-        target = (base / raw_path).resolve()
-        if target.is_file() and target.suffix.lower() in IMAGE_SUFFIXES:
-            return FileResponse(target)
-        if base.is_dir():
-            for f in base.rglob("*"):
-                if f.is_file() and f.name.lower() == fname and f.suffix.lower() in IMAGE_SUFFIXES:
+        if not base.is_dir():
+            continue
+        for candidate_sub in [raw_path, clean_name, f"{clean_stem}.png"]:
+            cand = (base / candidate_sub).resolve()
+            if cand.is_file() and cand.suffix.lower() in IMAGE_SUFFIXES:
+                return FileResponse(cand)
+        for f in base.rglob("*"):
+            if f.is_file() and f.suffix.lower() in IMAGE_SUFFIXES:
+                if f.name.lower() == clean_name_lower or f.stem.lower() == clean_stem:
                     return FileResponse(f)
 
     raise HTTPException(404, f"Asset image not found: {raw_path}")
+
 
 
 
