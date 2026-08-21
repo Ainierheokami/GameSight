@@ -2998,24 +2998,39 @@ textarea {
   font-weight: 700 !important;
 }
 
-/* 批量操作顶部智能自悬浮条 (Sticky Floating Action Bar) */
+/* 批量操作全局固定悬浮胶囊栏 (Fixed Floating Action Island) */
 .selection-action-bar {
-  position: sticky;
-  top: 12px;
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 12px;
-  padding: 10px 18px;
-  margin-bottom: 14px;
-  background: rgba(15, 23, 42, 0.90) !important;
-  backdrop-filter: blur(20px) saturate(180%);
-  -webkit-backdrop-filter: blur(20px) saturate(180%);
+  position: fixed !important;
+  top: 24px !important;
+  left: 50% !important;
+  transform: translateX(-50%) !important;
+  z-index: 9999 !important;
+  display: flex !important;
+  align-items: center !important;
+  justify-content: space-between !important;
+  gap: 18px !important;
+  padding: 10px 24px !important;
+  min-width: 580px;
+  max-width: 90vw;
+  background: rgba(15, 23, 42, 0.92) !important;
+  backdrop-filter: blur(24px) saturate(200%) !important;
+  -webkit-backdrop-filter: blur(24px) saturate(200%) !important;
   border: 1px solid rgba(56, 189, 248, 0.85) !important;
-  border-radius: 10px;
-  box-shadow: 0 12px 36px rgba(0, 0, 0, 0.55), 0 0 20px rgba(56, 189, 248, 0.25) !important;
-  animation: banner-slide-down 0.18s cubic-bezier(0.16, 1, 0.3, 1);
-  z-index: 999;
+  border-radius: 999px !important;
+  box-shadow: 0 16px 48px rgba(0, 0, 0, 0.7), 0 0 28px rgba(56, 189, 248, 0.35) !important;
+  animation: floating-island-drop 0.22s cubic-bezier(0.16, 1, 0.3, 1) !important;
+  user-select: none;
+}
+
+@keyframes floating-island-drop {
+  from {
+    opacity: 0;
+    transform: translate(-50%, -18px) scale(0.96);
+  }
+  to {
+    opacity: 1;
+    transform: translate(-50%, 0) scale(1);
+  }
 }
 
 .selection-info {

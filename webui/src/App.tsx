@@ -711,6 +711,8 @@ export default function App() {
   const [clipboardSteps, setClipboardSteps] = useState<Step[]>([]);
   const [isMarqueeSelecting, setIsMarqueeSelecting] = useState<boolean>(false);
   const marqueeStartRef = useRef<{ x: number; y: number } | null>(null);
+  const marqueeInitialSelectionRef = useRef<string[]>([]);
+  const isDraggingMarqueeRef = useRef<boolean>(false);
   const [marqueeBox, setMarqueeBox] = useState<{ left: number; top: number; width: number; height: number } | null>(null);
   const [batchRunningIndices, setBatchRunningIndices] = useState<number[]>([]);
   const stepPositionsRef = useRef<Map<string, number>>(new Map());
@@ -942,8 +944,10 @@ export default function App() {
   };
 
   const handleStepClick = (e: React.MouseEvent, stepId: string, index: number) => {
-    const targetTag = (e.target as HTMLElement).tagName.toLowerCase();
-    if (["input", "select", "button", "textarea", "a"].includes(targetTag) || (e.target as HTMLElement).closest("button, select, input")) {
+    if (isDraggingMarqueeRef.current) return;
+    const target = e.target as HTMLElement;
+    const targetTag = target.tagName.toLowerCase();
+    if (["input", "select", "button", "textarea", "a", "option", "kbd"].includes(targetTag) || target.closest("button, select, input, textarea, a, .step-rail")) {
       return;
     }
 
@@ -1749,38 +1753,51 @@ export default function App() {
 
   // 框选滑动多选监听 (Marquee Drag Selection)
   useEffect(() => {
-    if (!isMarqueeSelecting) return;
-
     const onMouseMove = (e: MouseEvent) => {
       if (!marqueeStartRef.current) return;
       const start = marqueeStartRef.current;
-      const left = Math.min(start.x, e.clientX);
-      const top = Math.min(start.y, e.clientY);
-      const width = Math.abs(e.clientX - start.x);
-      const height = Math.abs(e.clientY - start.y);
+      const dist = Math.hypot(e.clientX - start.x, e.clientY - start.y);
 
-      setMarqueeBox({ left, top, width, height });
+      // 拖拽移动超过 4 像素才正式激活框选矩形
+      if (dist > 4) {
+        if (!isDraggingMarqueeRef.current) {
+          isDraggingMarqueeRef.current = true;
+          setIsMarqueeSelecting(true);
+        }
+        const left = Math.min(start.x, e.clientX);
+        const top = Math.min(start.y, e.clientY);
+        const width = Math.abs(e.clientX - start.x);
+        const height = Math.abs(e.clientY - start.y);
 
-      // 计算相交的卡片
-      const intersectingIds: string[] = [];
-      stepElementsRef.current.forEach((el, id) => {
-        const rect = el.getBoundingClientRect();
-        const intersects = !(
-          rect.right < left ||
-          rect.left > left + width ||
-          rect.bottom < top ||
-          rect.top > top + height
-        );
-        if (intersects) intersectingIds.push(id);
-      });
+        setMarqueeBox({ left, top, width, height });
 
-      setSelectedStepIds(intersectingIds);
+        // 计算相交的卡片
+        const intersectingIds: string[] = [];
+        stepElementsRef.current.forEach((el, id) => {
+          const rect = el.getBoundingClientRect();
+          const intersects = !(
+            rect.right < left ||
+            rect.left > left + width ||
+            rect.bottom < top ||
+            rect.top > top + height
+          );
+          if (intersects) intersectingIds.push(id);
+        });
+
+        const merged = Array.from(new Set([...marqueeInitialSelectionRef.current, ...intersectingIds]));
+        setSelectedStepIds(merged);
+      }
     };
 
     const onMouseUp = () => {
-      setIsMarqueeSelecting(false);
+      if (isDraggingMarqueeRef.current) {
+        setIsMarqueeSelecting(false);
+        setMarqueeBox(null);
+        setTimeout(() => {
+          isDraggingMarqueeRef.current = false;
+        }, 50);
+      }
       marqueeStartRef.current = null;
-      setMarqueeBox(null);
     };
 
     window.addEventListener("mousemove", onMouseMove);
@@ -1789,7 +1806,7 @@ export default function App() {
       window.removeEventListener("mousemove", onMouseMove);
       window.removeEventListener("mouseup", onMouseUp);
     };
-  }, [isMarqueeSelecting]);
+  }, []);
 
   useEffect(() => {
     const handlePaste = (e: ClipboardEvent) => {
@@ -2530,15 +2547,22 @@ export default function App() {
                   className="step-list"
                   ref={stepsContainerRef}
                   onMouseDown={(e) => {
-                    // 如果点击在卡片外部的空白区域，开启框选
-                    const targetTag = (e.target as HTMLElement).tagName.toLowerCase();
-                    if (e.button === 0 && !["input", "select", "button", "textarea"].includes(targetTag)) {
-                      if ((e.target as HTMLElement).classList.contains("step-list")) {
-                        if (!e.ctrlKey && !e.shiftKey) clearSelection();
-                        marqueeStartRef.current = { x: e.clientX, y: e.clientY };
-                        setIsMarqueeSelecting(true);
-                      }
+                    // 只要点击在动作列表内部（非输入控件或排序把手），均可启动框选
+                    if (e.button !== 0) return;
+                    const target = e.target as HTMLElement;
+                    const targetTag = target.tagName.toLowerCase();
+                    if (["input", "select", "button", "textarea", "a", "option", "kbd"].includes(targetTag) || target.closest("button, select, input, textarea, a, .step-rail")) {
+                      return;
                     }
+                    if (!e.ctrlKey && !e.shiftKey && !e.metaKey) {
+                      // 普通拖拽：如果点击在未选中的卡片或空白处，预备清空并重新框选
+                      marqueeInitialSelectionRef.current = [];
+                    } else {
+                      // 按住 Ctrl/Shift：累加框选
+                      marqueeInitialSelectionRef.current = [...selectedStepIds];
+                    }
+                    marqueeStartRef.current = { x: e.clientX, y: e.clientY };
+                    isDraggingMarqueeRef.current = false;
                   }}
                   onDragOver={(event) => {
                     event.preventDefault();
