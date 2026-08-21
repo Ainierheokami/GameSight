@@ -98,7 +98,7 @@ type LogItem = {
   message: string;
   detail?: Record<string, object> | null;
 };
-type View = "概览" | "游戏" | "脚本" | "任务" | "进程" | "工具" | "日志";
+type View = "概览" | "游戏" | "脚本" | "任务" | "进程" | "设置" | "日志";
 
 const api = async <T,>(url: string, init?: RequestInit) => {
   const r = await fetch(url, init);
@@ -513,7 +513,7 @@ const formatDuration = (milliseconds: number) => {
 const getSavedView = (): View => {
   try {
     const saved = localStorage.getItem("gamesight_active_view");
-    if (saved && ["概览", "游戏", "脚本", "任务", "进程", "工具", "日志"].includes(saved)) {
+    if (saved && ["概览", "游戏", "脚本", "任务", "进程", "设置", "日志"].includes(saved)) {
       return saved as View;
     }
   } catch {}
@@ -764,7 +764,7 @@ export default function App() {
     try {
       localStorage.setItem("gamesight_active_view", targetView);
     } catch {}
-    if (targetView === "工具" && !assetGameId && games[0]) void loadAssets(games[0].id);
+    if (targetView === "设置" && !assetGameId && games[0]) void loadAssets(games[0].id);
     if (targetView === "日志") void fetchLogs();
   };
 
@@ -1472,7 +1472,7 @@ export default function App() {
   const isCreatingScript = !scripts.some((s) => s.id === script.id);
   const isCreatingTask = !tasks.some((t) => t.id === task.id);
 
-  const nav: View[] = ["概览", "游戏", "脚本", "任务", "进程", "工具", "日志"];
+  const nav: View[] = ["概览", "游戏", "脚本", "任务", "进程", "设置", "日志"];
 
   return (
     <main className="app">
@@ -3011,7 +3011,7 @@ export default function App() {
           </div>
         )}
 
-        {view === "工具" && (
+        {view === "设置" && (
           <div className="tools">
             <section className="tool-card asset-library">
               <div className="asset-library-heading">
