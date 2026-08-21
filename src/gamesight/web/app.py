@@ -441,27 +441,13 @@ def delete_script(script_id: str) -> dict[str, object]:
     return {"deleted": True, "id": script_id}
 
 
-@app.post("/api/scripts/{script_id}/run")
-def run_script(script_id: str) -> dict[str, object]:
-    profile_registry.ensure_defaults()
-    script = next((item for item in profile_registry.scripts() if item.id == script_id), None)
-    if script is None:
-        raise HTTPException(404, "Script profile not found")
-    Thread(target=script_runner.run_script, args=(script,), name=f"run-script-{script_id}", daemon=True).start()
-    return {
-        "success": True,
-        "script_id": script.id,
-        "name": script.name,
-        "step_count": len(script.steps),
-    }
-
-
 class StepRunRequest(BaseModel):
     step_expr: str
     game_id: str = ""
 
 
 @app.post("/api/scripts/step/run")
+@app.post("/api/steps/run")
 def run_single_step(request: StepRunRequest) -> dict[str, object]:
     step_expr = request.step_expr.strip()
     if not step_expr:
@@ -478,6 +464,21 @@ def run_single_step(request: StepRunRequest) -> dict[str, object]:
     except Exception as e:
         log_service.error("SCRIPT", f"单步调试执行失败: {e}")
         raise HTTPException(500, f"执行单步动作失败: {e}") from e
+
+
+@app.post("/api/scripts/{script_id}/run")
+def run_script(script_id: str) -> dict[str, object]:
+    profile_registry.ensure_defaults()
+    script = next((item for item in profile_registry.scripts() if item.id == script_id), None)
+    if script is None:
+        raise HTTPException(404, "Script profile not found")
+    Thread(target=script_runner.run_script, args=(script,), name=f"run-script-{script_id}", daemon=True).start()
+    return {
+        "success": True,
+        "script_id": script.id,
+        "name": script.name,
+        "step_count": len(script.steps),
+    }
 
 
 
