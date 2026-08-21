@@ -320,6 +320,51 @@ def delete_game_asset(game_id: str, asset_path: str) -> dict[str, object]:
     return {"deleted": True, "archived": True, "relative_path": asset_path}
 
 
+@app.get("/api/assets/preview")
+def preview_asset_image(path: str, game_id: str = "") -> FileResponse:
+    """Flexible image asset preview endpoint supporting relative names, asset URLs, and full paths."""
+    raw_path = path.strip()
+    if not raw_path:
+        raise HTTPException(422, "Image path is required")
+
+    p = Path(raw_path)
+    if p.is_file() and p.suffix.lower() in IMAGE_SUFFIXES:
+        return FileResponse(p)
+
+    if game_id and raw_path.startswith("asset://"):
+        resolved = resolve_asset_reference(profile_registry.paths, game_id, raw_path)
+        if resolved and resolved.is_file():
+            return FileResponse(resolved)
+
+    if game_id:
+        game = profile_registry.game(game_id)
+        if game:
+            root = _assets_root(game)
+            target = (root / raw_path).resolve()
+            if target.is_file() and target.suffix.lower() in IMAGE_SUFFIXES:
+                return FileResponse(target)
+
+    fname = Path(raw_path).name.lower()
+    for g in profile_registry.games():
+        root = _assets_root(g)
+        if root.is_dir():
+            for f in root.rglob("*"):
+                if f.is_file() and f.name.lower() == fname and f.suffix.lower() in IMAGE_SUFFIXES:
+                    return FileResponse(f)
+
+    for base in [app_paths.workspace_dir, app_paths.project_root]:
+        target = (base / raw_path).resolve()
+        if target.is_file() and target.suffix.lower() in IMAGE_SUFFIXES:
+            return FileResponse(target)
+        if base.is_dir():
+            for f in base.rglob("*"):
+                if f.is_file() and f.name.lower() == fname and f.suffix.lower() in IMAGE_SUFFIXES:
+                    return FileResponse(f)
+
+    raise HTTPException(404, f"Asset image not found: {raw_path}")
+
+
+
 @app.get("/api/processes")
 def processes() -> dict[str, list[dict[str, object]]]:
     """Visible top-level windows; the user chooses which one to bind."""

@@ -995,7 +995,16 @@ class ScriptRunner:
 
             matcher = TemplateMatcher()
             start_t = time.monotonic()
-            log_service.info("SCRIPT", f"图像识别匹配「{candidate_p.name}」(阈值: {confidence:.2f}, 动作: {action}, 锚点: {anchor}, 偏移: {offset_x},{offset_y}, 失败策略: {on_failure})")
+            tmpl_detail = {
+                "template_name": candidate_p.name,
+                "template_path": str(candidate_p),
+                "game_id": getattr(game, "id", "") if game else "",
+            }
+            log_service.info(
+                "SCRIPT",
+                f"图像识别匹配「{candidate_p.name}」(阈值: {confidence:.2f}, 动作: {action}, 锚点: {anchor}, 偏移: {offset_x},{offset_y}, 失败策略: {on_failure})",
+                tmpl_detail,
+            )
 
             while True:
                 if evt.is_set():
@@ -1023,7 +1032,11 @@ class ScriptRunner:
                         except Exception as e:
                             log_service.debug("SCRIPT", f"窗口坐标转换失败: {e}")
 
-                    log_service.info("SCRIPT", f"✅ 图像匹配成功 (相似度: {score:.3f}): 命中区域 [{box.x},{box.y} {box.width}x{box.height}] -> 联动目标点: ({screen_x}, {screen_y})")
+                    log_service.info(
+                        "SCRIPT",
+                        f"✅ 图像匹配成功 (相似度: {score:.3f}): 命中区域 [{box.x},{box.y} {box.width}x{box.height}] -> 联动目标点: ({screen_x}, {screen_y})",
+                        tmpl_detail,
+                    )
 
                     if hwnd_target and sys.platform == "win32":
                         _bring_to_foreground(hwnd_target)
@@ -1169,8 +1182,17 @@ class ScriptRunner:
             matcher = TemplateMatcher()
             is_matched, score, _, _ = matcher.locate_detailed(frame, candidate_p, threshold=confidence)
             condition_met = is_matched if kind == "if_template" else (not is_matched)
+            tmpl_detail = {
+                "template_name": candidate_p.name,
+                "template_path": str(candidate_p),
+                "game_id": getattr(game, "id", "") if game else "",
+            }
 
-            log_service.info("SCRIPT", f"🔀 条件判断 [{kind}] 素材「{candidate_p.name}」(相似度: {score:.3f}, 阈值: {confidence:.2f}) -> 判断结果: {'【成立】' if condition_met else '【不成立】'}")
+            log_service.info(
+                "SCRIPT",
+                f"🔀 条件判断 [{kind}] 素材「{candidate_p.name}」(相似度: {score:.3f}, 阈值: {confidence:.2f}) -> 判断结果: {'【成立】' if condition_met else '【不成立】'}",
+                tmpl_detail,
+            )
 
             chosen_script_id = then_script_id if condition_met else else_script_id
             if chosen_script_id:
@@ -1230,7 +1252,16 @@ class ScriptRunner:
                 raise FileNotFoundError(f"未找到循环脚本: {target_id}")
 
             matcher = TemplateMatcher()
-            log_service.info("SCRIPT", f"🔄 开始条件循环 [{kind}]「{candidate_p.name}」-> 执行「{target_script.name}」(最大保底: {max_iter} 次)")
+            tmpl_detail = {
+                "template_name": candidate_p.name,
+                "template_path": str(candidate_p),
+                "game_id": getattr(game, "id", "") if game else "",
+            }
+            log_service.info(
+                "SCRIPT",
+                f"🔄 开始条件循环 [{kind}]「{candidate_p.name}」-> 执行「{target_script.name}」(最大保底: {max_iter} 次)",
+                tmpl_detail,
+            )
 
             for iter_i in range(max_iter):
                 if evt.is_set():

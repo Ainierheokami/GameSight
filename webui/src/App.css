@@ -2761,6 +2761,45 @@ textarea {
   transition: opacity 160ms ease;
 }
 
+
+/* 日志列表行内图像素材预览胶囊 */
+.log-template-attachment {
+  display: inline-flex;
+  align-items: center;
+  margin-left: 8px;
+  vertical-align: middle;
+}
+.log-template-thumb-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 2px 8px 2px 4px;
+  background: #e0f2fe;
+  border: 1px solid #7dd3fc;
+  border-radius: 6px;
+  color: #0369a1;
+  font-size: 11px;
+  font-weight: 500;
+  cursor: pointer;
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.05);
+  transition: all 140ms cubic-bezier(0.16, 1, 0.3, 1);
+}
+.log-template-thumb-btn:hover {
+  background: #bae6fd;
+  border-color: #38bdf8;
+  color: #0284c7;
+  transform: translateY(-1px);
+  box-shadow: 0 2px 8px rgba(56, 189, 248, 0.28);
+}
+.log-template-thumb-btn img {
+  width: 20px;
+  height: 18px;
+  border-radius: 3px;
+  object-fit: contain;
+  background: rgba(15, 23, 42, 0.75);
+  border: 1px solid rgba(255, 255, 255, 0.2);
+}
+
 /* 日志列表行内现场截图附件按钮 */
 .log-screenshot-attachment {
   display: inline-flex;

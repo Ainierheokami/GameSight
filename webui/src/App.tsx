@@ -597,6 +597,29 @@ interface TemplateTestResult {
   template_path: string;
 }
 
+const extractTemplateImageFromLog = (entry: LogItem, assets: Asset[]): { name: string; url: string } | null => {
+  if (entry.detail?.template_url) {
+    return { name: String(entry.detail.template_name || "素材图片"), url: String(entry.detail.template_url) };
+  }
+  if (entry.detail?.template_name || entry.detail?.template_path) {
+    const rawName = String(entry.detail.template_name || entry.detail.template_path);
+    const fileName = rawName.split(/[/\\]/).pop() || rawName;
+    const gameId = String(entry.detail.game_id || "");
+    const matched = assets.find((a) => a.name === fileName || a.relative_path === rawName || a.path.endsWith(fileName));
+    const url = matched?.url || `/api/assets/preview?path=${encodeURIComponent(rawName)}&game_id=${encodeURIComponent(gameId)}`;
+    return { name: fileName, url };
+  }
+  const match = entry.message.match(/(?:「|【|'|")([^「」【】'"]+?\.(?:png|jpg|jpeg|bmp|webp))(?:」|】|'|")/i);
+  if (match && match[1]) {
+    const rawName = match[1];
+    const fileName = rawName.split(/[/\\]/).pop() || rawName;
+    const matched = assets.find((a) => a.name === fileName || a.relative_path === rawName || a.path.endsWith(fileName));
+    const url = matched?.url || `/api/assets/preview?path=${encodeURIComponent(rawName)}`;
+    return { name: fileName, url };
+  }
+  return null;
+};
+
 export default function App() {
   const dragSourceId = useRef<string | null>(null);
   const macroState = useRef<MacroStatus["state"]>("idle");
@@ -3520,6 +3543,30 @@ export default function App() {
                       <span className="log-category-badge">{entry.category}</span>
                       <span className="log-message">
                         {entry.message}
+                        {(() => {
+                          const tmpl = extractTemplateImageFromLog(entry, assets);
+                          if (!tmpl) return null;
+                          return (
+                            <span className="log-template-attachment">
+                              <button
+                                type="button"
+                                className="log-template-thumb-btn"
+                                title={`点击放大查看素材「${tmpl.name}」原图`}
+                                onClick={() => setPreviewingImage(tmpl.url)}
+                              >
+                                <img
+                                  src={tmpl.url}
+                                  alt={tmpl.name}
+                                  loading="lazy"
+                                  onError={(e) => {
+                                    (e.currentTarget as HTMLElement).style.display = "none";
+                                  }}
+                                />
+                                <span>🖼️ 素材: {tmpl.name}</span>
+                              </button>
+                            </span>
+                          );
+                        })()}
                         {entry.detail?.error_screenshot && (
                           <span className="log-screenshot-attachment">
                             <button
