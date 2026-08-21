@@ -290,6 +290,70 @@ const stepTemplates = [
     fields: [["text", "目标文字", "例如 领取奖励"], ["timeout_seconds", "超时（秒）", "10"]],
   },
 
+  // 流程控制与子脚本
+  {
+    id: "run_script",
+    category: "流程控制",
+    hint: "🔄 嵌套调用子脚本",
+    fields: [["script_id", "目标子脚本", "选择已有的原子脚本"]],
+  },
+  {
+    id: "loop",
+    category: "流程控制",
+    hint: "🔁 循环执行脚本",
+    fields: [
+      ["script_id", "目标子脚本", "选择要循环调用的脚本"],
+      ["count", "循环次数", "3"],
+      ["interval_seconds", "每次间隔(秒)", "0.5"],
+    ],
+  },
+  {
+    id: "if_template",
+    category: "流程控制",
+    hint: "🔀 图像条件分支 (存在则执行)",
+    fields: [
+      ["path", "识别素材", "games/<游戏>/assets/button.png"],
+      ["confidence", "相似度阈值", "0.85"],
+      ["then_script", "命中执行脚本", "选择素材命中时执行的脚本"],
+      ["else_script", "未命中执行(可选)", "留空则不执行额外动作"],
+    ],
+  },
+  {
+    id: "if_not_template",
+    category: "流程控制",
+    hint: "🔀 图像反向分支 (不存在则执行)",
+    fields: [
+      ["path", "识别素材", "games/<游戏>/assets/button.png"],
+      ["confidence", "相似度阈值", "0.85"],
+      ["then_script", "未命中执行脚本", "选择素材不存在时执行的脚本"],
+      ["else_script", "命中执行(可选)", "留空则不执行额外动作"],
+    ],
+  },
+  {
+    id: "while_template",
+    category: "流程控制",
+    hint: "🔄 图像条件循环 (存在时持续循环)",
+    fields: [
+      ["path", "识别素材", "games/<游戏>/assets/button.png"],
+      ["confidence", "相似度阈值", "0.85"],
+      ["script_id", "循环执行脚本", "选择每次循环调用的脚本"],
+      ["max_iterations", "最大保底次数", "20"],
+      ["interval_seconds", "检查间隔(秒)", "1.0"],
+    ],
+  },
+  {
+    id: "while_not_template",
+    category: "流程控制",
+    hint: "🔄 图像反向循环 (直到出现才停止)",
+    fields: [
+      ["path", "识别素材", "games/<游戏>/assets/button.png"],
+      ["confidence", "相似度阈值", "0.85"],
+      ["script_id", "循环执行脚本", "选择每次循环调用的脚本"],
+      ["max_iterations", "最大保底次数", "20"],
+      ["interval_seconds", "检查间隔(秒)", "1.0"],
+    ],
+  },
+
   // 高级与扩展
   {
     id: "select_capture",
@@ -352,7 +416,7 @@ const decodeStep = (value: string): Step => {
   }
   return step;
 };
-const numericStepFields = new Set(["x", "y", "dx", "dy", "offset_x", "offset_y", "scan_code", "confidence", "timeout_seconds", "seconds"]);
+const numericStepFields = new Set(["x", "y", "dx", "dy", "offset_x", "offset_y", "scan_code", "confidence", "timeout_seconds", "seconds", "count", "interval_seconds", "max_iterations"]);
 const noArgStepKinds = new Set(["foreground_window", "capture_and_verify", "preview_frame", "attach_hud", "detach_hud", "bind_capture", "check_process"]);
 const encodeStep = (step: Step): string => {
   if (step.kind === "custom") return step.params.expression || "";
@@ -451,7 +515,7 @@ const getSavedView = (): View => {
 
 interface ExecutionStatus {
   is_running: boolean;
-  runner_type: "script" | "task" | "idle";
+  runner_type: "script" | "task" | "step" | "idle";
   target_id: string;
   target_name: string;
   total_steps: number;
@@ -464,6 +528,8 @@ interface ExecutionStatus {
   failed_step_expr: string | null;
   started_at: number;
   elapsed_seconds: number;
+  captured_hwnd?: number | null;
+  captured_process?: string;
 }
 
 const emptyExecStatus: ExecutionStatus = {
@@ -481,6 +547,8 @@ const emptyExecStatus: ExecutionStatus = {
   failed_step_expr: null,
   started_at: 0,
   elapsed_seconds: 0,
+  captured_hwnd: null,
+  captured_process: "",
 };
 
 interface TemplateTestResult {
@@ -524,7 +592,10 @@ export default function App() {
   const [assetPickerStep, setAssetPickerStep] = useState<number | null>(null);
   const [capturingChordStep, setCapturingChordStep] = useState<number | null>(null);
   const [capturingKeyStep, setCapturingKeyStep] = useState<number | null>(null);
-  const [dragOverStep, setDragOverStep] = useState<number | null>(null);
+  const [dropInsertIndex, setDropInsertIndex] = useState<number | null>(null);
+  const [dropInsertSide, setDropInsertSide] = useState<"top" | "bottom" | null>(null);
+  const [runningStepDebugIndex, setRunningStepDebugIndex] = useState<number | null>(null);
+  const [inlineAddIndex, setInlineAddIndex] = useState<number | null>(null);
   const [draggingStep, setDraggingStep] = useState<number | null>(null);
   const [macroStatus, setMacroStatus] = useState<MacroStatus>(emptyMacroStatus);
   const [logs, setLogs] = useState<LogItem[]>([]);
@@ -699,6 +770,14 @@ export default function App() {
         if (!active) return;
         const s = res.status;
         setExecStatus(s);
+        if (s.captured_hwnd && (!selected || selected.hwnd !== s.captured_hwnd)) {
+          void api<CaptureStatus>("/api/capture/status").then((cStatus) => {
+            if (cStatus.selected) {
+              setSelected(cStatus.selected);
+              setPreview(`/api/capture/preview?t=${Date.now()}`);
+            }
+          });
+        }
         if (s.status === "failed" && s.error_message && prevExecStatusRef.current.status === "running") {
           setShowErrorModal(true);
         }
@@ -921,7 +1000,42 @@ export default function App() {
     }
   };
 
-  const addStep = (kind: string) => setScript({ ...script, steps: [...script.steps, newStep(kind)] });
+  const addStep = (kind: string, insertIndex?: number) => {
+    const step = newStep(kind);
+    if (insertIndex !== undefined && insertIndex >= 0 && insertIndex <= script.steps.length) {
+      const steps = [...script.steps];
+      steps.splice(insertIndex, 0, step);
+      setScript({ ...script, steps });
+    } else {
+      setScript({ ...script, steps: [...script.steps, step] });
+    }
+  };
+
+  const runStepDebug = async (stepIndex: number, step: Step) => {
+    const expr = encodeStep(step);
+    if (!expr) return setNote("当前动作未配置完整表达式。");
+    setRunningStepDebugIndex(stepIndex);
+    setNote(`正在单步调试动作: ${expr}`);
+    try {
+      const res = await api<{ success: boolean; step_expr: string }>("/api/scripts/step/run", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          step_expr: expr,
+          game_id: script.scope === "game" ? script.game_id : "",
+        }),
+      });
+      if (res.success) {
+        setNote(`✅ 单步调试执行成功: ${expr}`);
+      } else {
+        setNote(`⚠️ 单步调试返回未成功: ${expr}`);
+      }
+    } catch (e: any) {
+      setNote(`❌ 单步调试失败: ${e?.message || String(e)}`);
+    } finally {
+      setRunningStepDebugIndex(null);
+    }
+  };
 
   const loadAssets = async (gameId: string) => {
     if (!gameId) return;
@@ -1754,321 +1868,514 @@ export default function App() {
                   </>}</p>
                 </section>
                 <div className="step-list">
+                {/* 顶部首行就地插入点 */}
+                <div className={`inline-step-inserter top-inserter ${inlineAddIndex === 0 ? "active" : ""}`}>
+                  <button
+                    type="button"
+                    className="inline-insert-btn"
+                    title="在此处（第一步前）插入动作"
+                    onClick={() => setInlineAddIndex(inlineAddIndex === 0 ? null : 0)}
+                  >
+                    <span>+ 插入步骤</span>
+                  </button>
+                  {inlineAddIndex === 0 && (
+                    <div className="inline-quick-picker">
+                      <select
+                        autoFocus
+                        defaultValue=""
+                        onChange={(e) => {
+                          if (e.target.value) {
+                            addStep(e.target.value, 0);
+                            setInlineAddIndex(null);
+                          }
+                        }}
+                      >
+                        <option value="">选择要插入的动作类型…</option>
+                        {Array.from(new Set(stepTemplates.map((t) => t.category))).map((cat) => (
+                          <optgroup label={cat} key={cat}>
+                            {stepTemplates
+                              .filter((t) => t.category === cat)
+                              .map((template) => (
+                                <option key={template.id} value={template.id}>
+                                  {template.hint}
+                                </option>
+                              ))}
+                          </optgroup>
+                        ))}
+                      </select>
+                      <button type="button" className="inline-cancel-btn" onClick={() => setInlineAddIndex(null)}>✕</button>
+                    </div>
+                  )}
+                </div>
+
                 {script.steps.length ? (
                   script.steps.map((step, index) => {
                     const isExecutingThisScript = execStatus.target_id === script.id && execStatus.is_running;
                     const isCurrentStep = isExecutingThisScript && execStatus.current_step_index === index + 1;
                     const isCompletedStep = isExecutingThisScript && execStatus.current_step_index > index + 1;
                     const isFailedStep = execStatus.target_id === script.id && execStatus.status === "failed" && execStatus.failed_step_index === index + 1;
+                    const isDebugging = runningStepDebugIndex === index;
+                    const isDragOverThis = dropInsertIndex === index;
 
                     return (
-                    <div className={`step ${step.kind.startsWith("input_") ? "recorded-input-step" : ""} ${dragOverStep === index ? "drop-target" : ""} ${draggingStep === index ? "dragging" : ""} ${isCurrentStep ? "step-running" : ""} ${isCompletedStep ? "step-done" : ""} ${isFailedStep ? "step-failed" : ""}`} key={step.id} onDragOver={(event) => { event.preventDefault(); event.dataTransfer.dropEffect = "move"; setDragOverStep(index); }} onDragEnd={() => { dragSourceId.current = null; setDragOverStep(null); setDraggingStep(null); }} onDrop={(event) => { event.preventDefault(); const draggedId = dragSourceId.current || event.dataTransfer.getData("text/plain"); const steps = [...script.steps]; const from = steps.findIndex((item) => item.id === draggedId); if (from >= 0 && from !== index) { const [moved] = steps.splice(from, 1); const insertAt = from < index ? index - 1 : index; steps.splice(insertAt, 0, moved); setScript({ ...script, steps }); } dragSourceId.current = null; setDragOverStep(null); setDraggingStep(null); }}>
-                      <div className="step-rail" draggable onDragStart={(event) => { event.dataTransfer.effectAllowed = "move"; if (!dragSourceId.current) { dragSourceId.current = step.id; event.dataTransfer.setData("text/plain", step.id); setDraggingStep(index); } }} aria-label={`步骤 ${index + 1}，拖动可排序`}>
-                        <span className="step-grip" aria-hidden="true">⠿</span>
-                        <b>{String(index + 1).padStart(2, "0")}</b>
-                      </div>
-                      <div className="step-main">
-                        <div className="step-summary">
-                          <div className="step-summary-title">
-                            <strong>{stepTemplate(step.kind).hint}</strong>
-                            <code>{step.kind}</code>
-                          </div>
-                          <div className="step-status-tags">
-                            {isCurrentStep && (
-                              <span className="step-running-tag">
-                                <span className="spinner-mini" /> 执行中...
-                              </span>
-                            )}
-                            {isCompletedStep && <span className="step-done-tag">✓ 已执行</span>}
-                            {isFailedStep && <span className="step-failed-tag">✕ 执行中断</span>}
-                          </div>
+                    <div key={step.id} className="step-card-wrapper">
+                      {/* 发光指示线 (上方插入) */}
+                      {isDragOverThis && dropInsertSide === "top" && (
+                        <div className="drop-indicator-line top" />
+                      )}
+
+                      <div
+                        className={`step ${step.kind.startsWith("input_") ? "recorded-input-step" : ""} ${stepTemplate(step.kind).category === "流程控制" ? "flow-control-step" : ""} ${draggingStep === index ? "dragging" : ""} ${isCurrentStep ? "step-running" : ""} ${isCompletedStep ? "step-done" : ""} ${isFailedStep ? "step-failed" : ""}`}
+                        onDragOver={(event) => {
+                          event.preventDefault();
+                          event.dataTransfer.dropEffect = "move";
+                          const rect = event.currentTarget.getBoundingClientRect();
+                          const isTopHalf = event.clientY < rect.top + rect.height / 2;
+                          setDropInsertIndex(index);
+                          setDropInsertSide(isTopHalf ? "top" : "bottom");
+                        }}
+                        onDragEnd={() => {
+                          dragSourceId.current = null;
+                          setDropInsertIndex(null);
+                          setDropInsertSide(null);
+                          setDraggingStep(null);
+                        }}
+                        onDrop={(event) => {
+                          event.preventDefault();
+                          const draggedId = dragSourceId.current || event.dataTransfer.getData("text/plain");
+                          const steps = [...script.steps];
+                          const from = steps.findIndex((item) => item.id === draggedId);
+                          if (from >= 0) {
+                            const [moved] = steps.splice(from, 1);
+                            let targetIndex = dropInsertSide === "top" ? index : index + 1;
+                            if (from < targetIndex) targetIndex -= 1;
+                            targetIndex = Math.max(0, Math.min(steps.length, targetIndex));
+                            steps.splice(targetIndex, 0, moved);
+                            setScript({ ...script, steps });
+                          }
+                          dragSourceId.current = null;
+                          setDropInsertIndex(null);
+                          setDropInsertSide(null);
+                          setDraggingStep(null);
+                        }}
+                      >
+                        <div
+                          className="step-rail"
+                          draggable
+                          onDragStart={(event) => {
+                            event.dataTransfer.effectAllowed = "move";
+                            if (!dragSourceId.current) {
+                              dragSourceId.current = step.id;
+                              event.dataTransfer.setData("text/plain", step.id);
+                              setDraggingStep(index);
+                            }
+                          }}
+                          aria-label={`步骤 ${index + 1}，拖动可排序`}
+                        >
+                          <span className="step-grip" aria-hidden="true">⠿</span>
+                          <b>{String(index + 1).padStart(2, "0")}</b>
                         </div>
-                        <div className="step-fields">
-                          <label className="step-kind-field">
-                            <span>动作类型</span>
-                            <select value={step.kind} onChange={(event) => setScript({ ...script, steps: script.steps.map((item, i) => i === index ? newStep(event.target.value) : item) })}>
-                              {stepTemplates.map((template) => <option key={template.id} value={template.id}>{template.hint}</option>)}
-                            </select>
-                          </label>
-                          {stepTemplate(step.kind).fields.map(([key, label, placeholder]) => {
-                            if (step.kind === "find_template" && key === "path") {
-                              const selectedAsset = assets.find((asset) => asset.path === step.params.path);
-                              return (
-                                <label className="asset-step-field" key={key}>
-                                  <span>识别素材</span>
-                                  <div className="asset-select-with-test">
-                                    <button type="button" className="asset-select-button" onClick={() => void openAssetPicker(index)}>
-                                      {selectedAsset && <img src={selectedAsset.url} alt="" />}
-                                      <span>{selectedAsset?.relative_path || step.params.path || "从素材库选择图片"}</span>
-                                      <b>选择</b>
-                                    </button>
-                                    <button
-                                      type="button"
-                                      className="secondary test-template-btn"
-                                      disabled={!step.params.path || testingTemplateIndex === index}
-                                      onClick={() => void runTemplateTest(index, step)}
-                                    >
-                                      {testingTemplateIndex === index ? "测试中..." : "🔍 测试匹配"}
-                                    </button>
-                                  </div>
-                                </label>
-                              );
-                            }
-                            if (step.kind === "find_template" && key === "action") {
-                              return (
-                                <label key={key}>
-                                  <span>{label}</span>
-                                  <select
-                                    value={step.params.action || "click"}
-                                    onChange={(event) =>
-                                      setScript({
-                                        ...script,
-                                        steps: script.steps.map((item, i) =>
-                                          i === index ? { ...item, params: { ...item.params, action: event.target.value } } : item
-                                        ),
-                                      })
-                                    }
-                                  >
-                                    <option value="click">🖱️ 自动点击目标 (默认)</option>
-                                    <option value="double_click">✌️ 快速双击目标</option>
-                                    <option value="right_click">🖱️ 右键点击目标</option>
-                                    <option value="move">👆 仅移动鼠标到目标</option>
-                                    <option value="none">🔍 仅校验存在性 (不执行键鼠)</option>
-                                  </select>
-                                </label>
-                              );
-                            }
-                            if (step.kind === "find_template" && key === "anchor") {
-                              return (
-                                <label key={key}>
-                                  <span>{label}</span>
-                                  <select
-                                    value={step.params.anchor || "center"}
-                                    onChange={(event) =>
-                                      setScript({
-                                        ...script,
-                                        steps: script.steps.map((item, i) =>
-                                          i === index ? { ...item, params: { ...item.params, anchor: event.target.value } } : item
-                                        ),
-                                      })
-                                    }
-                                  >
-                                    <option value="center">🎯 中心点 (默认)</option>
-                                    <option value="top_left">↖ 左上角</option>
-                                    <option value="top_center">↑ 中上边缘</option>
-                                    <option value="top_right">↗ 右上角</option>
-                                    <option value="left_center">← 中左边缘</option>
-                                    <option value="right_center">→ 中右边缘</option>
-                                    <option value="bottom_left">↙ 左下角</option>
-                                    <option value="bottom_center">↓ 中下边缘</option>
-                                    <option value="bottom_right">↘ 右下角</option>
-                                  </select>
-                                </label>
-                              );
-                            }
-                            if (step.kind === "find_template" && key === "on_failure") {
-                              return (
-                                <label key={key}>
-                                  <span>失败策略</span>
-                                  <select
-                                    value={step.params.on_failure || "abort"}
-                                    onChange={(event) =>
-                                      setScript({
-                                        ...script,
-                                        steps: script.steps.map((item, i) =>
-                                          i === index ? { ...item, params: { ...item.params, on_failure: event.target.value } } : item
-                                        ),
-                                      })
-                                    }
-                                  >
-                                    <option value="abort">🛑 中断任务并报错 (默认)</option>
-                                    <option value="skip">⏭️ 跳过此步骤 (继续向下执行)</option>
-                                  </select>
-                                </label>
-                              );
-                            }
-                            if (step.kind === "press_chord" && key === "keys") {
-                              const isCapturing = capturingChordStep === index;
-                              const chordValue = step.params.keys || "";
-                              const keyTokens = chordValue ? chordValue.split("+") : [];
-                              return (
-                                <label className="chord-step-field" key={key}>
-                                  <span>按键组合 (点击直接在键盘上敲击快捷键)</span>
-                                  <div
-                                    tabIndex={0}
-                                    role="button"
-                                    aria-label="按键组合快捷键捕获框，点击后直接按下键盘按键"
-                                    className={`chord-capture-box ${isCapturing ? "capturing" : ""}`}
-                                    onFocus={() => setCapturingChordStep(index)}
-                                    onBlur={() => setCapturingChordStep(null)}
-                                    onKeyDown={(e) => {
-                                      e.preventDefault();
-                                      e.stopPropagation();
-                                      const chord = formatKeyboardChord(e);
-                                      if (chord === "cancel") {
-                                        setCapturingChordStep(null);
-                                        (e.target as HTMLElement).blur();
-                                      } else if (chord === "clear") {
-                                        setScript({
-                                          ...script,
-                                          steps: script.steps.map((item, i) =>
-                                            i === index ? { ...item, params: { ...item.params, keys: "" } } : item
-                                          ),
-                                        });
-                                        setNote("已清空按键组合。");
-                                      } else if (chord) {
-                                        setScript({
-                                          ...script,
-                                          steps: script.steps.map((item, i) =>
-                                            i === index ? { ...item, params: { ...item.params, keys: chord } } : item
-                                          ),
-                                        });
-                                        setCapturingChordStep(null);
-                                        (e.target as HTMLElement).blur();
-                                        setNote(`已捕获按键组合「${chord}」。`);
-                                      }
-                                    }}
-                                  >
-                                    <div className="chord-display">
-                                      {isCapturing ? (
-                                        <span className="chord-prompt">
-                                          <span className="chord-rec-dot" /> 按下目标快捷键组合（按 Esc 取消）...
-                                        </span>
-                                      ) : keyTokens.length ? (
-                                        <div className="chord-badges">
-                                          {keyTokens.map((token, i) => (
-                                            <span key={i} className="chord-token-wrap">
-                                              {i > 0 && <b className="chord-plus">+</b>}
-                                              <kbd>{token}</kbd>
-                                            </span>
-                                          ))}
-                                        </div>
-                                      ) : (
-                                        <span className="chord-placeholder">点击后直接在键盘上按下快捷键（例如 Ctrl+L）</span>
-                                      )}
-                                    </div>
-                                    {chordValue && !isCapturing && (
+                        <div className="step-main">
+                          <div className="step-summary">
+                            <div className="step-summary-title">
+                              <strong>{stepTemplate(step.kind).hint}</strong>
+                              <code>{step.kind}</code>
+                            </div>
+                            <div className="step-actions-right">
+                              <button
+                                type="button"
+                                className="step-debug-btn"
+                                title="单独执行调试本步动作"
+                                disabled={isDebugging || execStatus.is_running}
+                                onClick={() => void runStepDebug(index, step)}
+                              >
+                                {isDebugging ? (
+                                  <>
+                                    <span className="spinner-mini" /> 调试中...
+                                  </>
+                                ) : (
+                                  <>▶️ 调试本步</>
+                                )}
+                              </button>
+                              <div className="step-status-tags">
+                                {isCurrentStep && (
+                                  <span className="step-running-tag">
+                                    <span className="spinner-mini" /> 执行中...
+                                  </span>
+                                )}
+                                {isCompletedStep && <span className="step-done-tag">✓ 已执行</span>}
+                                {isFailedStep && <span className="step-failed-tag">✕ 执行中断</span>}
+                              </div>
+                            </div>
+                          </div>
+                          <div className="step-fields">
+                            <label className="step-kind-field">
+                              <span>动作类型</span>
+                              <select value={step.kind} onChange={(event) => setScript({ ...script, steps: script.steps.map((item, i) => i === index ? newStep(event.target.value) : item) })}>
+                                {Array.from(new Set(stepTemplates.map((t) => t.category))).map((cat) => (
+                                  <optgroup label={cat} key={cat}>
+                                    {stepTemplates
+                                      .filter((t) => t.category === cat)
+                                      .map((template) => (
+                                        <option key={template.id} value={template.id}>
+                                          {template.hint}
+                                        </option>
+                                      ))}
+                                  </optgroup>
+                                ))}
+                              </select>
+                            </label>
+                            {stepTemplate(step.kind).fields.map(([key, label, placeholder]) => {
+                              if (step.kind === "find_template" && key === "path" || (["if_template", "if_not_template", "while_template", "while_not_template"].includes(step.kind) && key === "path")) {
+                                const selectedAsset = assets.find((asset) => asset.path === step.params.path);
+                                return (
+                                  <label className="asset-step-field" key={key}>
+                                    <span>{label}</span>
+                                    <div className="asset-select-with-test">
+                                      <button type="button" className="asset-select-button" onClick={() => void openAssetPicker(index)}>
+                                        {selectedAsset && <img src={selectedAsset.url} alt="" />}
+                                        <span>{selectedAsset?.relative_path || step.params.path || "从素材库选择图片"}</span>
+                                        <b>选择</b>
+                                      </button>
                                       <button
                                         type="button"
-                                        className="chord-clear-btn"
-                                        title="清空快捷键"
-                                        onClick={(e) => {
-                                          e.stopPropagation();
+                                        className="secondary test-template-btn"
+                                        disabled={!step.params.path || testingTemplateIndex === index}
+                                        onClick={() => void runTemplateTest(index, step)}
+                                      >
+                                        {testingTemplateIndex === index ? "测试中..." : "🔍 测试匹配"}
+                                      </button>
+                                    </div>
+                                  </label>
+                                );
+                              }
+                              if (["script_id", "then_script", "else_script"].includes(key)) {
+                                const availableScripts = scripts.filter((s) => s.id !== script.id);
+                                return (
+                                  <label key={key}>
+                                    <span>{label}</span>
+                                    <select
+                                      value={step.params[key] || ""}
+                                      onChange={(event) =>
+                                        setScript({
+                                          ...script,
+                                          steps: script.steps.map((item, i) =>
+                                            i === index ? { ...item, params: { ...item.params, [key]: event.target.value } } : item
+                                          ),
+                                        })
+                                      }
+                                    >
+                                      <option value="">{placeholder || "选择目标脚本…"}</option>
+                                      {availableScripts.map((s) => (
+                                        <option key={s.id} value={s.id}>
+                                          {s.name} ({s.id})
+                                        </option>
+                                      ))}
+                                    </select>
+                                  </label>
+                                );
+                              }
+                              if (step.kind === "find_template" && key === "action") {
+                                return (
+                                  <label key={key}>
+                                    <span>{label}</span>
+                                    <select
+                                      value={step.params.action || "click"}
+                                      onChange={(event) =>
+                                        setScript({
+                                          ...script,
+                                          steps: script.steps.map((item, i) =>
+                                            i === index ? { ...item, params: { ...item.params, action: event.target.value } } : item
+                                          ),
+                                        })
+                                      }
+                                    >
+                                      <option value="click">🖱️ 自动点击目标 (默认)</option>
+                                      <option value="double_click">✌️ 快速双击目标</option>
+                                      <option value="right_click">🖱️ 右键点击目标</option>
+                                      <option value="move">👆 仅移动鼠标到目标</option>
+                                      <option value="none">🔍 仅校验存在性 (不执行键鼠)</option>
+                                    </select>
+                                  </label>
+                                );
+                              }
+                              if (step.kind === "find_template" && key === "anchor") {
+                                return (
+                                  <label key={key}>
+                                    <span>{label}</span>
+                                    <select
+                                      value={step.params.anchor || "center"}
+                                      onChange={(event) =>
+                                        setScript({
+                                          ...script,
+                                          steps: script.steps.map((item, i) =>
+                                            i === index ? { ...item, params: { ...item.params, anchor: event.target.value } } : item
+                                          ),
+                                        })
+                                      }
+                                    >
+                                      <option value="center">🎯 中心点 (默认)</option>
+                                      <option value="top_left">↖ 左上角</option>
+                                      <option value="top_center">↑ 中上边缘</option>
+                                      <option value="top_right">↗ 右上角</option>
+                                      <option value="left_center">← 中左边缘</option>
+                                      <option value="right_center">→ 中右边缘</option>
+                                      <option value="bottom_left">↙ 左下角</option>
+                                      <option value="bottom_center">↓ 中下边缘</option>
+                                      <option value="bottom_right">↘ 右下角</option>
+                                    </select>
+                                  </label>
+                                );
+                              }
+                              if (step.kind === "find_template" && key === "on_failure") {
+                                return (
+                                  <label key={key}>
+                                    <span>失败策略</span>
+                                    <select
+                                      value={step.params.on_failure || "abort"}
+                                      onChange={(event) =>
+                                        setScript({
+                                          ...script,
+                                          steps: script.steps.map((item, i) =>
+                                            i === index ? { ...item, params: { ...item.params, on_failure: event.target.value } } : item
+                                          ),
+                                        })
+                                      }
+                                    >
+                                      <option value="abort">🛑 中断任务并报错 (默认)</option>
+                                      <option value="skip">⏭️ 跳过此步骤 (继续向下执行)</option>
+                                    </select>
+                                  </label>
+                                );
+                              }
+                              if (step.kind === "press_chord" && key === "keys") {
+                                const isCapturing = capturingChordStep === index;
+                                const chordValue = step.params.keys || "";
+                                const keyTokens = chordValue ? chordValue.split("+") : [];
+                                return (
+                                  <label className="chord-step-field" key={key}>
+                                    <span>按键组合 (点击直接在键盘上敲击快捷键)</span>
+                                    <div
+                                      tabIndex={0}
+                                      role="button"
+                                      aria-label="按键组合快捷键捕获框，点击后直接按下键盘按键"
+                                      className={`chord-capture-box ${isCapturing ? "capturing" : ""}`}
+                                      onFocus={() => setCapturingChordStep(index)}
+                                      onBlur={() => setCapturingChordStep(null)}
+                                      onKeyDown={(e) => {
+                                        e.preventDefault();
+                                        e.stopPropagation();
+                                        const chord = formatKeyboardChord(e);
+                                        if (chord === "cancel") {
+                                          setCapturingChordStep(null);
+                                          (e.target as HTMLElement).blur();
+                                        } else if (chord === "clear") {
                                           setScript({
                                             ...script,
                                             steps: script.steps.map((item, i) =>
                                               i === index ? { ...item, params: { ...item.params, keys: "" } } : item
                                             ),
                                           });
-                                        }}
-                                      >
-                                        ✕
-                                      </button>
-                                    )}
-                                  </div>
-                                </label>
-                              );
-                            }
-                            if (key === "scan_code" || ["press_scan_codes", "input_key_down", "input_key_up"].includes(step.kind)) {
-                              const isCapturing = capturingKeyStep === index;
-                              const keyValue = step.params[key] || "";
-                              return (
-                                <label className="chord-step-field" key={key}>
-                                  <span>{label} (点击后直接敲击键盘物理键)</span>
-                                  <div
-                                    tabIndex={0}
-                                    role="button"
-                                    aria-label="按键录制框，点击后直接按下键盘按键"
-                                    className={`chord-capture-box ${isCapturing ? "capturing" : ""}`}
-                                    onFocus={() => setCapturingKeyStep(index)}
-                                    onBlur={() => setCapturingKeyStep(null)}
-                                    onKeyDown={(e) => {
-                                      e.preventDefault();
-                                      e.stopPropagation();
-                                      const singleKey = formatSingleKey(e);
-                                      if (singleKey === "cancel") {
-                                        setCapturingKeyStep(null);
-                                        (e.target as HTMLElement).blur();
-                                      } else if (singleKey === "clear") {
-                                        setScript({
-                                          ...script,
-                                          steps: script.steps.map((item, i) =>
-                                            i === index ? { ...item, params: { ...item.params, [key]: "" } } : item
-                                          ),
-                                        });
-                                        setNote("已清空按键。");
-                                      } else if (singleKey) {
-                                        setScript({
-                                          ...script,
-                                          steps: script.steps.map((item, i) =>
-                                            i === index ? { ...item, params: { ...item.params, [key]: singleKey } } : item
-                                          ),
-                                        });
-                                        setCapturingKeyStep(null);
-                                        (e.target as HTMLElement).blur();
-                                        setNote(`已捕获按键「${singleKey}」。`);
-                                      }
-                                    }}
-                                  >
-                                    <div className="chord-display">
-                                      {isCapturing ? (
-                                        <span className="chord-prompt">
-                                          <span className="chord-rec-dot" /> 按下目标键盘按键（按 Esc 取消）...
-                                        </span>
-                                      ) : keyValue ? (
-                                        <div className="chord-badges">
-                                          <span className="chord-token-wrap">
-                                            <kbd>{keyValue}</kbd>
+                                          setNote("已清空按键组合。");
+                                        } else if (chord) {
+                                          setScript({
+                                            ...script,
+                                            steps: script.steps.map((item, i) =>
+                                              i === index ? { ...item, params: { ...item.params, keys: chord } } : item
+                                            ),
+                                          });
+                                          setCapturingChordStep(null);
+                                          (e.target as HTMLElement).blur();
+                                          setNote(`已捕获按键组合「${chord}」。`);
+                                        }
+                                      }}
+                                    >
+                                      <div className="chord-display">
+                                        {isCapturing ? (
+                                          <span className="chord-prompt">
+                                            <span className="chord-rec-dot" /> 按下目标快捷键组合（按 Esc 取消）...
                                           </span>
-                                        </div>
-                                      ) : (
-                                        <span className="chord-placeholder">点击直接按下键盘物理键（例如 Alt, W, Space）</span>
+                                        ) : keyTokens.length ? (
+                                          <div className="chord-badges">
+                                            {keyTokens.map((token, i) => (
+                                              <span key={i} className="chord-token-wrap">
+                                                {i > 0 && <b className="chord-plus">+</b>}
+                                                <kbd>{token}</kbd>
+                                              </span>
+                                            ))}
+                                          </div>
+                                        ) : (
+                                          <span className="chord-placeholder">点击后直接在键盘上按下快捷键（例如 Ctrl+L）</span>
+                                        )}
+                                      </div>
+                                      {chordValue && !isCapturing && (
+                                        <button
+                                          type="button"
+                                          className="chord-clear-btn"
+                                          title="清空快捷键"
+                                          onClick={(e) => {
+                                            e.stopPropagation();
+                                            setScript({
+                                              ...script,
+                                              steps: script.steps.map((item, i) =>
+                                                i === index ? { ...item, params: { ...item.params, keys: "" } } : item
+                                              ),
+                                            });
+                                          }}
+                                        >
+                                          ✕
+                                        </button>
                                       )}
                                     </div>
-                                    {keyValue && !isCapturing && (
-                                      <button
-                                        type="button"
-                                        className="chord-clear-btn"
-                                        title="清空按键"
-                                        onClick={(e) => {
-                                          e.stopPropagation();
+                                  </label>
+                                );
+                              }
+                              if (key === "scan_code" || ["press_scan_codes", "input_key_down", "input_key_up"].includes(step.kind)) {
+                                const isCapturing = capturingKeyStep === index;
+                                const keyValue = step.params[key] || "";
+                                return (
+                                  <label className="chord-step-field" key={key}>
+                                    <span>{label} (点击后直接敲击键盘物理键)</span>
+                                    <div
+                                      tabIndex={0}
+                                      role="button"
+                                      aria-label="按键录制框，点击后直接按下键盘按键"
+                                      className={`chord-capture-box ${isCapturing ? "capturing" : ""}`}
+                                      onFocus={() => setCapturingKeyStep(index)}
+                                      onBlur={() => setCapturingKeyStep(null)}
+                                      onKeyDown={(e) => {
+                                        e.preventDefault();
+                                        e.stopPropagation();
+                                        const singleKey = formatSingleKey(e);
+                                        if (singleKey === "cancel") {
+                                          setCapturingKeyStep(null);
+                                          (e.target as HTMLElement).blur();
+                                        } else if (singleKey === "clear") {
                                           setScript({
                                             ...script,
                                             steps: script.steps.map((item, i) =>
                                               i === index ? { ...item, params: { ...item.params, [key]: "" } } : item
                                             ),
                                           });
-                                        }}
-                                      >
-                                        ✕
-                                      </button>
-                                    )}
-                                  </div>
+                                          setNote("已清空按键。");
+                                        } else if (singleKey) {
+                                          setScript({
+                                            ...script,
+                                            steps: script.steps.map((item, i) =>
+                                              i === index ? { ...item, params: { ...item.params, [key]: singleKey } } : item
+                                            ),
+                                          });
+                                          setCapturingKeyStep(null);
+                                          (e.target as HTMLElement).blur();
+                                          setNote(`已捕获按键「${singleKey}」。`);
+                                        }
+                                      }}
+                                    >
+                                      <div className="chord-display">
+                                        {isCapturing ? (
+                                          <span className="chord-prompt">
+                                            <span className="chord-rec-dot" /> 按下目标键盘按键（按 Esc 取消）...
+                                          </span>
+                                        ) : keyValue ? (
+                                          <div className="chord-badges">
+                                            <span className="chord-token-wrap">
+                                              <kbd>{keyValue}</kbd>
+                                            </span>
+                                          </div>
+                                        ) : (
+                                          <span className="chord-placeholder">点击直接按下键盘物理键（例如 Alt, W, Space）</span>
+                                        )}
+                                      </div>
+                                      {keyValue && !isCapturing && (
+                                        <button
+                                          type="button"
+                                          className="chord-clear-btn"
+                                          title="清空按键"
+                                          onClick={(e) => {
+                                            e.stopPropagation();
+                                            setScript({
+                                              ...script,
+                                              steps: script.steps.map((item, i) =>
+                                                i === index ? { ...item, params: { ...item.params, [key]: "" } } : item
+                                              ),
+                                            });
+                                          }}
+                                        >
+                                          ✕
+                                        </button>
+                                      )}
+                                    </div>
+                                  </label>
+                                );
+                              }
+                              return (
+                                <label key={key}>
+                                  <span>{label}</span>
+                                  <input value={step.params[key] || ""} placeholder={placeholder} list={key === "process_name" ? "process-suggestions" : undefined} onChange={(event) => setScript({ ...script, steps: script.steps.map((item, i) => i === index ? { ...item, params: { ...item.params, [key]: event.target.value } } : item) })} />
                                 </label>
                               );
-                            }
-                            return (
-                              <label key={key}>
-                                <span>{label}</span>
-                                <input value={step.params[key] || ""} placeholder={placeholder} list={key === "process_name" ? "process-suggestions" : undefined} onChange={(event) => setScript({ ...script, steps: script.steps.map((item, i) => i === index ? { ...item, params: { ...item.params, [key]: event.target.value } } : item) })} />
-                              </label>
-                            );
-                          })}
+                            })}
+                          </div>
                         </div>
+                        <button
+                          type="button"
+                          className="step-delete"
+                          aria-label={`删除动作 ${index + 1}`}
+                          onClick={() =>
+                            setScript({
+                              ...script,
+                              steps: script.steps.filter((_, i) => i !== index),
+                            })
+                          }
+                        >
+                          删除
+                        </button>
                       </div>
-                      <button
-                        type="button"
-                        className="step-delete"
-                        aria-label={`删除动作 ${index + 1}`}
-                        onClick={() =>
-                          setScript({
-                            ...script,
-                            steps: script.steps.filter((_, i) => i !== index),
-                          })
-                        }
-                      >
-                        删除
-                      </button>
+
+                      {/* 发光指示线 (下方插入) */}
+                      {isDragOverThis && dropInsertSide === "bottom" && (
+                        <div className="drop-indicator-line bottom" />
+                      )}
+
+                      {/* 卡片间就地插入分割线 */}
+                      <div className={`inline-step-inserter ${inlineAddIndex === index + 1 ? "active" : ""}`}>
+                        <button
+                          type="button"
+                          className="inline-insert-btn"
+                          title={`在此处（步骤 ${index + 1} 之后）插入动作`}
+                          onClick={() => setInlineAddIndex(inlineAddIndex === index + 1 ? null : index + 1)}
+                        >
+                          <span>+ 插入步骤</span>
+                        </button>
+                        {inlineAddIndex === index + 1 && (
+                          <div className="inline-quick-picker">
+                            <select
+                              autoFocus
+                              defaultValue=""
+                              onChange={(e) => {
+                                if (e.target.value) {
+                                  addStep(e.target.value, index + 1);
+                                  setInlineAddIndex(null);
+                                }
+                              }}
+                            >
+                              <option value="">选择要插入的动作类型…</option>
+                              {Array.from(new Set(stepTemplates.map((t) => t.category))).map((cat) => (
+                                <optgroup label={cat} key={cat}>
+                                  {stepTemplates
+                                    .filter((t) => t.category === cat)
+                                    .map((template) => (
+                                      <option key={template.id} value={template.id}>
+                                        {template.hint}
+                                      </option>
+                                    ))}
+                                </optgroup>
+                              ))}
+                            </select>
+                            <button type="button" className="inline-cancel-btn" onClick={() => setInlineAddIndex(null)}>✕</button>
+                          </div>
+                        )}
+                      </div>
                     </div>
                   );
                 })
@@ -2080,6 +2387,63 @@ export default function App() {
                 )}
                 </div>
               </div>
+
+              {/* 悬浮操作控制条 (Sticky Floating Action Bar) */}
+              {script.steps.length > 0 && (
+                <aside className="floating-script-bar" aria-label="脚本快速操作栏">
+                  <div className="floating-bar-info">
+                    <strong>{script.name || "未命名脚本"}</strong>
+                    <span>{script.steps.length} 个步骤</span>
+                  </div>
+                  <div className="floating-bar-actions">
+                    <button
+                      type="button"
+                      className="floating-btn secondary"
+                      onClick={() => addStep("sleep")}
+                    >
+                      + 延时
+                    </button>
+                    <button
+                      type="button"
+                      className="floating-btn secondary"
+                      onClick={() => addStep("click")}
+                    >
+                      + 点击
+                    </button>
+                    <button
+                      type="button"
+                      className="floating-btn secondary"
+                      onClick={() => addStep("find_template")}
+                    >
+                      + 找图
+                    </button>
+                    <button
+                      type="button"
+                      className="floating-btn run-btn"
+                      disabled={execStatus.is_running}
+                      onClick={() => void runSingleScript(script.id, script.name)}
+                    >
+                      ▶️ 运行测试
+                    </button>
+                    {execStatus.is_running && (
+                      <button
+                        type="button"
+                        className="floating-btn stop-btn"
+                        onClick={() => void stopCurrentExecution()}
+                      >
+                        ⏹️ 中止
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      className="floating-btn save-btn"
+                      onClick={(e) => void saveScript(e as any)}
+                    >
+                      💾 保存脚本
+                    </button>
+                  </div>
+                </aside>
+              )}
               <datalist id="process-suggestions">{games.filter((g) => g.process_name).map((g) => <option key={g.id} value={g.process_name}>{g.name}</option>)}</datalist>
               <footer>
                 <span>{note}</span>

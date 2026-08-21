@@ -377,6 +377,31 @@ def run_script(script_id: str) -> dict[str, object]:
     }
 
 
+class StepRunRequest(BaseModel):
+    step_expr: str
+    game_id: str = ""
+
+
+@app.post("/api/scripts/step/run")
+def run_single_step(request: StepRunRequest) -> dict[str, object]:
+    step_expr = request.step_expr.strip()
+    if not step_expr:
+        raise HTTPException(422, "Step expression cannot be empty")
+    game = None
+    if request.game_id:
+        try:
+            game = _game_profile(request.game_id)
+        except Exception:
+            pass
+    try:
+        success = script_runner.run_single_step(step_expr, game=game)
+        return {"success": success, "step_expr": step_expr}
+    except Exception as e:
+        log_service.error("SCRIPT", f"单步调试执行失败: {e}")
+        raise HTTPException(500, f"执行单步动作失败: {e}") from e
+
+
+
 @app.get("/api/tasks")
 def tasks() -> dict[str, list[dict[str, object]]]:
     profile_registry.ensure_defaults()

@@ -2217,3 +2217,267 @@ textarea {
   .asset-picker-controls { align-items: stretch; flex-direction: column; }
   .asset-picker-controls select { max-width: none; }
 }
+
+/* ==========================================================================
+   Step List Enhancements: Insertion Line, Inline Inserter & Floating Bar
+   ========================================================================== */
+
+.step-card-wrapper {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+}
+
+/* Precise Glowing Drop Indicator Line */
+.drop-indicator-line {
+  position: relative;
+  height: 4px;
+  background: linear-gradient(90deg, #3b82f6, #06b6d4, #3b82f6);
+  border-radius: 2px;
+  margin: 3px 0;
+  box-shadow: 0 0 10px rgba(59, 130, 246, 0.8), 0 0 4px #06b6d4;
+  animation: drop-line-glow 1s infinite alternate;
+  z-index: 10;
+}
+.drop-indicator-line::before {
+  content: "";
+  position: absolute;
+  left: -4px;
+  top: -3px;
+  width: 10px;
+  height: 10px;
+  border-radius: 50%;
+  background: #06b6d4;
+  box-shadow: 0 0 8px #06b6d4;
+}
+@keyframes drop-line-glow {
+  0% { opacity: 0.8; filter: drop-shadow(0 0 2px #3b82f6); }
+  100% { opacity: 1; filter: drop-shadow(0 0 6px #06b6d4); }
+}
+
+/* Contextual Inline Step Inserter Divider */
+.inline-step-inserter {
+  position: relative;
+  display: flex;
+  justify-content: center;
+  align-items: center;
+  margin: 3px 0;
+  height: 16px;
+  transition: all 180ms ease;
+}
+.inline-step-inserter.top-inserter {
+  margin-bottom: 6px;
+}
+.inline-step-inserter::before {
+  content: "";
+  position: absolute;
+  left: 0;
+  right: 0;
+  top: 50%;
+  height: 1px;
+  background: #eef2f8;
+  transition: background 180ms ease;
+}
+.inline-step-inserter:hover::before,
+.inline-step-inserter.active::before {
+  background: #93c5fd;
+}
+.inline-insert-btn {
+  position: relative;
+  z-index: 2;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 1px 12px;
+  border-radius: 12px;
+  border: 1px dashed #cbd5e1;
+  background: #f8fafc;
+  color: #64748b;
+  font-size: 11px;
+  cursor: pointer;
+  opacity: 0;
+  transform: scale(0.92);
+  transition: all 180ms cubic-bezier(0.4, 0, 0.2, 1);
+}
+.inline-step-inserter:hover .inline-insert-btn,
+.inline-step-inserter.active .inline-insert-btn {
+  opacity: 1;
+  transform: scale(1);
+  border-color: #3b82f6;
+  background: #eff6ff;
+  color: #1d4ed8;
+}
+.inline-quick-picker {
+  position: relative;
+  z-index: 15;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 8px;
+  background: #fff;
+  border: 1px solid #3b82f6;
+  border-radius: 8px;
+  box-shadow: 0 4px 16px rgba(37, 99, 235, 0.16);
+  animation: picker-pop 160ms cubic-bezier(0.16, 1, 0.3, 1);
+}
+.inline-quick-picker select {
+  font-size: 11px;
+  padding: 4px 28px 4px 8px;
+  border-radius: 4px;
+  border: 1px solid #cbd5e1;
+}
+.inline-cancel-btn {
+  padding: 2px 6px;
+  font-size: 10px;
+  background: #f1f5f9;
+  border: none;
+  border-radius: 4px;
+  cursor: pointer;
+  color: #64748b;
+}
+.inline-cancel-btn:hover {
+  background: #fee2e2;
+  color: #ef4444;
+}
+
+/* Step Right Actions & Single Step Debug Button */
+.step-actions-right {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.step-debug-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 3px 9px;
+  border-radius: 6px;
+  border: 1px solid #dbeafe;
+  background: #f0f7ff;
+  color: #1d4ed8;
+  font-size: 11px;
+  font-weight: 500;
+  cursor: pointer;
+  transition: all 140ms ease;
+}
+.step-debug-btn:hover:not(:disabled) {
+  border-color: #3b82f6;
+  background: #2563eb;
+  color: #fff;
+  box-shadow: 0 2px 6px rgba(37, 99, 235, 0.2);
+}
+.step-debug-btn:disabled {
+  opacity: 0.6;
+  cursor: not-allowed;
+}
+
+/* Flow Control Step Style */
+.step.flow-control-step {
+  border-left: 3px solid #8b5cf6;
+  background: #fdfaff;
+}
+.step.flow-control-step .step-rail b {
+  background: #f3e8ff;
+  color: #7c3aed;
+}
+
+/* Sticky Floating Action Bar */
+.floating-script-bar {
+  position: fixed;
+  bottom: 24px;
+  right: 32px;
+  z-index: 100;
+  display: flex;
+  align-items: center;
+  gap: 16px;
+  padding: 8px 18px;
+  border-radius: 40px;
+  background: rgba(255, 255, 255, 0.92);
+  backdrop-filter: blur(16px);
+  -webkit-backdrop-filter: blur(16px);
+  border: 1px solid rgba(226, 232, 240, 0.85);
+  box-shadow: 0 8px 32px rgba(15, 23, 42, 0.12), 0 2px 6px rgba(0, 0, 0, 0.04);
+  animation: float-bar-in 240ms cubic-bezier(0.16, 1, 0.3, 1);
+  transition: all 200ms ease;
+}
+.floating-script-bar:hover {
+  box-shadow: 0 12px 36px rgba(15, 23, 42, 0.18);
+  border-color: rgba(147, 197, 253, 0.85);
+}
+.floating-bar-info {
+  display: flex;
+  flex-direction: column;
+  line-height: 1.2;
+}
+.floating-bar-info strong {
+  font-size: 12px;
+  color: #1e293b;
+  max-width: 140px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.floating-bar-info span {
+  font-size: 10px;
+  color: #64748b;
+}
+.floating-bar-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+.floating-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 5px 12px;
+  border-radius: 20px;
+  font-size: 11px;
+  font-weight: 500;
+  cursor: pointer;
+  transition: all 140ms ease;
+}
+.floating-btn.save-btn {
+  background: linear-gradient(135deg, #2563eb, #1d4ed8);
+  color: #fff;
+  border: none;
+  box-shadow: 0 2px 8px rgba(37, 99, 235, 0.3);
+}
+.floating-btn.save-btn:hover {
+  box-shadow: 0 4px 14px rgba(37, 99, 235, 0.45);
+  transform: translateY(-1px);
+}
+.floating-btn.run-btn {
+  background: linear-gradient(135deg, #10b981, #059669);
+  color: #fff;
+  border: none;
+  box-shadow: 0 2px 8px rgba(16, 185, 129, 0.3);
+}
+.floating-btn.run-btn:hover {
+  box-shadow: 0 4px 14px rgba(16, 185, 129, 0.45);
+  transform: translateY(-1px);
+}
+.floating-btn.stop-btn {
+  background: #ef4444;
+  color: #fff;
+  border: none;
+}
+.floating-btn.secondary {
+  background: #f1f5f9;
+  border: 1px solid #e2e8f0;
+  color: #475569;
+}
+.floating-btn.secondary:hover {
+  background: #e2e8f0;
+  color: #0f172a;
+}
+@keyframes float-bar-in {
+  from {
+    opacity: 0;
+    transform: translateY(20px) scale(0.95);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}

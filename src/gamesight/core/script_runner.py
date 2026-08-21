@@ -61,7 +61,7 @@ from dataclasses import asdict, dataclass
 @dataclass
 class ExecutionStatus:
     is_running: bool = False
-    runner_type: str = "idle"  # "script" | "task" | "idle"
+    runner_type: str = "idle"  # "script" | "task" | "step" | "idle"
     target_id: str = ""
     target_name: str = ""
     total_steps: int = 0
@@ -74,6 +74,8 @@ class ExecutionStatus:
     failed_step_expr: str | None = None
     started_at: float = 0.0
     elapsed_seconds: float = 0.0
+    captured_hwnd: int | None = None
+    captured_process: str = ""
 
     def json(self) -> dict[str, Any]:
         return {
@@ -91,6 +93,8 @@ class ExecutionStatus:
             "failed_step_expr": self.failed_step_expr,
             "started_at": self.started_at,
             "elapsed_seconds": self.elapsed_seconds,
+            "captured_hwnd": self.captured_hwnd,
+            "captured_process": self.captured_process,
         }
 
 
@@ -118,6 +122,12 @@ def _get_step_hint(step_expr: str) -> str:
         "bind_capture": "📷 绑定画面捕获源",
         "check_process": "🔍 检查进程运行状态",
         "capture_and_verify": "📸 画面校验记录点",
+        "run_script": "🔄 嵌套调用子脚本",
+        "loop": "🔁 循环执行脚本",
+        "if_template": "🔀 图像条件分支",
+        "if_not_template": "🔀 图像非条件分支",
+        "while_template": "🔄 图像条件循环",
+        "while_not_template": "🔄 图像非条件循环",
     }
     return mapping.get(kind, f"⚙️ {kind}")
 
@@ -492,6 +502,9 @@ class ScriptRunner:
         """自动将捕获源和 HUD 叠加层绑定到已发现的游戏窗口句柄。"""
         if not hwnd or sys.platform != "win32":
             return
+        with self._lock:
+            self._current_status.captured_hwnd = hwnd
+            self._current_status.captured_process = proc_name
         if self._capture_manager:
             try:
                 self._capture_manager.select(f"window:{hwnd}")
@@ -515,7 +528,11 @@ class ScriptRunner:
         step_expr: str,
         game: Any | None = None,
         stop_event: Event | None = None,
+        depth: int = 0,
+        max_depth: int = 10,
     ) -> bool:
+        if depth > max_depth:
+            raise RecursionError(f"脚本嵌套执行超过最大深度限制 ({max_depth})，可能存在循环引用。")
         evt = stop_event or self._stop_event
         if evt.is_set():
             return False
@@ -880,10 +897,208 @@ class ScriptRunner:
             if sc > 0 and controller:
                 controller.key_up(sc)
             return True
+        elif kind == "run_script":
+            target_id = params.get("script_id", params.get("id", "")).strip()
+            if not target_id:
+                raise ValueError("run_script 动作缺少必需参数 script_id")
+            if not self._profile_registry:
+                raise RuntimeError("未配置 profile_registry，无法嵌套执行子脚本")
+            target_script = next((s for s in self._profile_registry.scripts() if s.id == target_id), None)
+            if not target_script:
+                raise FileNotFoundError(f"未找到目标子脚本: {target_id}")
+            log_service.info("SCRIPT", f"====== [嵌套执行] 开始调用子脚本「{target_script.name}」({len(target_script.steps)} 步, 深度: {depth+1}) ======")
+            for s_idx, sub_expr in enumerate(target_script.steps, 1):
+                if evt.is_set():
+                    return False
+                log_service.debug("SCRIPT", f"子脚本「{target_script.name}」步骤 [{s_idx}/{len(target_script.steps)}]: {sub_expr}")
+                success = self.execute_step(sub_expr, game=game, stop_event=evt, depth=depth + 1, max_depth=max_depth)
+                if not success:
+                    return False
+            log_service.info("SCRIPT", f"====== [嵌套执行] 子脚本「{target_script.name}」执行完成 ======")
+            return True
+
+        elif kind == "loop":
+            target_id = params.get("script_id", params.get("id", "")).strip()
+            count = max(1, int(params.get("count", "1")))
+            interval = max(0.0, float(params.get("interval_seconds", params.get("interval", "0"))))
+            if not target_id:
+                raise ValueError("loop 动作缺少必需参数 script_id")
+            if not self._profile_registry:
+                raise RuntimeError("未配置 profile_registry，无法循环执行子脚本")
+            target_script = next((s for s in self._profile_registry.scripts() if s.id == target_id), None)
+            if not target_script:
+                raise FileNotFoundError(f"未找到目标子脚本: {target_id}")
+            log_service.info("SCRIPT", f"🔁 开始循环执行「{target_script.name}」(共 {count} 次, 每次间隔 {interval:.1f}s)")
+            for loop_i in range(count):
+                if evt.is_set():
+                    return False
+                log_service.info("SCRIPT", f"🔁 循环进度 [{loop_i + 1}/{count}] 执行「{target_script.name}」")
+                for s_idx, sub_expr in enumerate(target_script.steps, 1):
+                    if evt.is_set():
+                        return False
+                    success = self.execute_step(sub_expr, game=game, stop_event=evt, depth=depth + 1, max_depth=max_depth)
+                    if not success:
+                        return False
+                if loop_i < count - 1 and interval > 0:
+                    end_t = time.monotonic() + interval
+                    while time.monotonic() < end_t:
+                        if evt.is_set():
+                            return False
+                        time.sleep(min(0.05, max(0.001, end_t - time.monotonic())))
+            log_service.info("SCRIPT", f"🔁 循环「{target_script.name}」({count} 次) 全部执行完毕")
+            return True
+
+        elif kind in {"if_template", "if_not_template"}:
+            from gamesight.vision.template import TemplateMatcher
+            from gamesight.storage import resolve_asset_reference, app_paths
+            raw_path = params.get("path", "").strip()
+            confidence = float(params.get("confidence", "0.85"))
+            then_script_id = params.get("then_script", "").strip()
+            else_script_id = params.get("else_script", "").strip()
+
+            candidate_p = Path(raw_path)
+            if raw_path.startswith("asset://") and game and getattr(game, "id", None):
+                storage_paths = getattr(self._profile_registry, "paths", app_paths)
+                resolved_asset = resolve_asset_reference(storage_paths, game.id, raw_path)
+                if resolved_asset:
+                    candidate_p = resolved_asset
+            if not candidate_p.is_file():
+                if game and getattr(game, "assets_dir", None):
+                    p = (Path(game.assets_dir) / raw_path).resolve()
+                    if p.is_file():
+                        candidate_p = p
+                if not candidate_p.is_file() and game and getattr(game, "id", None):
+                    p = (Path.cwd() / "games" / game.id / "assets" / raw_path).resolve()
+                    if p.is_file():
+                        candidate_p = p
+                if not candidate_p.is_file():
+                    p = (Path.cwd() / raw_path).resolve()
+                    if p.is_file():
+                        candidate_p = p
+
+            if not candidate_p.is_file():
+                raise FileNotFoundError(f"条件判断图像素材文件不存在: {raw_path}")
+
+            frame = None
+            if self._capture_manager:
+                frame = self._capture_manager.latest_frame()
+            if frame is None:
+                from gamesight.core.capture import capture_screen
+                frame = capture_screen()
+
+            matcher = TemplateMatcher()
+            is_matched, score, _, _ = matcher.locate_detailed(frame, candidate_p, threshold=confidence)
+            condition_met = is_matched if kind == "if_template" else (not is_matched)
+
+            log_service.info("SCRIPT", f"🔀 条件判断 [{kind}] 素材「{candidate_p.name}」(相似度: {score:.3f}, 阈值: {confidence:.2f}) -> 判断结果: {'【成立】' if condition_met else '【不成立】'}")
+
+            chosen_script_id = then_script_id if condition_met else else_script_id
+            if chosen_script_id:
+                if not self._profile_registry:
+                    raise RuntimeError("未配置 profile_registry，无法执行分支脚本")
+                chosen_script = next((s for s in self._profile_registry.scripts() if s.id == chosen_script_id), None)
+                if not chosen_script:
+                    raise FileNotFoundError(f"未找到分支脚本: {chosen_script_id}")
+                branch_name = "Then 分支" if condition_met else "Else 分支"
+                log_service.info("SCRIPT", f"🔀 执行 {branch_name} 脚本「{chosen_script.name}」")
+                for s_idx, sub_expr in enumerate(chosen_script.steps, 1):
+                    if evt.is_set():
+                        return False
+                    success = self.execute_step(sub_expr, game=game, stop_event=evt, depth=depth + 1, max_depth=max_depth)
+                    if not success:
+                        return False
+            return True
+
+        elif kind in {"while_template", "while_not_template"}:
+            from gamesight.vision.template import TemplateMatcher
+            from gamesight.storage import resolve_asset_reference, app_paths
+            raw_path = params.get("path", "").strip()
+            confidence = float(params.get("confidence", "0.85"))
+            target_id = params.get("script_id", params.get("id", "")).strip()
+            max_iter = max(1, int(params.get("max_iterations", params.get("max_iter", "20"))))
+            interval = max(0.0, float(params.get("interval_seconds", params.get("interval", "1.0"))))
+
+            candidate_p = Path(raw_path)
+            if raw_path.startswith("asset://") and game and getattr(game, "id", None):
+                storage_paths = getattr(self._profile_registry, "paths", app_paths)
+                resolved_asset = resolve_asset_reference(storage_paths, game.id, raw_path)
+                if resolved_asset:
+                    candidate_p = resolved_asset
+            if not candidate_p.is_file():
+                if game and getattr(game, "assets_dir", None):
+                    p = (Path(game.assets_dir) / raw_path).resolve()
+                    if p.is_file():
+                        candidate_p = p
+                if not candidate_p.is_file() and game and getattr(game, "id", None):
+                    p = (Path.cwd() / "games" / game.id / "assets" / raw_path).resolve()
+                    if p.is_file():
+                        candidate_p = p
+                if not candidate_p.is_file():
+                    p = (Path.cwd() / raw_path).resolve()
+                    if p.is_file():
+                        candidate_p = p
+
+            if not candidate_p.is_file():
+                raise FileNotFoundError(f"条件循环图像素材文件不存在: {raw_path}")
+
+            if not target_id:
+                raise ValueError(f"{kind} 动作缺少必需参数 script_id")
+            if not self._profile_registry:
+                raise RuntimeError("未配置 profile_registry，无法执行循环脚本")
+            target_script = next((s for s in self._profile_registry.scripts() if s.id == target_id), None)
+            if not target_script:
+                raise FileNotFoundError(f"未找到循环脚本: {target_id}")
+
+            matcher = TemplateMatcher()
+            log_service.info("SCRIPT", f"🔄 开始条件循环 [{kind}]「{candidate_p.name}」-> 执行「{target_script.name}」(最大保底: {max_iter} 次)")
+
+            for iter_i in range(max_iter):
+                if evt.is_set():
+                    return False
+                frame = None
+                if self._capture_manager:
+                    frame = self._capture_manager.latest_frame()
+                if frame is None:
+                    from gamesight.core.capture import capture_screen
+                    frame = capture_screen()
+
+                is_matched, score, _, _ = matcher.locate_detailed(frame, candidate_p, threshold=confidence)
+                condition_met = is_matched if kind == "while_template" else (not is_matched)
+
+                if not condition_met:
+                    log_service.info("SCRIPT", f"🔄 循环终止: 条件已不满足 (当前相似度: {score:.3f}, 阈值: {confidence:.2f})")
+                    break
+
+                log_service.info("SCRIPT", f"🔄 条件满足 (第 {iter_i+1}/{max_iter} 次)，执行「{target_script.name}」")
+                for s_idx, sub_expr in enumerate(target_script.steps, 1):
+                    if evt.is_set():
+                        return False
+                    success = self.execute_step(sub_expr, game=game, stop_event=evt, depth=depth + 1, max_depth=max_depth)
+                    if not success:
+                        return False
+
+                if interval > 0:
+                    end_t = time.monotonic() + interval
+                    while time.monotonic() < end_t:
+                        if evt.is_set():
+                            return False
+                        time.sleep(min(0.05, max(0.001, end_t - time.monotonic())))
+            return True
+
 
         else:
             log_service.info("SCRIPT", f"执行动作: {step_expr}")
             return True
+
+    def run_single_step(
+        self,
+        step_expr: str,
+        game: Any | None = None,
+    ) -> bool:
+        resolved_game = _resolve_game_for_script(ScriptProfile("", "", ""), game, self._profile_registry) if game is None else game
+        evt = Event()
+        log_service.info("SCRIPT", f"🛠️ 单步即时调试: {step_expr}")
+        return self.execute_step(step_expr, game=resolved_game, stop_event=evt, depth=0)
 
     def run_script(
         self,
