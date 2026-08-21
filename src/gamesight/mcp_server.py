@@ -11,9 +11,8 @@ from mcp.server.fastmcp import FastMCP
 from gamesight.storage import app_paths
 
 from gamesight import __version__
-from gamesight.games import available_games
 from gamesight.input.sendinput import SendInputController
-from gamesight.web.app import capture_manager
+from gamesight.web.app import capture_manager, profile_registry
 from gamesight.windowing import WindowController
 
 mcp = FastMCP(
@@ -41,9 +40,14 @@ def _audit(action: str, **details: object) -> None:
 
 @mcp.tool()
 def gamesight_status() -> dict[str, object]:
-    """Get version, registered game adapters, and the currently selected capture source."""
+    """Get version, workspace games, and the currently selected capture source."""
     selected = capture_manager.selected
-    return {"version": __version__, "games": list(available_games()), "capture_source": selected.json() if selected else None}
+    return {
+        "version": __version__,
+        "games": [game.id for game in profile_registry.games()],
+        "workspace": str(profile_registry.paths.workspace_dir),
+        "capture_source": selected.json() if selected else None,
+    }
 
 @mcp.tool()
 def list_capture_sources() -> list[dict[str, object]]:
