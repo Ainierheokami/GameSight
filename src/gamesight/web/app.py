@@ -332,12 +332,14 @@ def preview_asset_image(path: str, game_id: str = "") -> FileResponse:
     if p.is_file() and p.suffix.lower() in IMAGE_SUFFIXES:
         return FileResponse(p)
 
+    all_games = profile_registry.games()
+    matched_game = next((g for g in all_games if g.id == game_id), None) if game_id else None
+
     # 2. 如果包含 asset:// 前缀
     clean_ref = raw_path
     if clean_ref.startswith("asset://"):
         asset_id = clean_ref.removeprefix("asset://").strip()
-        # 尝试使用特定 game 或遍历所有 game
-        games_to_check = [profile_registry.game(game_id)] if game_id and profile_registry.game(game_id) else profile_registry.games()
+        games_to_check = [matched_game] if matched_game else all_games
         for g in games_to_check:
             resolved = resolve_asset_reference(profile_registry.paths, g.id, f"asset://{asset_id}")
             if resolved and resolved.is_file():
@@ -350,9 +352,9 @@ def preview_asset_image(path: str, game_id: str = "") -> FileResponse:
 
     # 4. 优先在指定 game 中查找
     games_list = []
-    if game_id and profile_registry.game(game_id):
-        games_list.append(profile_registry.game(game_id))
-    games_list.extend([g for g in profile_registry.games() if not game_id or g.id != game_id])
+    if matched_game:
+        games_list.append(matched_game)
+    games_list.extend([g for g in all_games if not matched_game or g.id != matched_game.id])
 
     for g in games_list:
         root = _assets_root(g)
