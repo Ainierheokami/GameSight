@@ -1405,41 +1405,47 @@ export default function App() {
   };
 
   const deleteGame = async (gameId: string, gameName: string) => {
-    if (!window.confirm(`归档游戏「${gameName}」并移除本机启动绑定？脚本、任务和素材都会保留。`)) return;
+    if (!window.confirm(`确认删除游戏「${gameName}」？底层文件将移至归档目录（可随时安全恢复）。`)) return;
     try {
       await api(`/api/games/${encodeURIComponent(gameId)}`, { method: "DELETE" });
       const remaining = games.filter((g) => g.id !== gameId);
       setGames(remaining);
       selectGame(remaining[0] || blankGame());
-      setNote(`已归档游戏「${gameName}」，关联自动化内容仍保留在工作区。`);
+      setNote(`已删除游戏「${gameName}」（已归档，可从工作区恢复）。`);
+      showToast(`已删除游戏「${gameName}」`, "info", "已归档，可从工作区恢复");
     } catch {
-      setNote(`归档游戏「${gameName}」失败。`);
+      setNote(`删除游戏「${gameName}」失败。`);
+      showToast("删除游戏失败", "error");
     }
   };
 
   const deleteScript = async (scriptId: string, scriptName: string) => {
-    if (!window.confirm(`归档脚本「${scriptName}」？被任务引用时系统会阻止此操作。`)) return;
+    if (!window.confirm(`确认删除脚本「${scriptName}」？被任务引用时系统会阻止此操作（可随时安全恢复）。`)) return;
     try {
       await api(`/api/scripts/${encodeURIComponent(scriptId)}`, { method: "DELETE" });
       const remaining = scripts.filter((s) => s.id !== scriptId);
       setScripts(remaining);
       selectScript(remaining[0] || { ...blankScript(), game_id: games[0]?.id || "" });
-      setNote(`已归档脚本「${scriptName}」。`);
+      setNote(`已删除脚本「${scriptName}」（已归档，可从工作区恢复）。`);
+      showToast(`已删除脚本「${scriptName}」`, "info", "已归档，可从工作区恢复");
     } catch (err: any) {
-      setNote(`无法归档脚本「${scriptName}」：${err?.message || "请检查任务引用"}`);
+      setNote(`无法删除脚本「${scriptName}」：${err?.message || "请检查任务引用"}`);
+      showToast("删除脚本失败", "error", err?.message);
     }
   };
 
   const deleteTask = async (taskId: string, taskName: string) => {
-    if (!window.confirm(`归档任务「${taskName}」？任务文件仍可从工作区归档目录恢复。`)) return;
+    if (!window.confirm(`确认删除任务「${taskName}」？任务文件将移至归档目录（可随时安全恢复）。`)) return;
     try {
       await api(`/api/tasks/${encodeURIComponent(taskId)}`, { method: "DELETE" });
       const remaining = tasks.filter((t) => t.id !== taskId);
       setTasks(remaining);
       selectTask(remaining[0] || { ...blankTask(), game_id: games[0]?.id || "" });
-      setNote(`已归档任务「${taskName}」。`);
+      setNote(`已删除任务「${taskName}」（已归档，可从工作区恢复）。`);
+      showToast(`已删除任务「${taskName}」`, "info", "已归档，可从工作区恢复");
     } catch {
-      setNote(`归档任务「${taskName}」失败。`);
+      setNote(`删除任务「${taskName}」失败。`);
+      showToast("删除任务失败", "error");
     }
   };
 
@@ -2157,7 +2163,7 @@ export default function App() {
                         className="secondary remove-btn"
                         onClick={() => void deleteGame(game.id, game.name || game.id)}
                       >
-                        归档游戏
+                        删除游戏
                       </button>
                     </>
                   )}
@@ -2326,7 +2332,7 @@ export default function App() {
                         className="secondary remove-btn"
                         onClick={() => void deleteScript(script.id, script.name || script.id)}
                       >
-                        归档脚本
+                        删除脚本
                       </button>
                     </>
                   )}
@@ -3276,7 +3282,7 @@ export default function App() {
                       className="secondary remove-btn"
                       onClick={() => void deleteTask(task.id, task.name || task.id)}
                     >
-                      归档任务
+                      删除任务
                     </button>
                   )}
                   <label className="switch">
