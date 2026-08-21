@@ -192,6 +192,23 @@ const stepTemplates = [
     fields: [["process_name", "进程名(可选)", "留空自动检查所属游戏"]],
   },
   {
+    id: "kill_process",
+    category: "窗口与流程",
+    hint: "🛑 结束/关闭进程 (退出游戏)",
+    fields: [
+      ["process_name", "进程名(可选)", "留空自动关闭所属游戏进程"],
+      ["force", "是否强制终止", "true"],
+      ["tree", "结束进程树", "true"],
+      ["wait_seconds", "关闭后等待(秒)", "2.0"],
+    ],
+  },
+  {
+    id: "close_window",
+    category: "窗口与流程",
+    hint: "🚪 关闭目标窗口 (WM_CLOSE)",
+    fields: [["process_name", "进程名(可选)", "留空自动关闭所属游戏窗口"]],
+  },
+  {
     id: "capture_and_verify",
     category: "窗口与流程",
     hint: "📸 画面校验记录点",
@@ -2579,6 +2596,28 @@ export default function App() {
                                         </button>
                                       )}
                                     </div>
+                                  </label>
+                                );
+                              }
+                              if (["force", "tree", "skip_if_running"].includes(key)) {
+                                const currentVal = step.params[key] || placeholder || "true";
+                                return (
+                                  <label key={key}>
+                                    <span>{label}</span>
+                                    <select
+                                      value={currentVal}
+                                      onChange={(event) =>
+                                        setScript({
+                                          ...script,
+                                          steps: script.steps.map((item, i) =>
+                                            i === index ? { ...item, params: { ...item.params, [key]: event.target.value } } : item
+                                          ),
+                                        })
+                                      }
+                                    >
+                                      <option value="true">是 (true)</option>
+                                      <option value="false">否 (false)</option>
+                                    </select>
                                   </label>
                                 );
                               }

@@ -18,6 +18,13 @@ def test_run_nested_script(tmp_path: Path) -> None:
     assert success is True
 
 
+def test_kill_process_and_close_window():
+    runner = ScriptRunner()
+    # 测试空进程名或不存在的假进程关闭容错性
+    assert runner.execute_step('kill_process: process_name="non_existent_fake_app.exe", wait_seconds=0.01') is True
+    assert runner.execute_step('close_window: process_name="non_existent_fake_app.exe"') is True
+
+
 def test_recursion_protection(tmp_path: Path) -> None:
     paths = AppPaths.for_project(tmp_path)
     registry = ProfileRegistry(paths=paths)

@@ -169,6 +169,9 @@ def _get_step_hint(step_expr: str) -> str:
         "if_not_template": "🔀 图像非条件分支",
         "while_template": "🔄 图像条件循环",
         "while_not_template": "🔄 图像非条件循环",
+        "kill_process": "🛑 结束/关闭进程",
+        "close_process": "🛑 结束/关闭进程",
+        "close_window": "🚪 关闭目标窗口",
     }
     return mapping.get(kind, f"⚙️ {kind}")
 
@@ -771,6 +774,91 @@ class ScriptRunner:
         elif kind == "capture_and_verify":
             tag = params.get("tag", "checkpoint")
             log_service.info("SCRIPT", f"画面校验记录点: [{tag}] 画面捕获与状态校验正常")
+            return True
+
+        elif kind in {"kill_process", "close_process"}:
+            proc_name = params.get("process_name", "").strip()
+            if not proc_name and game and getattr(game, "process_name", None):
+                proc_name = game.process_name
+            force = params.get("force", "true").strip().lower() in {"true", "1", "yes"}
+            tree = params.get("tree", "true").strip().lower() in {"true", "1", "yes"}
+            raw_wait = params.get("wait_seconds", "2.0").strip()
+            wait_sec = float(raw_wait) if raw_wait else 2.0
+
+            if not proc_name:
+                log_service.warn("SCRIPT", "未指定要关闭的进程名，且当前游戏档案未配置进程名。")
+                return True
+
+            log_service.info("SCRIPT", f"🛑 正在关闭/终止目标进程「{proc_name}」(强制: {force}, 进程树: {tree})...")
+
+            killed_any = False
+            # 1. Windows taskkill 原生命令行关闭
+            if sys.platform == "win32":
+                import subprocess
+
+                try:
+                    args = ["taskkill"]
+                    if force:
+                        args.append("/F")
+                    if tree:
+                        args.append("/T")
+                    target_img = proc_name if proc_name.lower().endswith(".exe") else f"{proc_name}.exe"
+                    args.extend(["/IM", target_img])
+                    res = subprocess.run(args, capture_output=True, text=True, timeout=5.0)
+                    if res.returncode == 0:
+                        killed_any = True
+                        log_service.info("SCRIPT", f"✅ taskkill 已成功终止进程「{proc_name}」")
+                except Exception as e:
+                    log_service.debug("SCRIPT", f"taskkill 调用略过: {e}")
+
+            # 2. psutil 兜底遍历关闭
+            try:
+                import psutil
+
+                target_clean = proc_name.lower().replace(".exe", "")
+                for p in psutil.process_iter(["pid", "name"]):
+                    try:
+                        p_name = (p.info.get("name") or "").lower()
+                        if target_clean in p_name:
+                            if force:
+                                p.kill()
+                            else:
+                                p.terminate()
+                            killed_any = True
+                    except (psutil.NoSuchProcess, psutil.AccessDenied):
+                        pass
+            except Exception as e:
+                log_service.debug("SCRIPT", f"psutil 关闭进程略过: {e}")
+
+            # 如果关闭的是当前正在捕获的窗口，自动重置捕获与 HUD 状态
+            with self._lock:
+                if self._current_status.captured_process and (proc_name.lower() in self._current_status.captured_process.lower()):
+                    self._current_status.captured_hwnd = None
+                    self._current_status.captured_process = ""
+
+            if wait_sec > 0:
+                time.sleep(wait_sec)
+
+            if killed_any:
+                log_service.info("SCRIPT", f"✅ 已成功关闭进程「{proc_name}」")
+            else:
+                log_service.info("SCRIPT", f"目标进程「{proc_name}」当前未在运行或已安全退出。")
+            return True
+
+        elif kind == "close_window":
+            proc_name = params.get("process_name", "").strip()
+            if not proc_name and game and getattr(game, "process_name", None):
+                proc_name = game.process_name
+            game_title = getattr(game, "name", "") if game else ""
+            hwnd = _find_window_by_process(proc_name, game_title) if (proc_name or game_title) else None
+            if hwnd and sys.platform == "win32":
+                import ctypes
+
+                # 发送 WM_CLOSE (0x0010)
+                ctypes.windll.user32.PostMessageW(hwnd, 0x0010, 0, 0)
+                log_service.info("SCRIPT", f"🚪 已向窗口 [{hwnd}] 发送优雅退出信号 (WM_CLOSE)")
+            else:
+                log_service.warn("SCRIPT", f"未找到可关闭的目标窗口「{proc_name or game_title}」")
             return True
 
         elif kind == "press_chord":
