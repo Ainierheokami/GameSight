@@ -591,6 +591,10 @@ class ScriptRunner:
                 return True
             return False
 
+    def _capture_error_snapshot(self) -> str | None:
+        """捕获当前画面的 JPEG Base64 快照。"""
+        return _capture_error_snapshot(self._capture_manager)
+
     def _sync_capture_and_overlay(self, hwnd: int, proc_name: str = "") -> None:
         """自动将捕获源和 HUD 叠加层绑定到已发现的游戏窗口句柄。"""
         if not hwnd or sys.platform != "win32":
