@@ -2218,41 +2218,69 @@ textarea {
   .asset-picker-controls select { max-width: none; }
 }
 
+
 /* ==========================================================================
-   Step List Enhancements: Insertion Line, Inline Inserter & Floating Bar
+   Step List Enhancements: Refined Line, Smooth Shifts, Clone & Floating Bar
    ========================================================================== */
 
+/* Refined Minimalist Drop Indicator Line */
+.drop-indicator-line {
+  position: relative;
+  height: 2px;
+  background: linear-gradient(90deg, transparent 0%, #3b82f6 20%, #60a5fa 50%, #3b82f6 80%, transparent 100%);
+  border-radius: 1px;
+  margin: 2px 0;
+  box-shadow: 0 0 4px rgba(59, 130, 246, 0.4);
+  z-index: 10;
+  pointer-events: none;
+  animation: drop-line-fade 180ms ease-out;
+}
+@keyframes drop-line-fade {
+  from { opacity: 0; transform: scaleX(0.8); }
+  to { opacity: 1; transform: scaleX(1); }
+}
+
+/* Step Card Wrapper & Smooth Spatial Transitions */
 .step-card-wrapper {
   position: relative;
   display: flex;
   flex-direction: column;
+  transition: transform 180ms cubic-bezier(0.16, 1, 0.3, 1), opacity 180ms ease;
+}
+.step-card-wrapper.shift-down {
+  transform: translateY(4px);
+}
+.step-card-wrapper.shift-up {
+  transform: translateY(-4px);
 }
 
-/* Precise Glowing Drop Indicator Line */
-.drop-indicator-line {
-  position: relative;
-  height: 4px;
-  background: linear-gradient(90deg, #3b82f6, #06b6d4, #3b82f6);
-  border-radius: 2px;
-  margin: 3px 0;
-  box-shadow: 0 0 10px rgba(59, 130, 246, 0.8), 0 0 4px #06b6d4;
-  animation: drop-line-glow 1s infinite alternate;
-  z-index: 10;
+.step-side-actions {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 4px;
 }
-.drop-indicator-line::before {
-  content: "";
-  position: absolute;
-  left: -4px;
-  top: -3px;
-  width: 10px;
-  height: 10px;
-  border-radius: 50%;
-  background: #06b6d4;
-  box-shadow: 0 0 8px #06b6d4;
+
+.step-clone {
+  align-self: start;
+  border-color: transparent;
+  padding: 3px 6px;
+  background: transparent;
+  color: #64748b;
+  box-shadow: none;
+  font-size: 10px;
+  border-radius: 4px;
+  cursor: pointer;
+  transition: all 120ms ease;
 }
-@keyframes drop-line-glow {
-  0% { opacity: 0.8; filter: drop-shadow(0 0 2px #3b82f6); }
-  100% { opacity: 1; filter: drop-shadow(0 0 6px #06b6d4); }
+.step-clone:hover {
+  border-color: #cbd5e1;
+  background: #f1f5f9;
+  color: #1e293b;
+}
+
+.step {
+  transition: border-color 160ms ease, box-shadow 160ms ease, transform 160ms cubic-bezier(0.16, 1, 0.3, 1), opacity 160ms ease;
 }
 
 /* Contextual Inline Step Inserter Divider */
@@ -2261,12 +2289,12 @@ textarea {
   display: flex;
   justify-content: center;
   align-items: center;
-  margin: 3px 0;
-  height: 16px;
+  margin: 2px 0;
+  height: 14px;
   transition: all 180ms ease;
 }
 .inline-step-inserter.top-inserter {
-  margin-bottom: 6px;
+  margin-bottom: 4px;
 }
 .inline-step-inserter::before {
   content: "";
@@ -2275,7 +2303,7 @@ textarea {
   right: 0;
   top: 50%;
   height: 1px;
-  background: #eef2f8;
+  background: #f1f5f9;
   transition: background 180ms ease;
 }
 .inline-step-inserter:hover::before,
@@ -2340,7 +2368,7 @@ textarea {
   color: #ef4444;
 }
 
-/* Step Right Actions & Single Step Debug Button */
+/* Step Right Actions & Run Step Button */
 .step-actions-right {
   display: flex;
   align-items: center;

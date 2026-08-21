@@ -1011,11 +1011,11 @@ export default function App() {
     }
   };
 
-  const runStepDebug = async (stepIndex: number, step: Step) => {
+  const runSingleStepAction = async (stepIndex: number, step: Step) => {
     const expr = encodeStep(step);
     if (!expr) return setNote("当前动作未配置完整表达式。");
     setRunningStepDebugIndex(stepIndex);
-    setNote(`正在单步调试动作: ${expr}`);
+    setNote(`正在运行本步动作: ${expr}`);
     try {
       const res = await api<{ success: boolean; step_expr: string }>("/api/scripts/step/run", {
         method: "POST",
@@ -1026,15 +1026,29 @@ export default function App() {
         }),
       });
       if (res.success) {
-        setNote(`✅ 单步调试执行成功: ${expr}`);
+        setNote(`✅ 本步动作执行成功: ${expr}`);
       } else {
-        setNote(`⚠️ 单步调试返回未成功: ${expr}`);
+        setNote(`⚠️ 本步动作执行未完成: ${expr}`);
       }
     } catch (e: any) {
-      setNote(`❌ 单步调试失败: ${e?.message || String(e)}`);
+      setNote(`❌ 本步动作执行失败: ${e?.message || String(e)}`);
     } finally {
       setRunningStepDebugIndex(null);
     }
+  };
+
+  const cloneStep = (index: number) => {
+    const target = script.steps[index];
+    if (!target) return;
+    const cloned: Step = {
+      id: `${Date.now()}-${Math.random()}`,
+      kind: target.kind,
+      params: { ...target.params },
+    };
+    const steps = [...script.steps];
+    steps.splice(index + 1, 0, cloned);
+    setScript({ ...script, steps });
+    setNote(`已复制动作「${stepTemplate(target.kind).hint}」。`);
   };
 
   const loadAssets = async (gameId: string) => {
@@ -1917,9 +1931,12 @@ export default function App() {
                     const isDebugging = runningStepDebugIndex === index;
                     const isDragOverThis = dropInsertIndex === index;
 
+                    const isShiftTarget = isDragOverThis && draggingStep !== index;
+                    const shiftClass = isShiftTarget ? (dropInsertSide === "top" ? "shift-down" : "shift-up") : "";
+
                     return (
-                    <div key={step.id} className="step-card-wrapper">
-                      {/* 发光指示线 (上方插入) */}
+                    <div key={step.id} className={`step-card-wrapper ${shiftClass}`}>
+                      {/* 精致极简插入指示线 (上方插入) */}
                       {isDragOverThis && dropInsertSide === "top" && (
                         <div className="drop-indicator-line top" />
                       )}
@@ -1928,7 +1945,8 @@ export default function App() {
                         className={`step ${step.kind.startsWith("input_") ? "recorded-input-step" : ""} ${stepTemplate(step.kind).category === "流程控制" ? "flow-control-step" : ""} ${draggingStep === index ? "dragging" : ""} ${isCurrentStep ? "step-running" : ""} ${isCompletedStep ? "step-done" : ""} ${isFailedStep ? "step-failed" : ""}`}
                         onDragOver={(event) => {
                           event.preventDefault();
-                          event.dataTransfer.dropEffect = "move";
+                          const isCopy = event.altKey;
+                          event.dataTransfer.dropEffect = isCopy ? "copy" : "move";
                           const rect = event.currentTarget.getBoundingClientRect();
                           const isTopHalf = event.clientY < rect.top + rect.height / 2;
                           setDropInsertIndex(index);
@@ -1945,13 +1963,33 @@ export default function App() {
                           const draggedId = dragSourceId.current || event.dataTransfer.getData("text/plain");
                           const steps = [...script.steps];
                           const from = steps.findIndex((item) => item.id === draggedId);
+                          const isCopy = event.altKey;
+
                           if (from >= 0) {
-                            const [moved] = steps.splice(from, 1);
                             let targetIndex = dropInsertSide === "top" ? index : index + 1;
-                            if (from < targetIndex) targetIndex -= 1;
-                            targetIndex = Math.max(0, Math.min(steps.length, targetIndex));
-                            steps.splice(targetIndex, 0, moved);
-                            setScript({ ...script, steps });
+                            if (isCopy) {
+                              // 按住 Alt 键复制
+                              const original = steps[from];
+                              const cloned: Step = {
+                                id: `${Date.now()}-${Math.random()}`,
+                                kind: original.kind,
+                                params: { ...original.params },
+                              };
+                              if (from < targetIndex) {
+                                steps.splice(targetIndex, 0, cloned);
+                              } else {
+                                steps.splice(targetIndex, 0, cloned);
+                              }
+                              setScript({ ...script, steps });
+                              setNote(`已通过 Alt 拖拽复制动作「${stepTemplate(original.kind).hint}」。`);
+                            } else {
+                              // 普通移动
+                              const [moved] = steps.splice(from, 1);
+                              if (from < targetIndex) targetIndex -= 1;
+                              targetIndex = Math.max(0, Math.min(steps.length, targetIndex));
+                              steps.splice(targetIndex, 0, moved);
+                              setScript({ ...script, steps });
+                            }
                           }
                           dragSourceId.current = null;
                           setDropInsertIndex(null);
@@ -1963,14 +2001,15 @@ export default function App() {
                           className="step-rail"
                           draggable
                           onDragStart={(event) => {
-                            event.dataTransfer.effectAllowed = "move";
+                            event.dataTransfer.effectAllowed = event.altKey ? "copyMove" : "move";
                             if (!dragSourceId.current) {
                               dragSourceId.current = step.id;
                               event.dataTransfer.setData("text/plain", step.id);
                               setDraggingStep(index);
                             }
                           }}
-                          aria-label={`步骤 ${index + 1}，拖动可排序`}
+                          aria-label={`步骤 ${index + 1}，拖动可排序（按住 Alt 拖动可复制）`}
+                          title="拖动排序（按住 Alt 拖动可复制本动作）"
                         >
                           <span className="step-grip" aria-hidden="true">⠿</span>
                           <b>{String(index + 1).padStart(2, "0")}</b>
@@ -1985,16 +2024,16 @@ export default function App() {
                               <button
                                 type="button"
                                 className="step-debug-btn"
-                                title="单独执行调试本步动作"
+                                title="单独执行运行本步动作"
                                 disabled={isDebugging || execStatus.is_running}
-                                onClick={() => void runStepDebug(index, step)}
+                                onClick={() => void runSingleStepAction(index, step)}
                               >
                                 {isDebugging ? (
                                   <>
-                                    <span className="spinner-mini" /> 调试中...
+                                    <span className="spinner-mini" /> 运行中...
                                   </>
                                 ) : (
-                                  <>▶️ 调试本步</>
+                                  <>▶️ 运行本步</>
                                 )}
                               </button>
                               <div className="step-status-tags">
@@ -2317,19 +2356,30 @@ export default function App() {
                             })}
                           </div>
                         </div>
-                        <button
-                          type="button"
-                          className="step-delete"
-                          aria-label={`删除动作 ${index + 1}`}
-                          onClick={() =>
-                            setScript({
-                              ...script,
-                              steps: script.steps.filter((_, i) => i !== index),
-                            })
-                          }
-                        >
-                          删除
-                        </button>
+                        <div className="step-side-actions">
+                          <button
+                            type="button"
+                            className="step-clone"
+                            title="复制本动作并插入在下方"
+                            aria-label={`复制动作 ${index + 1}`}
+                            onClick={() => cloneStep(index)}
+                          >
+                            复制
+                          </button>
+                          <button
+                            type="button"
+                            className="step-delete"
+                            aria-label={`删除动作 ${index + 1}`}
+                            onClick={() =>
+                              setScript({
+                                ...script,
+                                steps: script.steps.filter((_, i) => i !== index),
+                              })
+                            }
+                          >
+                            删除
+                          </button>
+                        </div>
                       </div>
 
                       {/* 发光指示线 (下方插入) */}
