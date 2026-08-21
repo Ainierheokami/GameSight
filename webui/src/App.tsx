@@ -650,26 +650,11 @@ export default function App() {
     }, 2800);
   };
 
-  // 拖拽边缘自动滚动引擎
-  useEffect(() => {
-    let animId: number;
-    const stepScroll = () => {
-      if (scrollVelocityRef.current !== 0) {
-        window.scrollBy(0, scrollVelocityRef.current);
-        const editorForm = document.querySelector(".editor form") as HTMLElement;
-        if (editorForm) {
-          editorForm.scrollTop += scrollVelocityRef.current;
-        }
-      }
-      animId = requestAnimationFrame(stepScroll);
-    };
-    animId = requestAnimationFrame(stepScroll);
-    return () => cancelAnimationFrame(animId);
-  }, []);
 
 
   const stepElementsRef = useRef<Map<string, HTMLElement>>(new Map());
   const stepPositionsRef = useRef<Map<string, number>>(new Map());
+  const prevStepOrderRef = useRef<string>("");
 
   const snapshotStepPositions = () => {
     const map = new Map<string, number>();
@@ -682,6 +667,16 @@ export default function App() {
   };
 
   useLayoutEffect(() => {
+    const currentOrder = script.steps.map((s) => s.id).join(",");
+    const prevOrder = prevStepOrderRef.current;
+    prevStepOrderRef.current = currentOrder;
+
+    // 关键优化：如果步骤的结构顺序/数量未变（仅在编辑框中输入参数），完全跳过 FLIP 动画，避免触发滚动或输入抖动
+    if (currentOrder === prevOrder) {
+      snapshotStepPositions();
+      return;
+    }
+
     const prevPositions = stepPositionsRef.current;
     if (!prevPositions || prevPositions.size === 0) {
       snapshotStepPositions();
@@ -702,7 +697,7 @@ export default function App() {
 
         animations.push(() => {
           el.style.transform = "";
-          el.style.transition = "transform 280ms cubic-bezier(0.16, 1, 0.3, 1)";
+          el.style.transition = "transform 260ms cubic-bezier(0.16, 1, 0.3, 1)";
         });
       } else if (oldTop === undefined) {
         el.style.opacity = "0";
@@ -712,7 +707,7 @@ export default function App() {
         animations.push(() => {
           el.style.opacity = "1";
           el.style.transform = "";
-          el.style.transition = "opacity 240ms ease, transform 280ms cubic-bezier(0.16, 1, 0.3, 1)";
+          el.style.transition = "opacity 220ms ease, transform 260ms cubic-bezier(0.16, 1, 0.3, 1)";
         });
       }
     });
@@ -748,6 +743,25 @@ export default function App() {
   const [runningStepDebugIndex, setRunningStepDebugIndex] = useState<number | null>(null);
   const [inlineAddIndex, setInlineAddIndex] = useState<number | null>(null);
   const [draggingStep, setDraggingStep] = useState<number | null>(null);
+
+  // 拖拽边缘自动滚动引擎 (严格限制仅在拖拽卡片时激活)
+  useEffect(() => {
+    let animId: number;
+    const stepScroll = () => {
+      if (scrollVelocityRef.current !== 0 && (draggingStep !== null || dragSourceId.current !== null)) {
+        window.scrollBy(0, scrollVelocityRef.current);
+        const editorForm = document.querySelector(".editor form") as HTMLElement;
+        if (editorForm) {
+          editorForm.scrollTop += scrollVelocityRef.current;
+        }
+      } else if (scrollVelocityRef.current !== 0) {
+        scrollVelocityRef.current = 0;
+      }
+      animId = requestAnimationFrame(stepScroll);
+    };
+    animId = requestAnimationFrame(stepScroll);
+    return () => cancelAnimationFrame(animId);
+  }, [draggingStep]);
 
   useEffect(() => {
     const handleGlobalDragOver = (e: DragEvent) => {
@@ -2624,7 +2638,7 @@ export default function App() {
                               return (
                                 <label key={key}>
                                   <span>{label}</span>
-                                  <input value={step.params[key] || ""} placeholder={placeholder} list={key === "process_name" ? "process-suggestions" : undefined} onChange={(event) => setScript({ ...script, steps: script.steps.map((item, i) => i === index ? { ...item, params: { ...item.params, [key]: event.target.value } } : item) })} />
+                                  <input value={step.params[key] || ""} placeholder={placeholder} list={key === "process_name" ? "process-suggestions" : undefined} onKeyDown={(e) => { if (e.key === "Enter") e.preventDefault(); }} onChange={(event) => setScript({ ...script, steps: script.steps.map((item, i) => i === index ? { ...item, params: { ...item.params, [key]: event.target.value } } : item) })} />
                                 </label>
                               );
                             })}
