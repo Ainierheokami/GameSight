@@ -3227,3 +3227,67 @@ body.is-marquee-active * {
   border-color: #38bdf8 !important;
   color: #f1f5f9 !important;
 }
+
+
+/* 侧边栏列表项复制按钮与交互 */
+.list-item-wrapper {
+  position: relative;
+  display: flex;
+  align-items: center;
+  width: 100%;
+}
+
+.list-item-wrapper .list-item-main {
+  flex: 1;
+  text-align: left;
+  border-radius: 6px;
+  padding-right: 32px;
+}
+
+.list-item-wrapper.selected .list-item-main {
+  background: var(--bg-card-selected, rgba(56, 189, 248, 0.12));
+  border-color: #38bdf8;
+}
+
+.list-item-copy-btn {
+  position: absolute;
+  right: 8px;
+  top: 50%;
+  transform: translateY(-50%);
+  opacity: 0;
+  width: 26px !important;
+  height: 26px !important;
+  min-width: 26px !important;
+  padding: 0 !important;
+  display: flex !important;
+  align-items: center !important;
+  justify-content: center !important;
+  background: rgba(15, 23, 42, 0.85) !important;
+  border: 1px solid rgba(255, 255, 255, 0.15) !important;
+  border-radius: 4px !important;
+  font-size: 12px !important;
+  cursor: pointer !important;
+  transition: all 120ms ease !important;
+  z-index: 2;
+}
+
+.list-item-wrapper:hover .list-item-copy-btn {
+  opacity: 0.85;
+}
+
+.list-item-copy-btn:hover {
+  opacity: 1 !important;
+  background: #38bdf8 !important;
+  border-color: #38bdf8 !important;
+  transform: translateY(-50%) scale(1.1) !important;
+}
+
+.copy-draft-btn {
+  color: #38bdf8 !important;
+  border-color: rgba(56, 189, 248, 0.4) !important;
+}
+
+.copy-draft-btn:hover {
+  background: rgba(56, 189, 248, 0.15) !important;
+  border-color: #38bdf8 !important;
+}

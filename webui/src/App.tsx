@@ -1,3 +1,15 @@
+
+const generateCopyName = (baseName: string): string => {
+  const trimmed = (baseName || "未命名").trim();
+  const copyMatch = trimmed.match(/^(.*?)\s*\(副本(?:\s*(\d+))?\)$/);
+  if (copyMatch) {
+    const original = copyMatch[1];
+    const num = copyMatch[2] ? parseInt(copyMatch[2], 10) + 1 : 2;
+    return `${original} (副本 ${num})`;
+  }
+  return `${trimmed} (副本)`;
+};
+
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import type { FormEvent } from "react";
 import "./App.css";
@@ -1148,6 +1160,52 @@ export default function App() {
     }
     setScript({ ...script, steps });
     setStepContextMenu(null);
+  };
+
+
+  // 复制脚本为草稿（未保存自动丢弃）
+  const copyScriptAsDraft = (source: Script) => {
+    snapshotStepPositions();
+    const newSteps: Step[] = (source.steps || []).map((s) => ({
+      id: `${Date.now()}-${Math.random()}`,
+      kind: s.kind,
+      params: { ...s.params },
+    }));
+
+    const draftName = generateCopyName(source.name);
+    const draft: Script = {
+      id: "",
+      name: draftName,
+      description: source.description || "",
+      enabled: source.enabled,
+      scope: source.scope || "game",
+      game_id: source.game_id || (games[0]?.id || ""),
+      steps: newSteps,
+    };
+
+    setScript(draft);
+    clearSelection();
+    showToast(`已生成脚本草稿「${draftName}」`, "info", "未保存直接切换将自动丢弃");
+    setNote(`已生成脚本草稿「${draftName}」，请在右侧调整后点击“保存脚本”（未保存切换将自动丢弃）。`);
+  };
+
+  // 复制任务为草稿（未保存自动丢弃）
+  const copyTaskAsDraft = (source: Task) => {
+    const newScripts = (source.scripts || []).map((s) => ({ ...normalizePipelineItem(s) }));
+    const draftName = generateCopyName(source.name);
+    const draft: Task = {
+      id: "",
+      name: draftName,
+      description: source.description || "",
+      enabled: source.enabled,
+      scope: source.scope || "game",
+      game_id: source.game_id || (games[0]?.id || ""),
+      scripts: newScripts,
+    };
+
+    setTask(draft);
+    showToast(`已生成任务草稿「${draftName}」`, "info", "未保存直接切换将自动丢弃");
+    setNote(`已生成任务草稿「${draftName}」，请在右侧调整后点击“保存任务”（未保存切换将自动丢弃）。`);
   };
 
   const selectGame = (item: Game) => {
@@ -2310,7 +2368,7 @@ export default function App() {
               {isCreatingScript && (
                 <button className="selected draft-item" key="draft-script" type="button">
                   <b>
-                    <span className="draft-badge">＋ 新建</span>
+                    <span className="draft-badge">草稿 (未保存)</span>
                     {script.name || "新建脚本..."}
                   </b>
                   <small>
@@ -2319,19 +2377,35 @@ export default function App() {
                 </button>
               )}
               {scripts.map((item) => (
-                <button
-                  className={script.id === item.id && !isCreatingScript ? "selected" : ""}
-                  onClick={() => selectScript(item)}
+                <div
                   key={item.id}
+                  className={`list-item-wrapper ${script.id === item.id && !isCreatingScript ? "selected" : ""}`}
                 >
-                  <b>
-                    {item.enabled ? "● " : "○ "}
-                    {item.name}
-                  </b>
-                  <small>
-                    {item.scope === "global" ? "通用脚本" : games.find((g) => g.id === item.game_id)?.name || item.game_id} · {item.steps.length} 个动作
-                  </small>
-                </button>
+                  <button
+                    type="button"
+                    className="list-item-main"
+                    onClick={() => selectScript(item)}
+                  >
+                    <b>
+                      {item.enabled ? "● " : "○ "}
+                      {item.name}
+                    </b>
+                    <small>
+                      {item.scope === "global" ? "通用脚本" : games.find((g) => g.id === item.game_id)?.name || item.game_id} · {item.steps.length} 个动作
+                    </small>
+                  </button>
+                  <button
+                    type="button"
+                    className="list-item-copy-btn"
+                    title="复制此脚本为草稿"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      copyScriptAsDraft(item);
+                    }}
+                  >
+                    📋
+                  </button>
+                </div>
               ))}
             </section>
             <form className="editor" onSubmit={saveScript}>
@@ -2352,6 +2426,14 @@ export default function App() {
                           ▶ 执行此脚本
                         </button>
                       )}
+                      <button
+                        type="button"
+                        className="secondary copy-draft-btn"
+                        title="将当前脚本另存为一个新副本草稿"
+                        onClick={() => copyScriptAsDraft(script)}
+                      >
+                        📋 复制为草稿
+                      </button>
                       <button
                         type="button"
                         className="secondary remove-btn"
@@ -3320,7 +3402,7 @@ export default function App() {
               {isCreatingTask && (
                 <button className="selected draft-item" key="draft-task" type="button">
                   <b>
-                    <span className="draft-badge">＋ 新建</span>
+                    <span className="draft-badge">草稿 (未保存)</span>
                     {task.name || "新建任务..."}
                   </b>
                   <small>
@@ -3329,19 +3411,35 @@ export default function App() {
                 </button>
               )}
               {tasks.map((item) => (
-                <button
-                  className={task.id === item.id && !isCreatingTask ? "selected" : ""}
-                  onClick={() => selectTask(item)}
+                <div
                   key={item.id}
+                  className={`list-item-wrapper ${task.id === item.id && !isCreatingTask ? "selected" : ""}`}
                 >
-                  <b>
-                    {item.enabled ? "● " : "○ "}
-                    {item.name}
-                  </b>
-                  <small>
-                    {item.scope === "global" ? "通用任务" : games.find((g) => g.id === item.game_id)?.name || item.game_id} · {item.scripts.length} 个脚本
-                  </small>
-                </button>
+                  <button
+                    type="button"
+                    className="list-item-main"
+                    onClick={() => selectTask(item)}
+                  >
+                    <b>
+                      {item.enabled ? "● " : "○ "}
+                      {item.name}
+                    </b>
+                    <small>
+                      {item.scope === "global" ? "通用任务" : games.find((g) => g.id === item.game_id)?.name || item.game_id} · {item.scripts.length} 个脚本
+                    </small>
+                  </button>
+                  <button
+                    type="button"
+                    className="list-item-copy-btn"
+                    title="复制此任务为草稿"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      copyTaskAsDraft(item);
+                    }}
+                  >
+                    📋
+                  </button>
+                </div>
               ))}
             </section>
             <form className="editor" onSubmit={saveTask}>
@@ -3352,13 +3450,23 @@ export default function App() {
                 </div>
                 <div className="editor-title-actions">
                   {task.id && !isCreatingTask && (
-                    <button
-                      type="button"
-                      className="secondary remove-btn"
-                      onClick={() => void deleteTask(task.id, task.name || task.id)}
-                    >
-                      删除任务
-                    </button>
+                    <>
+                      <button
+                        type="button"
+                        className="secondary copy-draft-btn"
+                        title="将当前任务另存为一个新副本草稿"
+                        onClick={() => copyTaskAsDraft(task)}
+                      >
+                        📋 复制为草稿
+                      </button>
+                      <button
+                        type="button"
+                        className="secondary remove-btn"
+                        onClick={() => void deleteTask(task.id, task.name || task.id)}
+                      >
+                        删除任务
+                      </button>
+                    </>
                   )}
                   <label className="switch">
                     <input
