@@ -3571,7 +3571,7 @@ export default function App() {
         )}
       </section>
       {/* 全局浮动轻量 Toast 通知气泡 */}
-      <aside className="toast-container" aria-live="polite" aria-atomic="true">
+      <div className="toast-container" aria-live="polite" aria-atomic="true">
         {toasts.map((t) => (
           <div key={t.id} className={`toast-item ${t.type}`} role="alert">
             <span className="toast-icon" aria-hidden="true">
@@ -3594,7 +3594,7 @@ export default function App() {
             </button>
           </div>
         ))}
-      </aside>
+      </div>
     </main>
   );
 }
