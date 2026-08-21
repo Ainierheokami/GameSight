@@ -487,8 +487,7 @@ const encodeStep = (step: Step): string => {
 const fromApiScript = (script: ApiScript): Script => ({ ...script, scope: script.scope || "game", steps: (script.steps || []).map(decodeStep) });
 const toApiScript = (script: Script): ApiScript => ({ ...script, steps: script.steps.map(encodeStep) });
 
-const formatKeyboardChord = (e: React.KeyboardEvent): string | null | "clear" | "cancel" => {
-  if (e.key === "Escape") return "cancel";
+const formatKeyboardChord = (e: React.KeyboardEvent): string | null | "clear" => {
   if ((e.key === "Backspace" || e.key === "Delete") && !e.ctrlKey && !e.altKey && !e.shiftKey && !e.metaKey) {
     return "clear";
   }
@@ -502,7 +501,8 @@ const formatKeyboardChord = (e: React.KeyboardEvent): string | null | "clear" | 
   if (e.metaKey) parts.push("Win");
 
   let mainKey = e.key;
-  if (mainKey === " ") mainKey = "Space";
+  if (mainKey === "Escape") mainKey = "Esc";
+  else if (mainKey === " ") mainKey = "Space";
   else if (mainKey === "ArrowUp") mainKey = "Up";
   else if (mainKey === "ArrowDown") mainKey = "Down";
   else if (mainKey === "ArrowLeft") mainKey = "Left";
@@ -513,13 +513,13 @@ const formatKeyboardChord = (e: React.KeyboardEvent): string | null | "clear" | 
   return parts.join("+");
 };
 
-const formatSingleKey = (e: React.KeyboardEvent): string | null | "clear" | "cancel" => {
-  if (e.key === "Escape") return "cancel";
+const formatSingleKey = (e: React.KeyboardEvent): string | null | "clear" => {
   if ((e.key === "Backspace" || e.key === "Delete") && !e.ctrlKey && !e.altKey && !e.shiftKey && !e.metaKey) {
     return "clear";
   }
 
   let key = e.key;
+  if (key === "Escape") return "Esc";
   if (key === "Control") return "Ctrl";
   if (key === "Shift") return "Shift";
   if (key === "Alt") return "Alt";
@@ -3005,75 +3005,118 @@ export default function App() {
                                 const keyValue = step.params[key] || "";
                                 return (
                                   <label className="chord-step-field" key={key}>
-                                    <span>{label} (点击后直接敲击键盘物理键)</span>
-                                    <div
-                                      tabIndex={0}
-                                      role="button"
-                                      aria-label="按键录制框，点击后直接按下键盘按键"
-                                      className={`chord-capture-box ${isCapturing ? "capturing" : ""}`}
-                                      onFocus={() => setCapturingKeyStep(index)}
-                                      onBlur={() => setCapturingKeyStep(null)}
-                                      onKeyDown={(e) => {
-                                        e.preventDefault();
-                                        e.stopPropagation();
-                                        const singleKey = formatSingleKey(e);
-                                        if (singleKey === "cancel") {
-                                          setCapturingKeyStep(null);
-                                          (e.target as HTMLElement).blur();
-                                        } else if (singleKey === "clear") {
-                                          setScript({
-                                            ...script,
-                                            steps: script.steps.map((item, i) =>
-                                              i === index ? { ...item, params: { ...item.params, [key]: "" } } : item
-                                            ),
-                                          });
-                                          setNote("已清空按键。");
-                                        } else if (singleKey) {
-                                          setScript({
-                                            ...script,
-                                            steps: script.steps.map((item, i) =>
-                                              i === index ? { ...item, params: { ...item.params, [key]: singleKey } } : item
-                                            ),
-                                          });
-                                          setCapturingKeyStep(null);
-                                          (e.target as HTMLElement).blur();
-                                          setNote(`已捕获按键「${singleKey}」。`);
-                                        }
-                                      }}
-                                    >
-                                      <div className="chord-display">
-                                        {isCapturing ? (
-                                          <span className="chord-prompt">
-                                            <span className="chord-rec-dot" /> 按下目标键盘按键（按 Esc 取消）...
-                                          </span>
-                                        ) : keyValue ? (
-                                          <div className="chord-badges">
-                                            <span className="chord-token-wrap">
-                                              <kbd>{keyValue}</kbd>
-                                            </span>
-                                          </div>
-                                        ) : (
-                                          <span className="chord-placeholder">点击直接按下键盘物理键（例如 Alt, W, Space）</span>
-                                        )}
-                                      </div>
-                                      {keyValue && !isCapturing && (
-                                        <button
-                                          type="button"
-                                          className="chord-clear-btn"
-                                          title="清空按键"
-                                          onClick={(e) => {
-                                            e.stopPropagation();
+                                    <span>{label} (点击直接敲击物理键，或右侧下拉选择)</span>
+                                    <div className="key-capture-container">
+                                      <div
+                                        tabIndex={0}
+                                        role="button"
+                                        aria-label="按键录制框，点击后直接按下键盘按键"
+                                        className={`chord-capture-box ${isCapturing ? "capturing" : ""}`}
+                                        onFocus={() => setCapturingKeyStep(index)}
+                                        onBlur={() => setCapturingKeyStep(null)}
+                                        onKeyDown={(e) => {
+                                          e.preventDefault();
+                                          e.stopPropagation();
+                                          const singleKey = formatSingleKey(e);
+                                          if (singleKey === "clear") {
                                             setScript({
                                               ...script,
                                               steps: script.steps.map((item, i) =>
                                                 i === index ? { ...item, params: { ...item.params, [key]: "" } } : item
                                               ),
                                             });
-                                          }}
-                                        >
-                                          ✕
-                                        </button>
-                                      )}
+                                            setNote("已清空按键。");
+                                          } else if (singleKey) {
+                                            setScript({
+                                              ...script,
+                                              steps: script.steps.map((item, i) =>
+                                                i === index ? { ...item, params: { ...item.params, [key]: singleKey } } : item
+                                              ),
+                                            });
+                                            setCapturingKeyStep(null);
+                                            (e.target as HTMLElement).blur();
+                                            setNote(`已录入按键「${singleKey}」。`);
+                                          }
+                                        }}
+                                      >
+                                        <div className="chord-display">
+                                          {isCapturing ? (
+                                            <span className="chord-prompt">
+                                              <span className="chord-rec-dot" /> 请敲击目标物理键（支持 Esc, Space, Enter, F1~F12 等）...
+                                            </span>
+                                          ) : keyValue ? (
+                                            <div className="chord-badges">
+                                              <span className="chord-token-wrap">
+                                                <kbd>{keyValue}</kbd>
+                                              </span>
+                                            </div>
+                                          ) : (
+                                            <span className="chord-placeholder">点击直接按下键盘物理键（例如 Esc, W, Space, Enter）</span>
+                                          )}
+                                        </div>
+                                        {keyValue && !isCapturing && (
+                                          <button
+                                            type="button"
+                                            className="chord-clear-btn"
+                                            title="清空按键"
+                                            onClick={(e) => {
+                                              e.stopPropagation();
+                                              setScript({
+                                                ...script,
+                                                steps: script.steps.map((item, i) =>
+                                                  i === index ? { ...item, params: { ...item.params, [key]: "" } } : item
+                                                ),
+                                              });
+                                            }}
+                                          >
+                                            ✕
+                                          </button>
+                                        )}
+                                      </div>
+                                      <select
+                                        className="key-preset-select"
+                                        value=""
+                                        title="快捷点选常用键"
+                                        onChange={(e) => {
+                                          if (e.target.value) {
+                                            const selectedVal = e.target.value;
+                                            setScript({
+                                              ...script,
+                                              steps: script.steps.map((item, i) =>
+                                                i === index ? { ...item, params: { ...item.params, [key]: selectedVal } } : item
+                                              ),
+                                            });
+                                            setNote(`已选择按键「${selectedVal}」。`);
+                                          }
+                                        }}
+                                      >
+                                        <option value="">快捷选择…</option>
+                                        <optgroup label="常用控制键">
+                                          <option value="Esc">Esc (退出/取消)</option>
+                                          <option value="Space">Space (空格)</option>
+                                          <option value="Enter">Enter (回车)</option>
+                                          <option value="Tab">Tab (制表)</option>
+                                          <option value="Backspace">Backspace (退格)</option>
+                                          <option value="Delete">Delete (删除)</option>
+                                        </optgroup>
+                                        <optgroup label="方向键">
+                                          <option value="Up">Up (↑)</option>
+                                          <option value="Down">Down (↓)</option>
+                                          <option value="Left">Left (←)</option>
+                                          <option value="Right">Right (→)</option>
+                                        </optgroup>
+                                        <optgroup label="修饰键">
+                                          <option value="Alt">Alt</option>
+                                          <option value="Ctrl">Ctrl</option>
+                                          <option value="Shift">Shift</option>
+                                          <option value="Win">Win</option>
+                                        </optgroup>
+                                        <optgroup label="功能键 (F1~F12)">
+                                          {Array.from({ length: 12 }, (_, i) => `F${i + 1}`).map((fk) => (
+                                            <option key={fk} value={fk}>{fk}</option>
+                                          ))}
+                                        </optgroup>
+                                      </select>
                                     </div>
                                   </label>
                                 );

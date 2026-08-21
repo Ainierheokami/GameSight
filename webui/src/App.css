@@ -3196,3 +3196,34 @@ body.is-marquee-active * {
   user-select: none;
   -webkit-user-select: none;
 }
+
+
+/* 按键录制与快捷预设容器 */
+.key-capture-container {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+}
+
+.key-capture-container .chord-capture-box {
+  flex: 1;
+}
+
+.key-preset-select {
+  width: 110px !important;
+  height: 38px !important;
+  font-size: 12px !important;
+  padding: 4px 8px !important;
+  background: rgba(30, 41, 59, 0.8) !important;
+  border: 1px solid rgba(255, 255, 255, 0.12) !important;
+  color: #94a3b8 !important;
+  border-radius: 6px !important;
+  cursor: pointer !important;
+  transition: all 120ms ease !important;
+}
+
+.key-preset-select:hover {
+  border-color: #38bdf8 !important;
+  color: #f1f5f9 !important;
+}
