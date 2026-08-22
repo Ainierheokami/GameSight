@@ -85,7 +85,14 @@ gamesight-web
 
 ## MCP 智能体接入
 
-运行 `gamesight-mcp` 可启动标准 MCP stdio Server。它提供 `gamesight_status`、`list_capture_sources`、`select_capture_source`、`selected_capture_source`、`foreground_window`、`press_scan_codes`、`press_chord`、`type_text`、`move_mouse` 与 `click_screen_position` 工具。键鼠操作仅作用于前台窗口，并写入 `var/logs/mcp-input.jsonl` 审计日志。
+运行 `gamesight-mcp` 可启动标准 MCP stdio Server。出于安全考虑，工具面被刻意收窄为脚本/任务执行编排，不暴露任何键鼠注入、窗口操控或采集源控制能力：
+
+- `list_runnables`：列出工作区中可执行的脚本与任务（id、名称、步骤数、启用状态）。
+- `start_run`：按 id 启动一个已启用的脚本或任务；已有执行在跑时拒绝重复启动。
+- `stop_run`：停止当前执行中的运行。
+- `get_run_result`：查询某次运行（默认最近一次）的结果，支持等待至多 120 秒。运行结束后返回成功/失败摘要，以及 `result.json`、`report.log` 与现场截图的访问 URL。
+
+启动/停止动作会写入 `var/logs/mcp-input.jsonl` 审计日志。结果产物保存在 `var/runs/<run_id>/`，由 MCP 进程内嵌的 HTTP 服务对外提供，该服务**只绑定本机回环地址 `127.0.0.1` 并使用随机端口**，且仅允许访问白名单文件名，无法遍历其他路径，也不会暴露到局域网或公网。
 
 ## 自动化工作区
 

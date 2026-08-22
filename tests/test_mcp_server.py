@@ -1,30 +1,334 @@
+import base64
+import json
+import threading
+import urllib.error
+import urllib.request
 from types import SimpleNamespace
 
-from gamesight import mcp_server
+from gamesight import mcp_artifacts, mcp_server
+from gamesight.core.logging_service import LogEntry
+from gamesight.profiles import ScriptProfile, TaskProfile
+from gamesight.core.script_runner import ExecutionStatus
 from gamesight.mcp_server import mcp
+
+TOOLS = mcp._tool_manager._tools
+
+_JPEG_URI = "data:image/jpeg;base64," + base64.b64encode(b"\xff\xd8\xff\xe0fake-jpeg-bytes").decode()
+
+
+def _registry(monkeypatch, scripts=(), tasks=()) -> SimpleNamespace:
+    registry = SimpleNamespace(
+        ensure_defaults=lambda: None,
+        scripts=lambda: list(scripts),
+        tasks=lambda: list(tasks),
+    )
+    monkeypatch.setattr(mcp_server, "profile_registry", registry)
+    return registry
+
+
+class FakeRunner:
+    def __init__(self) -> None:
+        self.status = ExecutionStatus()
+        self.ran: list[object] = []
+        self.ran_tasks: list[object] = []
+        self._event = threading.Event()
+
+    def get_status(self) -> ExecutionStatus:
+        return self.status
+
+    def stop(self) -> bool:
+        self.status.is_running = False
+        self.status.is_paused = False
+        self.status.status = "stopped"
+        self.status.error_message = "执行已被用户手动中止。"
+        return True
+
+    def run_script(self, script) -> None:
+        self.ran.append(script)
+        self._event.set()
+
+    def run_task(self, task, mapping) -> None:
+        self.ran_tasks.append((task, mapping))
+        self._event.set()
+
+    def wait_called(self, timeout: float = 2.0) -> bool:
+        return self._event.wait(timeout)
+
+
+class FakeLogService:
+    def __init__(self, entries=()) -> None:
+        self.entries = list(entries)
+
+    def list(self, since_id: int = 0, limit: int = 200, category=None, level=None):
+        items = [entry for entry in self.entries if entry.id > since_id]
+        return items[-limit:] if limit > 0 else items
+
+
+def _entries() -> list[LogEntry]:
+    return [
+        LogEntry(1, "2026-08-22 10:00:00", "INFO", "SCRIPT", "开始执行脚本"),
+        LogEntry(2, "2026-08-22 10:00:01", "ERROR", "SCRIPT", "步骤失败", {"step": "click(1,2)"}),
+    ]
 
 
 def test_mcp_server_has_expected_name() -> None:
     assert mcp.name == "GameSight"
 
 
-def test_input_tools_are_registered() -> None:
-    assert "press_scan_codes" in mcp._tool_manager._tools
-    assert "type_text" in mcp._tool_manager._tools
-    assert "press_chord" in mcp._tool_manager._tools
-    assert "resize_foreground_window" in mcp._tool_manager._tools
-    assert "set_foreground_window_aspect" in mcp._tool_manager._tools
+def test_input_and_window_tools_are_removed() -> None:
+    removed = {
+        "press_scan_codes",
+        "press_chord",
+        "type_text",
+        "move_mouse",
+        "click_screen_position",
+        "resize_foreground_window",
+        "set_foreground_window_aspect",
+        "select_capture_source",
+        "selected_capture_source",
+        "list_capture_sources",
+        "foreground_window",
+        "gamesight_status",
+    }
+    assert removed.isdisjoint(TOOLS)
 
 
-def test_status_reports_workspace_games_instead_of_code_adapters(monkeypatch, tmp_path) -> None:
-    registry = SimpleNamespace(
-        games=lambda: [SimpleNamespace(id="demo")],
-        paths=SimpleNamespace(workspace_dir=tmp_path / "workspace"),
+def test_only_execution_tools_are_registered() -> None:
+    assert set(TOOLS) == {"list_runnables", "start_run", "stop_run", "get_run_result"}
+
+
+def test_list_runnables_reports_scripts_and_tasks(monkeypatch) -> None:
+    script = ScriptProfile("demo-script", "demo", "示例脚本", "", True, ("press_scan_codes(Esc)",))
+    task = TaskProfile("demo-task", "demo", "示例任务", "", True, ("demo-script",))
+    _registry(monkeypatch, scripts=[script], tasks=[task])
+
+    result = mcp_server.list_runnables()
+
+    assert result["scripts"] == [
+        {
+            "kind": "script",
+            "id": "demo-script",
+            "game_id": "demo",
+            "name": "示例脚本",
+            "description": "",
+            "enabled": True,
+            "scope": "game",
+            "step_count": 1,
+        }
+    ]
+    assert result["tasks"][0]["script_ids"] == ["demo-task-script"] or result["tasks"][0] == {
+        "kind": "task",
+        "id": "demo-task",
+        "game_id": "demo",
+        "name": "示例任务",
+        "description": "",
+        "enabled": True,
+        "scope": "game",
+        "script_ids": ["demo-script"],
+    }
+
+
+def test_start_run_rejects_unknown_disabled_or_busy(monkeypatch) -> None:
+    disabled = ScriptProfile("off-script", "demo", "停用脚本", "", False, ())
+    _registry(monkeypatch, scripts=[disabled])
+    runner = FakeRunner()
+    monkeypatch.setattr(mcp_server, "script_runner", runner)
+
+    try:
+        mcp_server.start_run("missing")
+    except ValueError as error:
+        assert "Unknown target id" in str(error)
+    else:
+        raise AssertionError("unknown target must raise")
+
+    try:
+        mcp_server.start_run("off-script")
+    except ValueError as error:
+        assert "disabled" in str(error)
+    else:
+        raise AssertionError("disabled target must raise")
+
+    runner.status = ExecutionStatus(target_id="off-script", is_running=True, status="running")
+    try:
+        mcp_server.start_run("off-script")
+    except RuntimeError as error:
+        assert "already active" in str(error)
+    else:
+        raise AssertionError("busy runner must raise")
+
+
+def test_start_run_spawns_background_thread(monkeypatch) -> None:
+    script = ScriptProfile("demo-script", "demo", "示例脚本", "", True, ("a", "b"))
+    _registry(monkeypatch, scripts=[script])
+    runner = FakeRunner()
+    monkeypatch.setattr(mcp_server, "script_runner", runner)
+    monkeypatch.setattr(mcp_server, "log_service", FakeLogService(_entries()))
+
+    result = mcp_server.start_run("demo-script")
+
+    assert result["started"] is True
+    assert result["run_id"].startswith("demo-script-")
+    assert result["step_count"] == 2
+    assert runner.wait_called()
+    assert runner.ran == [script]
+
+
+def test_stop_run_only_when_active(monkeypatch) -> None:
+    _registry(monkeypatch)
+    runner = FakeRunner()
+    monkeypatch.setattr(mcp_server, "script_runner", runner)
+
+    idle = mcp_server.stop_run()
+    assert idle == {"stopped": False, "reason": "No execution is currently running."}
+
+    runner.status = ExecutionStatus(target_id="demo", is_running=True, status="running")
+    stopped = mcp_server.stop_run()
+    assert stopped == {"stopped": True, "target_id": "demo"}
+    assert runner.status.status == "stopped"
+
+
+def test_get_run_result_unknown_run_raises(monkeypatch) -> None:
+    _registry(monkeypatch)
+    monkeypatch.setattr(mcp_server, "script_runner", FakeRunner())
+    try:
+        mcp_server.get_run_result(run_id="nope")
+    except ValueError as error:
+        assert "Unknown run id" in str(error)
+    else:
+        raise AssertionError("unknown run id must raise")
+
+
+def test_get_run_result_running_snapshot(monkeypatch) -> None:
+    script = ScriptProfile("demo-script", "demo", "示例脚本", "", True, ("a",))
+    _registry(monkeypatch, scripts=[script])
+    runner = FakeRunner()
+    monkeypatch.setattr(mcp_server, "script_runner", runner)
+    monkeypatch.setattr(mcp_server, "log_service", FakeLogService())
+
+    started = mcp_server.start_run("demo-script")
+    runner.status = ExecutionStatus(
+        target_id="demo-script",
+        is_running=True,
+        status="running",
+        total_steps=4,
+        current_step_index=2,
+        current_step_hint="点击开始",
+        elapsed_seconds=6.5,
     )
-    monkeypatch.setattr(mcp_server, "profile_registry", registry)
-    monkeypatch.setattr(mcp_server, "capture_manager", SimpleNamespace(selected=None))
 
-    status = mcp_server.gamesight_status()
+    result = mcp_server.get_run_result(started["run_id"])
+    assert result["state"] == "running"
+    assert result["step_index"] == 2
+    assert result["total_steps"] == 4
 
-    assert status["games"] == ["demo"]
-    assert status["workspace"] == str(tmp_path / "workspace")
+
+def test_get_run_result_failed_builds_local_artifacts(monkeypatch, tmp_path) -> None:
+    script = ScriptProfile("demo-script", "demo", "示例脚本", "", True, ("a",))
+    _registry(monkeypatch, scripts=[script])
+    runner = FakeRunner()
+    monkeypatch.setattr(mcp_server, "script_runner", runner)
+    logs = FakeLogService(_entries()[:1])
+    monkeypatch.setattr(mcp_server, "log_service", logs)
+    monkeypatch.setattr(mcp_server, "_capture_error_snapshot", lambda manager: None)
+
+    server = mcp_artifacts.ArtifactServer(tmp_path)
+    try:
+        fake_artifacts = SimpleNamespace(
+            save_run_artifacts=lambda run_id, **kwargs: mcp_artifacts.save_run_artifacts(run_id, base_dir=tmp_path, **kwargs),
+            artifact_base_url=server.start,
+        )
+        monkeypatch.setattr(mcp_server, "mcp_artifacts", fake_artifacts)
+
+        started = mcp_server.start_run("demo-script")
+        logs.entries.append(_entries()[1])
+        runner.status = ExecutionStatus(
+            target_id="demo-script",
+            is_running=False,
+            status="failed",
+            error_message="找不到模板图片",
+            failed_step_expr="find_template(play.png)",
+            total_steps=3,
+            current_step_index=1,
+            elapsed_seconds=12.3,
+            error_screenshot=_JPEG_URI,
+        )
+
+        result = mcp_server.get_run_result(wait_seconds=0)
+
+        assert result["success"] is False
+        assert result["error_message"] == "找不到模板图片"
+        assert result["screenshot_url"].startswith(f"{server.base_url}/artifacts/{started['run_id']}/screenshot.jpg")
+        assert result["log_url"].endswith("/report.log")
+
+        run_dir = tmp_path / started["run_id"]
+        raw = (run_dir / "screenshot.jpg").read_bytes()
+        assert raw == b"\xff\xd8\xff\xe0fake-jpeg-bytes"
+        report = (run_dir / "report.log").read_text(encoding="utf-8")
+        assert "[ERROR]" in report and "步骤失败" in report
+        summary = json.loads((run_dir / "result.json").read_text(encoding="utf-8"))
+        assert summary["success"] is False
+
+        again = mcp_server.get_run_result(started["run_id"])
+        assert again == result
+    finally:
+        server.shutdown()
+
+
+def test_artifact_server_serves_whitelist_and_rejects_traversal(tmp_path) -> None:
+    run_dir = tmp_path / "demo-run"
+    run_dir.mkdir(parents=True)
+    (run_dir / "result.json").write_text('{"ok": true}', encoding="utf-8")
+    (run_dir / "report.log").write_text("hello", encoding="utf-8")
+    (run_dir / "secret.txt").write_text("top secret", encoding="utf-8")
+
+    server = mcp_artifacts.ArtifactServer(tmp_path)
+    base = server.start()
+    try:
+        assert base.startswith("http://127.0.0.1:")
+
+        with urllib.request.urlopen(f"{base}/artifacts/demo-run/result.json") as response:
+            assert response.status == 200
+            assert response.headers["Content-Type"].startswith("application/json")
+            assert json.loads(response.read()) == {"ok": True}
+
+        with urllib.request.urlopen(f"{base}/artifacts/demo-run/report.log") as response:
+            assert response.status == 200
+            assert response.read() == b"hello"
+
+        for bad_path in (
+            "/artifacts/demo-run/secret.txt",
+            "/artifacts/../storage.json",
+            "/artifacts/demo%2e%2e/result.json",
+            f"/artifacts/{'a' * 200}/result.json",
+            "/artifacts/does-not-exist/result.json",
+        ):
+            try:
+                urllib.request.urlopen(f"{base}{bad_path}")
+            except urllib.error.HTTPError as error:
+                assert error.code == 404, bad_path
+            else:
+                raise AssertionError(f"expected 404 for {bad_path}")
+    finally:
+        server.shutdown()
+
+
+def test_save_run_artifacts_rejects_bad_run_id(tmp_path) -> None:
+    for bad_id in ("../escape", "", "a/b", ".hidden"):
+        try:
+            mcp_artifacts.save_run_artifacts(bad_id, result={}, log_lines=[], base_dir=tmp_path)
+        except ValueError:
+            continue
+        else:
+            raise AssertionError(f"run id {bad_id!r} must be rejected")
+
+
+def test_save_run_artifacts_ignores_invalid_screenshot(tmp_path) -> None:
+    saved = mcp_artifacts.save_run_artifacts(
+        "demo-run",
+        result={"ok": True},
+        log_lines=["line"],
+        screenshot_data_uri="data:image/gif;base64,AAAA",
+        base_dir=tmp_path,
+    )
+    assert saved["files"]["screenshot_error"] == "invalid"
+    assert (tmp_path / "demo-run" / "result.json").is_file()

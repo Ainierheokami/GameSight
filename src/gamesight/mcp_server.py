@@ -1,133 +1,254 @@
-"""MCP stdio server exposing safe GameSight discovery and capture tools."""
+"""MCP stdio server exposing GameSight script/task execution with loopback-only results.
+
+The tool surface is intentionally minimal: list configured runnables, start or
+stop one run, and fetch the finished-run outcome. Screenshots and execution
+logs are written by :mod:`gamesight.mcp_artifacts` and served from
+``127.0.0.1`` exclusively. Input injection and window manipulation are not
+exposed through MCP.
+"""
 from __future__ import annotations
 
-import ctypes
 import json
+import re
+import threading
 import time
 from datetime import datetime, timezone
-from pathlib import Path
 
 from mcp.server.fastmcp import FastMCP
-from gamesight.storage import app_paths
 
-from gamesight import __version__
-from gamesight.input.sendinput import SendInputController
-from gamesight.web.app import capture_manager, profile_registry
-from gamesight.windowing import WindowController
+from gamesight import __version__, mcp_artifacts
+from gamesight.core.script_runner import ExecutionStatus, _capture_error_snapshot
+from gamesight.storage import app_paths
+from gamesight.web.app import capture_manager, log_service, profile_registry, script_runner
 
 mcp = FastMCP(
     "GameSight",
-    instructions="Use these tools to inspect GameSight and choose a capture source. Input injection is intentionally not exposed until a task-safety policy exists.",
+    instructions=(
+        "Operate pre-configured GameSight automation: list scripts/tasks, start or stop one run, "
+        "and fetch the finished-run outcome including a screenshot and execution log served via a "
+        "127.0.0.1-only URL. Keyboard/mouse injection, window manipulation, and capture-source "
+        "selection are intentionally not exposed."
+    ),
 )
 
-_controller: SendInputController | None = None
-_window_controller: WindowController | None = None
+_TERMINAL_STATES = {"completed", "failed", "stopped"}
+_START_GRACE_SECONDS = 5.0
+_MAX_RUN_HISTORY = 20
 
-def _input() -> SendInputController:
-    global _controller
-    if _controller is None: _controller = SendInputController()
-    return _controller
+_RUN_HISTORY: dict[str, dict[str, object]] = {}
+_RUN_ORDER: list[str] = []
 
-def _windows() -> WindowController:
-    global _window_controller
-    if _window_controller is None: _window_controller = WindowController()
-    return _window_controller
 
 def _audit(action: str, **details: object) -> None:
     path = app_paths.var_dir / "logs" / "mcp-input.jsonl"; path.parent.mkdir(parents=True, exist_ok=True)
     with path.open("a", encoding="utf-8") as file:
         file.write(json.dumps({"at": datetime.now(timezone.utc).isoformat(), "action": action, **details}) + "\n")
 
+
+def _remember_run(run_id: str, meta: dict[str, object]) -> None:
+    _RUN_HISTORY[run_id] = meta
+    _RUN_ORDER.append(run_id)
+    while len(_RUN_ORDER) > _MAX_RUN_HISTORY:
+        _RUN_HISTORY.pop(_RUN_ORDER.pop(0), None)
+
+
+def _new_run_id(target_id: str) -> str:
+    clean = re.sub(r"[^A-Za-z0-9_.-]", "-", target_id.strip())[:40].strip("-.") or "run"
+    return f"{clean}-{datetime.now().strftime('%Y%m%d-%H%M%S')}"
+
+
 @mcp.tool()
-def gamesight_status() -> dict[str, object]:
-    """Get version, workspace games, and the currently selected capture source."""
-    selected = capture_manager.selected
+def list_runnables() -> dict[str, object]:
+    """List runnable scripts and tasks with ids, names, enabled flags, and step counts."""
+    profile_registry.ensure_defaults()
+    scripts = [
+        {
+            "kind": "script",
+            "id": item.id,
+            "game_id": item.game_id,
+            "name": item.name,
+            "description": item.description,
+            "enabled": item.enabled,
+            "scope": item.scope,
+            "step_count": len(item.steps),
+        }
+        for item in profile_registry.scripts()
+    ]
+    tasks = [
+        {
+            "kind": "task",
+            "id": item.id,
+            "game_id": item.game_id,
+            "name": item.name,
+            "description": item.description,
+            "enabled": item.enabled,
+            "scope": item.scope,
+            "script_ids": list(item.scripts),
+        }
+        for item in profile_registry.tasks()
+    ]
+    return {"version": __version__, "scripts": scripts, "tasks": tasks}
+
+
+@mcp.tool()
+def start_run(target_id: str) -> dict[str, object]:
+    """Start a script or task by id; fails when another execution is already active."""
+    profile_registry.ensure_defaults()
+    target_id = target_id.strip()
+    script = next((item for item in profile_registry.scripts() if item.id == target_id), None)
+    task = next((item for item in profile_registry.tasks() if item.id == target_id), None)
+    profile = script or task
+    if profile is None:
+        raise ValueError(f"Unknown target id: {target_id}; call list_runnables first.")
+    current = script_runner.get_status()
+    if current.is_running:
+        raise RuntimeError(
+            f"Execution already active ({current.runner_type}:{current.target_id}); call stop_run first."
+        )
+    if not profile.enabled:
+        raise ValueError(f"Target '{target_id}' is disabled; enable it in the WebUI first.")
+
+    kind = "script" if script is not None else "task"
+    run_id = _new_run_id(target_id)
+    recent = log_service.list(limit=1)
+    _audit("start_run", run_id=run_id, target_id=target_id, kind=kind)
+    _remember_run(
+        run_id,
+        {
+            "kind": kind,
+            "target_id": target_id,
+            "target_name": profile.name,
+            "queued_at": time.time(),
+            "log_since_id": recent[-1].id if recent else 0,
+            "result": None,
+        },
+    )
+    if script is not None:
+        threading.Thread(target=script_runner.run_script, args=(script,), name=f"mcp-run-{target_id}", daemon=True).start()
+        extra: dict[str, object] = {"step_count": len(script.steps)}
+    else:
+        mapping = {item.id: item for item in profile_registry.scripts()}
+        threading.Thread(target=script_runner.run_task, args=(task, mapping), name=f"mcp-run-{target_id}", daemon=True).start()
+        extra = {"script_count": len(task.scripts)}
+    return {"started": True, "run_id": run_id, "kind": kind, "target_id": target_id, "name": profile.name, **extra}
+
+
+@mcp.tool()
+def stop_run() -> dict[str, object]:
+    """Stop the currently running script or task."""
+    current = script_runner.get_status()
+    if not current.is_running:
+        return {"stopped": False, "reason": "No execution is currently running."}
+    _audit("stop_run", target_id=current.target_id)
+    stopped = script_runner.stop()
+    return {"stopped": stopped, "target_id": current.target_id}
+
+
+@mcp.tool()
+def get_run_result(run_id: str = "", wait_seconds: float = 0) -> dict[str, object]:
+    """Fetch a run outcome (default: latest run). Waits up to wait_seconds (capped at 120) for completion."""
+    key = run_id.strip() or (_RUN_ORDER[-1] if _RUN_ORDER else "")
+    if not key:
+        raise ValueError("No run has been started yet; call start_run first.")
+    meta = _RUN_HISTORY.get(key)
+    if meta is None:
+        known = ", ".join(_RUN_ORDER) or "(none)"
+        raise ValueError(f"Unknown run id: {key}; known runs: {known}")
+
+    deadline = time.monotonic() + max(0.0, min(120.0, float(wait_seconds)))
+    payload = _observe(key)
+    while payload["state"] == "running" and time.monotonic() < deadline:
+        time.sleep(0.25)
+        payload = _observe(key)
+    return payload
+
+
+def _observe(run_id: str) -> dict[str, object]:
+    meta = _RUN_HISTORY[run_id]
+    cached = meta.get("result")
+    if isinstance(cached, dict):
+        return cached
+    status = script_runner.get_status()
+    matched = bool(status.target_id) and status.target_id == meta["target_id"]
+    base = {
+        "run_id": run_id,
+        "kind": meta["kind"],
+        "target_id": meta["target_id"],
+        "target_name": meta["target_name"],
+    }
+    if matched and status.is_running:
+        return {
+            **base,
+            "state": "running",
+            "paused": status.is_paused,
+            "total_steps": status.total_steps,
+            "step_index": status.current_step_index,
+            "step_hint": status.current_step_hint,
+            "elapsed_seconds": status.elapsed_seconds,
+        }
+    if matched and status.status in _TERMINAL_STATES:
+        built = _build_terminal_result(run_id, meta, status)
+        meta["result"] = built
+        return built
+    if time.time() - float(meta["queued_at"]) <= _START_GRACE_SECONDS:
+        return {**base, "state": "running", "note": "等待执行线程启动"}
     return {
-        "version": __version__,
-        "games": [game.id for game in profile_registry.games()],
-        "workspace": str(profile_registry.paths.workspace_dir),
-        "capture_source": selected.json() if selected else None,
+        **base,
+        "state": "stale",
+        "success": False,
+        "error_message": (
+            f"运行记录已失效（当前执行器状态: {status.status}/{status.target_id or 'idle'}），"
+            "该运行可能已被 WebUI 等其他入口的执行覆盖。"
+        ),
     }
 
-@mcp.tool()
-def list_capture_sources() -> list[dict[str, object]]:
-    """List available monitors and visible top-level windows that can be selected for capture."""
-    return [source.json() for source in capture_manager.sources()]
 
-@mcp.tool()
-def select_capture_source(source_id: str) -> dict[str, object]:
-    """Select one source returned by list_capture_sources for subsequent capture operations."""
+def _build_terminal_result(run_id: str, meta: dict[str, object], status: ExecutionStatus) -> dict[str, object]:
+    entries = log_service.list(since_id=int(meta.get("log_since_id", 0)), limit=0)
+    lines = [f"[{entry.timestamp}] [{str(entry.level).upper()}] [{entry.category}] {entry.message}" for entry in entries]
+    snapshot: str | None = None
     try:
-        return capture_manager.select(source_id).json()
-    except KeyError as error:
-        raise ValueError("Capture source is unavailable; call list_capture_sources again.") from error
+        snapshot = status.error_screenshot or _capture_error_snapshot(capture_manager)
+    except Exception:
+        snapshot = None
+    payload: dict[str, object] = {
+        "state": status.status,
+        "success": status.status == "completed",
+        "error_message": status.error_message,
+        "elapsed_seconds": status.elapsed_seconds,
+        "total_steps": status.total_steps,
+        "steps_done": status.current_step_index,
+        "failed_step_expr": status.failed_step_expr,
+    }
+    try:
+        saved = mcp_artifacts.save_run_artifacts(run_id, result=payload, log_lines=lines, screenshot_data_uri=snapshot)
+        files = saved["files"]
+        base_url = mcp_artifacts.artifact_base_url()
+        payload.update(
+            {
+                "result_url": f"{base_url}/artifacts/{run_id}/{files['result']}",
+                "log_url": f"{base_url}/artifacts/{run_id}/{files['report']}",
+                "screenshot_url": (
+                    f"{base_url}/artifacts/{run_id}/{files['screenshot']}" if "screenshot" in files else None
+                ),
+                "artifact_dir": saved["directory"],
+            }
+        )
+    except Exception as error:
+        payload["artifact_error"] = str(error)
+    return {
+        "run_id": run_id,
+        "kind": meta["kind"],
+        "target_id": meta["target_id"],
+        "target_name": meta["target_name"],
+        **payload,
+    }
 
-@mcp.tool()
-def selected_capture_source() -> dict[str, object] | None:
-    """Return the capture source currently selected by an agent or the WebUI."""
-    selected = capture_manager.selected
-    return selected.json() if selected else None
-
-@mcp.tool()
-def foreground_window() -> dict[str, object]:
-    """Get the focused Windows window before performing an input action."""
-    user32 = ctypes.windll.user32
-    hwnd = user32.GetForegroundWindow(); length = user32.GetWindowTextLengthW(hwnd)
-    title = ctypes.create_unicode_buffer(length + 1); user32.GetWindowTextW(hwnd, title, len(title))
-    return {"hwnd": int(hwnd), "title": title.value}
-
-@mcp.tool()
-def press_scan_codes(scan_codes: list[int], hold_ms: int = 40) -> dict[str, object]:
-    """Press Windows keyboard scan codes on the foreground window. Example: Esc is 1, Enter is 28, Space is 57."""
-    controller = _input()
-    for scan_code in scan_codes:
-        controller.key_down(scan_code); time.sleep(max(0, hold_ms) / 1000); controller.key_up(scan_code)
-    _audit("press_scan_codes", scan_codes=scan_codes, hold_ms=hold_ms)
-    return {"pressed": scan_codes}
-
-@mcp.tool()
-def press_chord(scan_codes: list[int], hold_ms: int = 40) -> dict[str, object]:
-    """Press a simultaneous scan-code chord. Example: Ctrl+L is [29, 38]."""
-    controller = _input()
-    for scan_code in scan_codes: controller.key_down(scan_code)
-    time.sleep(max(0, hold_ms) / 1000)
-    for scan_code in reversed(scan_codes): controller.key_up(scan_code)
-    _audit("press_chord", scan_codes=scan_codes, hold_ms=hold_ms)
-    return {"pressed": scan_codes}
-
-@mcp.tool()
-def type_text(text: str) -> dict[str, int]:
-    """Type Unicode text into the currently focused control using standard Windows input injection."""
-    _input().type_text(text); _audit("type_text", characters=len(text)); return {"characters": len(text)}
-
-@mcp.tool()
-def move_mouse(x: int, y: int) -> dict[str, int]:
-    """Move the mouse to absolute desktop coordinates."""
-    _input().move_to(x, y); _audit("move_mouse", x=x, y=y); return {"x": x, "y": y}
-
-@mcp.tool()
-def click_screen_position(x: int, y: int, button: str = "left") -> dict[str, object]:
-    """Move then click left, right, or middle at absolute desktop coordinates on the foreground application."""
-    controller = _input(); controller.move_to(x, y); controller.mouse_down(button); controller.mouse_up(button)
-    _audit("click_screen_position", x=x, y=y, button=button)
-    return {"x": x, "y": y, "button": button}
-
-@mcp.tool()
-def resize_foreground_window(width: int, height: int) -> dict[str, object]:
-    """Resize the foreground window to an exact client resolution without dragging resize borders."""
-    result = _windows().resize_foreground_client(width, height)
-    _audit("resize_foreground_window", width=width, height=height)
-    return result.json()
-
-@mcp.tool()
-def set_foreground_window_aspect(width: int, height: int) -> dict[str, object]:
-    """Keep the foreground window width and resize its client area to an aspect ratio, e.g. 16, 9."""
-    result = _windows().resize_foreground_aspect(width, height)
-    _audit("set_foreground_window_aspect", width=width, height=height)
-    return result.json()
 
 def main() -> None:
     """Run as an MCP stdio server. Keep stdout reserved for MCP protocol frames."""
     mcp.run(transport="stdio")
 
-if __name__ == "__main__": main()
+
+if __name__ == "__main__":
+    main()
