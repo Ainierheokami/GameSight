@@ -196,6 +196,43 @@ def test_start_run_spawns_background_thread(monkeypatch) -> None:
     assert runner.ran == [script]
 
 
+def test_normal_integrity_mcp_delegates_execution_to_elevated_webui(monkeypatch) -> None:
+    script = ScriptProfile("demo-script", "demo", "示例脚本", "", True, ("a", "b"))
+    _registry(monkeypatch, scripts=[script])
+    runner = FakeRunner()
+    runner.status = ExecutionStatus(status="idle")
+    monkeypatch.setattr(mcp_server, "script_runner", runner)
+    monkeypatch.setattr(mcp_server, "_is_mcp_console_entrypoint", lambda: True)
+    monkeypatch.setattr(mcp_server, "_process_is_elevated", lambda: False)
+    monkeypatch.setattr(mcp_server, "_web_status", lambda **_kwargs: runner.status)
+    calls: list[tuple[str, str]] = []
+
+    def fake_web_json(method: str, path: str, payload=None):
+        calls.append((method, path))
+        if path == "/api/execution/status":
+            return {"process_elevated": True, "status": runner.status.json()}
+        if path.startswith("/api/logs"):
+            return {"logs": []}
+        return {"success": True}
+
+    monkeypatch.setattr(mcp_server, "_web_json", fake_web_json)
+
+    result = mcp_server.start_run("demo-script")
+
+    assert result["execution_backend"] == "web"
+    assert ("POST", "/api/scripts/demo-script/run") in calls
+    assert runner.ran == []
+
+
+def test_normal_integrity_mcp_requires_elevated_webui(monkeypatch) -> None:
+    monkeypatch.setattr(mcp_server, "_is_mcp_console_entrypoint", lambda: True)
+    monkeypatch.setattr(mcp_server, "_process_is_elevated", lambda: False)
+    monkeypatch.setattr(mcp_server, "_web_status", lambda **_kwargs: None)
+
+    with pytest.raises(RuntimeError, match="start_webui.bat"):
+        mcp_server._preferred_backend()
+
+
 def _seed_run(monkeypatch, target: str = "demo-script", kind: str = "script", queued_at: float | None = None) -> str:
     monkeypatch.setattr(mcp_server, "_RUN_HISTORY", {})
     monkeypatch.setattr(mcp_server, "_RUN_ORDER", [])

@@ -24,7 +24,7 @@ from gamesight.core.capture import capture_screen
 from gamesight.core.contracts import Rect
 from gamesight.core.logging_service import log_service
 from gamesight.core.overlay import LogOverlay
-from gamesight.core.script_runner import ScriptRunner
+from gamesight.core.script_runner import ScriptRunner, _process_is_elevated
 from gamesight.hud import HudSettingsRegistry
 from gamesight.core.overlay import HudStyle
 from gamesight.input.macro_runtime import MacroRuntime
@@ -529,7 +529,14 @@ def run_task(task_id: str) -> dict[str, object]:
 
 @app.get("/api/execution/status")
 def execution_status() -> dict[str, object]:
-    return {"status": script_runner.get_status().json()}
+    return {
+        "status": script_runner.get_status().json(),
+        # The stdio MCP process may run at a lower integrity level than this
+        # WebUI service.  Advertising the service integrity lets it safely use
+        # this process as the input-injection broker instead of spawning an
+        # elevated game that the MCP process can no longer control.
+        "process_elevated": _process_is_elevated(),
+    }
 
 
 @app.post("/api/execution/pause")
@@ -914,4 +921,3 @@ def run() -> None:
 
 if __name__ == "__main__":
     run()
-

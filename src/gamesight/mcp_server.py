@@ -10,16 +10,21 @@ from __future__ import annotations
 
 import json
 import re
+import sys
 import threading
 import time
 from datetime import datetime, timezone
+from pathlib import Path
 from typing import Annotated
+from urllib.error import HTTPError, URLError
+from urllib.parse import quote, urlencode
+from urllib.request import Request, urlopen
 
 from mcp.server.fastmcp import FastMCP
 from pydantic import Field
 
 from gamesight import __version__, mcp_artifacts
-from gamesight.core.script_runner import ExecutionStatus, _capture_error_snapshot
+from gamesight.core.script_runner import ExecutionStatus, _capture_error_snapshot, _process_is_elevated
 from gamesight.storage import app_paths
 from gamesight.web.app import capture_manager, log_service, profile_registry, script_runner
 
@@ -52,9 +57,94 @@ _CANONICAL_TERMINAL_STATES = {
     "stopped": "cancelled",
     "stale": "failed",
 }
+_WEB_API_BASE = "http://127.0.0.1:8787"
 
 _RUN_HISTORY: dict[str, dict[str, object]] = {}
 _RUN_ORDER: list[str] = []
+
+
+def _is_mcp_console_entrypoint() -> bool:
+    """Avoid auto-delegating library/test callers merely because port 8787 is open."""
+
+    return Path(sys.argv[0]).stem.lower() == "gamesight-mcp"
+
+
+def _web_json(method: str, path: str, payload: dict[str, object] | None = None) -> dict[str, object]:
+    data = json.dumps(payload).encode("utf-8") if payload is not None else None
+    request = Request(
+        f"{_WEB_API_BASE}{path}",
+        data=data,
+        method=method,
+        headers={"Content-Type": "application/json"} if data is not None else {},
+    )
+    try:
+        with urlopen(request, timeout=3.0) as response:
+            decoded = json.loads(response.read().decode("utf-8"))
+    except HTTPError as error:
+        detail = error.read().decode("utf-8", errors="replace")
+        raise RuntimeError(f"GameSight WebUI 请求失败 ({error.code}): {detail}") from error
+    except (URLError, TimeoutError, OSError) as error:
+        raise RuntimeError(
+            "无法连接管理员权限的 GameSight WebUI 服务；请先以管理员身份运行 start_webui.bat。"
+        ) from error
+    if not isinstance(decoded, dict):
+        raise RuntimeError("GameSight WebUI 返回了无效响应。")
+    return decoded
+
+
+def _web_status(*, require_elevated: bool = True) -> ExecutionStatus | None:
+    try:
+        response = _web_json("GET", "/api/execution/status")
+    except RuntimeError:
+        if require_elevated:
+            raise
+        return None
+    if require_elevated and response.get("process_elevated") is not True:
+        raise RuntimeError(
+            "GameSight WebUI 当前不是管理员权限；请关闭它，并以管理员身份重新运行 start_webui.bat。"
+        )
+    raw_status = response.get("status")
+    if not isinstance(raw_status, dict):
+        raise RuntimeError("GameSight WebUI 状态响应缺少 status。")
+    fields = ExecutionStatus.__dataclass_fields__
+    return ExecutionStatus(**{key: value for key, value in raw_status.items() if key in fields})
+
+
+def _preferred_backend() -> str:
+    """Use the elevated WebUI as broker for a normal-integrity MCP subprocess."""
+
+    if not _is_mcp_console_entrypoint() or _process_is_elevated() is not False:
+        return "local"
+    response = _web_status(require_elevated=False)
+    if response is None:
+        raise RuntimeError(
+            "GameSight MCP 当前是普通权限，无法直接控制需要管理员权限的游戏；"
+            "请先以管理员身份运行 start_webui.bat，再重试任务。"
+        )
+    # Re-query the raw capability because an old WebUI build does not expose it.
+    capability = _web_json("GET", "/api/execution/status")
+    if capability.get("process_elevated") is not True:
+        raise RuntimeError(
+            "检测到的 GameSight WebUI 未以管理员权限运行（或仍是旧版本）；"
+            "请关闭并以管理员身份重新运行 start_webui.bat。"
+        )
+    return "web"
+
+
+def _backend_status(backend: str) -> ExecutionStatus:
+    if backend == "web":
+        status = _web_status()
+        assert status is not None
+        return status
+    return script_runner.get_status()
+
+
+def _web_log_cursor() -> int:
+    response = _web_json("GET", "/api/logs?limit=1")
+    logs = response.get("logs")
+    if isinstance(logs, list) and logs and isinstance(logs[-1], dict):
+        return int(logs[-1].get("id", 0))
+    return 0
 
 
 def _audit(action: str, **details: object) -> None:
@@ -163,7 +253,8 @@ def start_run(
             f"Unknown target id: {target_id}. Targets must be script or task ids from list_runnables - "
             f"not game, device, window, or process names. Available targets: {'; '.join(available) or '(none)'}"
         )
-    current = script_runner.get_status()
+    backend = _preferred_backend()
+    current = _backend_status(backend)
     if current.is_running:
         raise RuntimeError(
             f"Execution already active ({current.runner_type}:{current.target_id}); call stop_run first."
@@ -173,7 +264,11 @@ def start_run(
 
     kind = "script" if script is not None else "task"
     run_id = _new_run_id(target_id)
-    recent = log_service.list(limit=1)
+    if backend == "web":
+        log_since_id = _web_log_cursor()
+    else:
+        recent = log_service.list(limit=1)
+        log_since_id = recent[-1].id if recent else 0
     _audit("start_run", run_id=run_id, target_id=target_id, kind=kind)
     _remember_run(
         run_id,
@@ -182,13 +277,28 @@ def start_run(
             "target_id": target_id,
             "target_name": profile.name,
             "queued_at": time.time(),
-            "log_since_id": recent[-1].id if recent else 0,
+            "log_since_id": log_since_id,
+            "backend": backend,
             "result": None,
         },
     )
-    if script is not None:
+    if backend == "web":
+        try:
+            encoded_target = quote(target_id, safe="")
+            if script is not None:
+                _web_json("POST", f"/api/scripts/{encoded_target}/run")
+                extra = {"step_count": len(script.steps)}
+            else:
+                _web_json("POST", f"/api/tasks/{encoded_target}/run")
+                extra = {"script_count": len(task.scripts)}
+        except Exception:
+            _RUN_HISTORY.pop(run_id, None)
+            if run_id in _RUN_ORDER:
+                _RUN_ORDER.remove(run_id)
+            raise
+    elif script is not None:
         threading.Thread(target=script_runner.run_script, args=(script,), name=f"mcp-run-{target_id}", daemon=True).start()
-        extra: dict[str, object] = {"step_count": len(script.steps)}
+        extra = {"step_count": len(script.steps)}
     else:
         mapping = {item.id: item for item in profile_registry.scripts()}
         threading.Thread(target=script_runner.run_task, args=(task, mapping), name=f"mcp-run-{target_id}", daemon=True).start()
@@ -200,6 +310,7 @@ def start_run(
         "target_id": target_id,
         "name": profile.name,
         "state": "submitted",
+        "execution_backend": backend,
         **extra,
         "async_continuation": _async_continuation("submitted", run_id, terminal=False),
     }
@@ -208,11 +319,17 @@ def start_run(
 @mcp.tool()
 def stop_run() -> dict[str, object]:
     """Stop the currently running script or task."""
-    current = script_runner.get_status()
+    backend = str(_RUN_HISTORY.get(_RUN_ORDER[-1], {}).get("backend", "")) if _RUN_ORDER else ""
+    if backend not in {"local", "web"}:
+        backend = _preferred_backend()
+    current = _backend_status(backend)
     if not current.is_running:
         return {"stopped": False, "reason": "No execution is currently running."}
     _audit("stop_run", target_id=current.target_id)
-    stopped = script_runner.stop()
+    if backend == "web":
+        stopped = bool(_web_json("POST", "/api/execution/stop").get("stopped"))
+    else:
+        stopped = script_runner.stop()
     return {"stopped": stopped, "target_id": current.target_id}
 
 
@@ -245,7 +362,8 @@ def _observe(run_id: str) -> dict[str, object]:
     cached = meta.get("result")
     if isinstance(cached, dict):
         return cached
-    status = script_runner.get_status()
+    backend = str(meta.get("backend", "local"))
+    status = _backend_status(backend)
     matched = bool(status.target_id) and status.target_id == meta["target_id"]
     base = {
         "run_id": run_id,
@@ -288,11 +406,24 @@ def _observe(run_id: str) -> dict[str, object]:
 
 
 def _build_terminal_result(run_id: str, meta: dict[str, object], status: ExecutionStatus) -> dict[str, object]:
-    entries = log_service.list(since_id=int(meta.get("log_since_id", 0)), limit=0)
-    lines = [f"[{entry.timestamp}] [{str(entry.level).upper()}] [{entry.category}] {entry.message}" for entry in entries]
+    if meta.get("backend") == "web":
+        query = urlencode({"since_id": int(meta.get("log_since_id", 0)), "limit": 0})
+        response = _web_json("GET", f"/api/logs?{query}")
+        entries = response.get("logs") if isinstance(response.get("logs"), list) else []
+        lines = [
+            f"[{entry.get('timestamp', '')}] [{str(entry.get('level', '')).upper()}] "
+            f"[{entry.get('category', '')}] {entry.get('message', '')}"
+            for entry in entries
+            if isinstance(entry, dict)
+        ]
+    else:
+        entries = log_service.list(since_id=int(meta.get("log_since_id", 0)), limit=0)
+        lines = [f"[{entry.timestamp}] [{str(entry.level).upper()}] [{entry.category}] {entry.message}" for entry in entries]
     snapshot: str | None = None
     try:
-        snapshot = status.error_screenshot or _capture_error_snapshot(capture_manager)
+        snapshot = status.error_screenshot or (
+            None if meta.get("backend") == "web" else _capture_error_snapshot(capture_manager)
+        )
     except Exception:
         snapshot = None
     payload: dict[str, object] = {
