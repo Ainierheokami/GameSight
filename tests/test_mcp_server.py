@@ -1,4 +1,6 @@
 import base64
+import contextlib
+import io
 import json
 import threading
 import urllib.error
@@ -99,6 +101,12 @@ def test_only_execution_tools_are_registered() -> None:
     assert set(TOOLS) == {"list_runnables", "start_run", "stop_run", "get_run_result"}
 
 
+def test_start_run_schema_explains_exact_target_parameter() -> None:
+    schema = TOOLS["start_run"].parameters
+    assert schema["required"] == ["target_id"]
+    assert "list_runnables" in schema["properties"]["target_id"]["description"]
+
+
 def test_list_runnables_reports_scripts_tasks_and_games(monkeypatch) -> None:
     game = SimpleNamespace(id="demo", name="演示游戏", process_name="demo.exe")
     script = ScriptProfile("demo-script", "demo", "示例脚本", "", True, ("press_scan_codes(Esc)",))
@@ -183,6 +191,17 @@ def test_start_run_spawns_background_thread(monkeypatch) -> None:
     assert result["step_count"] == 2
     assert runner.wait_called()
     assert runner.ran == [script]
+
+
+def test_execution_logs_do_not_contaminate_mcp_stdout() -> None:
+    stdout = io.StringIO()
+    stderr = io.StringIO()
+
+    with contextlib.redirect_stdout(stdout), contextlib.redirect_stderr(stderr):
+        mcp_server.log_service.info("MCP", "中文执行日志")
+
+    assert stdout.getvalue() == ""
+    assert "中文执行日志" in stderr.getvalue()
 
 
 def test_stop_run_only_when_active(monkeypatch) -> None:

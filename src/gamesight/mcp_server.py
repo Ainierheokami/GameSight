@@ -13,8 +13,10 @@ import re
 import threading
 import time
 from datetime import datetime, timezone
+from typing import Annotated
 
 from mcp.server.fastmcp import FastMCP
+from pydantic import Field
 
 from gamesight import __version__, mcp_artifacts
 from gamesight.core.script_runner import ExecutionStatus, _capture_error_snapshot
@@ -25,7 +27,8 @@ mcp = FastMCP(
     "GameSight",
     instructions=(
         "Operate pre-configured GameSight automation. Call list_runnables first: it returns the only "
-        "valid targets, which are the ids inside scripts[] and tasks[]. start_run(target_id) accepts "
+        "valid targets, which are the ids inside scripts[] and tasks[]. The start_run parameter is named "
+        "target_id (not runnable_id, task_id, game_id, or a user/account id). start_run(target_id) accepts "
         "exactly those ids - never a game, device, window, or process name; there is no device or "
         "capture-source selection tool because every run automatically attaches to the game window "
         "configured on its script/task profile (field game_id). After starting, poll get_run_result to "
@@ -105,7 +108,12 @@ def list_runnables() -> dict[str, object]:
 
 
 @mcp.tool()
-def start_run(target_id: str) -> dict[str, object]:
+def start_run(
+    target_id: Annotated[
+        str,
+        Field(description="Exact scripts[].id or tasks[].id returned by list_runnables (for example starrail_task_01)."),
+    ],
+) -> dict[str, object]:
     """Start a script or task by id; fails when another execution is already active."""
     profile_registry.ensure_defaults()
     target_id = target_id.strip()

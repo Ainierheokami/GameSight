@@ -8,6 +8,7 @@ import json
 import os
 import queue
 import re
+import sys
 import threading
 from dataclasses import asdict, dataclass
 from pathlib import Path
@@ -261,6 +262,7 @@ class LogService:
             c_rst = "\033[0m"  # 重置
             print(
                 f"{c_time}[{entry.timestamp}]{c_rst} [{c_lvl}{entry.level:<5}{c_rst}] [{c_cat}{entry.category}{c_rst}] {entry.message}",
+                file=sys.stderr,
                 flush=True,
             )
 
