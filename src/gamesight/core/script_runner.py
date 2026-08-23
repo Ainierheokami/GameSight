@@ -1401,24 +1401,27 @@ class ScriptRunner:
         script: ScriptProfile,
         game: Any | None = None,
         stop_event: Event | None = None,
+        parent_task: TaskProfile | None = None,
     ) -> bool:
         resolved_game = _resolve_game_for_script(script, game, self._profile_registry)
         game_desc = f" (所属游戏: {resolved_game.name})" if resolved_game else ""
         evt = stop_event or self._stop_event
-        evt.clear()
-        self._pause_event.set()
+        if parent_task is None:
+            evt.clear()
+            self._pause_event.set()
 
-        with self._lock:
-            self._current_status = ExecutionStatus(
-                is_running=True,
-                runner_type="script",
-                target_id=script.id,
-                target_name=script.name,
-                total_steps=len(script.steps),
-                current_step_index=0,
-                status="running",
-                started_at=time.time(),
-            )
+        if parent_task is None:
+            with self._lock:
+                self._current_status = ExecutionStatus(
+                    is_running=True,
+                    runner_type="script",
+                    target_id=script.id,
+                    target_name=script.name,
+                    total_steps=len(script.steps),
+                    current_step_index=0,
+                    status="running",
+                    started_at=time.time(),
+                )
 
         log_service.info("SCRIPT", f"====== 开始执行脚本「{script.name}」{game_desc}({len(script.steps)} 个动作) ======")
         if self._overlay:
@@ -1437,9 +1440,13 @@ class ScriptRunner:
                 return False
 
             with self._lock:
-                self._current_status.current_step_index = idx
-                self._current_status.current_step_expr = step_expr
-                self._current_status.current_step_hint = _get_step_hint(step_expr)
+                if parent_task is None:
+                    self._current_status.current_step_index = idx
+                    self._current_status.current_step_expr = step_expr
+                    self._current_status.current_step_hint = _get_step_hint(step_expr)
+                else:
+                    self._current_status.current_step_hint = f"执行脚本「{script.name}」({idx}/{len(script.steps)}) - {_get_step_hint(step_expr)}"
+                    self._current_status.current_step_expr = step_expr
                 self._current_status.elapsed_seconds = round(time.time() - self._current_status.started_at, 1)
 
             log_service.debug("SCRIPT", f"[{idx:02d}/{len(script.steps):02d}] {step_expr}")
@@ -1451,8 +1458,12 @@ class ScriptRunner:
                 with self._lock:
                     self._current_status.is_running = False
                     self._current_status.status = "failed"
-                    self._current_status.failed_step_index = idx
-                    self._current_status.failed_step_expr = step_expr
+                    if parent_task is None:
+                        self._current_status.failed_step_index = idx
+                        self._current_status.failed_step_expr = step_expr
+                    else:
+                        self._current_status.failed_step_index = self._current_status.current_step_index
+                        self._current_status.failed_step_expr = f"[{script.id}] {script.name}: {step_expr}"
                     self._current_status.error_message = err_text
                     self._current_status.error_screenshot = screenshot
                     self._current_status.elapsed_seconds = round(time.time() - self._current_status.started_at, 1)
@@ -1465,10 +1476,11 @@ class ScriptRunner:
                     self._overlay.write(f"执行中断: {script.name}")
                 return False
 
-        with self._lock:
-            self._current_status.is_running = False
-            self._current_status.status = "completed"
-            self._current_status.elapsed_seconds = round(time.time() - self._current_status.started_at, 1)
+        if parent_task is None:
+            with self._lock:
+                self._current_status.is_running = False
+                self._current_status.status = "completed"
+                self._current_status.elapsed_seconds = round(time.time() - self._current_status.started_at, 1)
 
         log_service.info("SCRIPT", f"====== 脚本「{script.name}」全部动作执行完成 ======")
         if self._overlay:
@@ -1483,6 +1495,7 @@ class ScriptRunner:
     ) -> bool:
         evt = stop_event or self._stop_event
         evt.clear()
+        self._pause_event.set()
         active_items = [item for item in task.scripts if (item.get("enabled", True) if isinstance(item, dict) else True)]
 
         with self._lock:
@@ -1540,7 +1553,7 @@ class ScriptRunner:
                 self._current_status.current_step_expr = script.id
                 self._current_status.elapsed_seconds = round(time.time() - self._current_status.started_at, 1)
 
-            success = self.run_script(script, game=game, stop_event=evt)
+            success = self.run_script(script, game=game, stop_event=evt, parent_task=task)
             if not success:
                 log_service.error("TASK", f"任务流水线「{task.name}」在步骤 [{idx}] 失败并终止。")
                 return False
