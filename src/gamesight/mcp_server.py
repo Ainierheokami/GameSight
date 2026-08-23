@@ -24,10 +24,13 @@ from gamesight.web.app import capture_manager, log_service, profile_registry, sc
 mcp = FastMCP(
     "GameSight",
     instructions=(
-        "Operate pre-configured GameSight automation: list scripts/tasks, start or stop one run, "
-        "and fetch the finished-run outcome including a screenshot and execution log served via a "
-        "127.0.0.1-only URL. Keyboard/mouse injection, window manipulation, and capture-source "
-        "selection are intentionally not exposed."
+        "Operate pre-configured GameSight automation. Call list_runnables first: it returns the only "
+        "valid targets, which are the ids inside scripts[] and tasks[]. start_run(target_id) accepts "
+        "exactly those ids - never a game, device, window, or process name; there is no device or "
+        "capture-source selection tool because every run automatically attaches to the game window "
+        "configured on its script/task profile (field game_id). After starting, poll get_run_result to "
+        "receive success/failure plus screenshot and execution-log URLs served from 127.0.0.1 only. "
+        "Keyboard/mouse injection and window manipulation are intentionally not exposed."
     ),
 )
 
@@ -87,7 +90,18 @@ def list_runnables() -> dict[str, object]:
         }
         for item in profile_registry.tasks()
     ]
-    return {"version": __version__, "scripts": scripts, "tasks": tasks}
+    games = [
+        {"id": item.id, "name": item.name, "process_name": item.process_name}
+        for item in profile_registry.games()
+    ]
+    return {
+        "version": __version__,
+        "workspace": str(profile_registry.paths.workspace_dir),
+        "note": "start_run 只接受 scripts[]/tasks[] 中出现的 id；game_id 仅表示脚本绑定的游戏，不能作为启动目标。",
+        "games": games,
+        "scripts": scripts,
+        "tasks": tasks,
+    }
 
 
 @mcp.tool()
@@ -99,7 +113,12 @@ def start_run(target_id: str) -> dict[str, object]:
     task = next((item for item in profile_registry.tasks() if item.id == target_id), None)
     profile = script or task
     if profile is None:
-        raise ValueError(f"Unknown target id: {target_id}; call list_runnables first.")
+        available = [f"{item.id} (script)" for item in profile_registry.scripts()]
+        available += [f"{item.id} (task)" for item in profile_registry.tasks()]
+        raise ValueError(
+            f"Unknown target id: {target_id}. Targets must be script or task ids from list_runnables - "
+            f"not game, device, window, or process names. Available targets: {'; '.join(available) or '(none)'}"
+        )
     current = script_runner.get_status()
     if current.is_running:
         raise RuntimeError(

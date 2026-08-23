@@ -16,11 +16,13 @@ TOOLS = mcp._tool_manager._tools
 _JPEG_URI = "data:image/jpeg;base64," + base64.b64encode(b"\xff\xd8\xff\xe0fake-jpeg-bytes").decode()
 
 
-def _registry(monkeypatch, scripts=(), tasks=()) -> SimpleNamespace:
+def _registry(monkeypatch, scripts=(), tasks=(), games=()) -> SimpleNamespace:
     registry = SimpleNamespace(
         ensure_defaults=lambda: None,
         scripts=lambda: list(scripts),
         tasks=lambda: list(tasks),
+        games=lambda: list(games),
+        paths=SimpleNamespace(workspace_dir="<workspace>"),
     )
     monkeypatch.setattr(mcp_server, "profile_registry", registry)
     return registry
@@ -97,10 +99,11 @@ def test_only_execution_tools_are_registered() -> None:
     assert set(TOOLS) == {"list_runnables", "start_run", "stop_run", "get_run_result"}
 
 
-def test_list_runnables_reports_scripts_and_tasks(monkeypatch) -> None:
+def test_list_runnables_reports_scripts_tasks_and_games(monkeypatch) -> None:
+    game = SimpleNamespace(id="demo", name="演示游戏", process_name="demo.exe")
     script = ScriptProfile("demo-script", "demo", "示例脚本", "", True, ("press_scan_codes(Esc)",))
     task = TaskProfile("demo-task", "demo", "示例任务", "", True, ("demo-script",))
-    _registry(monkeypatch, scripts=[script], tasks=[task])
+    _registry(monkeypatch, scripts=[script], tasks=[task], games=[game])
 
     result = mcp_server.list_runnables()
 
@@ -116,28 +119,37 @@ def test_list_runnables_reports_scripts_and_tasks(monkeypatch) -> None:
             "step_count": 1,
         }
     ]
-    assert result["tasks"][0]["script_ids"] == ["demo-task-script"] or result["tasks"][0] == {
-        "kind": "task",
-        "id": "demo-task",
-        "game_id": "demo",
-        "name": "示例任务",
-        "description": "",
-        "enabled": True,
-        "scope": "game",
-        "script_ids": ["demo-script"],
-    }
+    assert result["tasks"] == [
+        {
+            "kind": "task",
+            "id": "demo-task",
+            "game_id": "demo",
+            "name": "示例任务",
+            "description": "",
+            "enabled": True,
+            "scope": "game",
+            "script_ids": ["demo-script"],
+        }
+    ]
+    assert result["games"] == [{"id": "demo", "name": "演示游戏", "process_name": "demo.exe"}]
+    assert result["workspace"] == "<workspace>"
+    assert "start_run" in result["note"]
 
 
 def test_start_run_rejects_unknown_disabled_or_busy(monkeypatch) -> None:
     disabled = ScriptProfile("off-script", "demo", "停用脚本", "", False, ())
-    _registry(monkeypatch, scripts=[disabled])
+    task = TaskProfile("demo-task", "demo", "示例任务", "", True, ())
+    _registry(monkeypatch, scripts=[disabled], tasks=[task])
     runner = FakeRunner()
     monkeypatch.setattr(mcp_server, "script_runner", runner)
 
     try:
-        mcp_server.start_run("missing")
+        mcp_server.start_run("starrail")
     except ValueError as error:
-        assert "Unknown target id" in str(error)
+        message = str(error)
+        assert "Unknown target id" in message
+        assert "off-script (script)" in message and "demo-task (task)" in message
+        assert "not game, device, window, or process names" in message
     else:
         raise AssertionError("unknown target must raise")
 
