@@ -29,6 +29,7 @@ from gamesight.hud import HudSettingsRegistry
 from gamesight.core.overlay import HudStyle
 from gamesight.input.macro_runtime import MacroRuntime
 from gamesight.osd import OsdRegistry, OsdTarget
+from gamesight.platform_windows import enable_per_monitor_dpi_awareness
 from gamesight.profiles import GameProfile, ProfileRegistry, ScriptProfile, TaskProfile
 from gamesight.storage import (
     app_paths,
@@ -54,6 +55,7 @@ MIGRATION_REPORT = migrate_legacy_layout(app_paths)
 
 @asynccontextmanager
 async def lifespan(_app: FastAPI):
+    enable_per_monitor_dpi_awareness()
     macro_runtime.start()
     execution_hotkey_manager.start()
     log_service.info("SYSTEM", f"GameSight 服务已启动 (v{__version__})，端口 8787 就绪。")
@@ -904,6 +906,7 @@ def save_osd_target(request: OsdTargetRequest) -> dict[str, object]:
 def run() -> None:
     """Launch the console on localhost only."""
 
+    enable_per_monitor_dpi_awareness()
     from gamesight import enable_windows_ansi_support
 
     enable_windows_ansi_support()

@@ -18,7 +18,10 @@ class _Input(ctypes.Structure):
 
 _INPUT_MOUSE, _INPUT_KEYBOARD = 0, 1
 _KEY_SCANCODE, _KEY_UP, _KEY_UNICODE, _KEY_EXTENDED = 0x0008, 0x0002, 0x0004, 0x0001
-_MOUSE_MOVE, _MOUSE_ABSOLUTE, _MOUSE_WHEEL, _MOUSE_HWHEEL = 0x0001, 0x8000, 0x0800, 0x1000
+_MOUSE_MOVE, _MOUSE_ABSOLUTE, _MOUSE_VIRTUAL_DESK = 0x0001, 0x8000, 0x4000
+_MOUSE_WHEEL, _MOUSE_HWHEEL = 0x0800, 0x1000
+_SM_XVIRTUALSCREEN, _SM_YVIRTUALSCREEN = 76, 77
+_SM_CXVIRTUALSCREEN, _SM_CYVIRTUALSCREEN = 78, 79
 _BUTTONS = {"left": (0x0002, 0x0004), "right": (0x0008, 0x0010), "middle": (0x0020, 0x0040)}
 
 
@@ -53,10 +56,22 @@ class SendInputController:
             self._send_one(_Input(_INPUT_KEYBOARD, _InputUnion(ki=_KeyInput(0, unit, _KEY_UNICODE | _KEY_UP, 0, None))))
 
     def move_to(self, x: int, y: int) -> None:
-        ctypes.windll.user32.SetCursorPos(int(x), int(y))
-        width, height = ctypes.windll.user32.GetSystemMetrics(0), ctypes.windll.user32.GetSystemMetrics(1)
-        dx, dy = round(x * 65535 / max(1, width - 1)), round(y * 65535 / max(1, height - 1))
-        self._send_one(_Input(_INPUT_MOUSE, _InputUnion(mi=_MouseInput(dx, dy, 0, _MOUSE_MOVE | _MOUSE_ABSOLUTE, 0, None))))
+        user32 = ctypes.windll.user32
+        left = user32.GetSystemMetrics(_SM_XVIRTUALSCREEN)
+        top = user32.GetSystemMetrics(_SM_YVIRTUALSCREEN)
+        width = user32.GetSystemMetrics(_SM_CXVIRTUALSCREEN)
+        height = user32.GetSystemMetrics(_SM_CYVIRTUALSCREEN)
+        if width <= 0 or height <= 0:
+            raise OSError("Windows virtual desktop metrics are unavailable")
+
+        # Query metrics on every move: RDP reconnects and virtual-display
+        # switches can change the desktop origin and extent at runtime.
+        target_x = min(max(int(x), left), left + width - 1)
+        target_y = min(max(int(y), top), top + height - 1)
+        dx = round((target_x - left) * 65535 / max(1, width - 1))
+        dy = round((target_y - top) * 65535 / max(1, height - 1))
+        flags = _MOUSE_MOVE | _MOUSE_ABSOLUTE | _MOUSE_VIRTUAL_DESK
+        self._send_one(_Input(_INPUT_MOUSE, _InputUnion(mi=_MouseInput(dx, dy, 0, flags, 0, None))))
 
     def mouse_down(self, button: str) -> None: self._button(button, 0)
     def mouse_up(self, button: str) -> None: self._button(button, 1)

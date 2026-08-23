@@ -26,6 +26,7 @@ from pydantic import Field
 from gamesight import __version__, mcp_artifacts
 from gamesight.core.script_runner import ExecutionStatus, _capture_error_snapshot, _process_is_elevated
 from gamesight.storage import app_paths
+from gamesight.platform_windows import enable_per_monitor_dpi_awareness
 from gamesight.web.app import capture_manager, log_service, profile_registry, script_runner
 
 mcp = FastMCP(
@@ -463,6 +464,7 @@ def _build_terminal_result(run_id: str, meta: dict[str, object], status: Executi
 
 def main() -> None:
     """Run as an MCP stdio server. Keep stdout reserved for MCP protocol frames."""
+    enable_per_monitor_dpi_awareness()
     mcp.run(transport="stdio")
 
 

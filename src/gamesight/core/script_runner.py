@@ -439,6 +439,37 @@ def _window_process_id(hwnd: int) -> int | None:
     return process_id.value or None
 
 
+def _capture_point_to_screen(
+    hwnd: int,
+    x: int,
+    y: int,
+    frame_width: int,
+    frame_height: int,
+) -> tuple[int, int, tuple[int, int]]:
+    """Map a captured client-frame pixel to the window's live screen pixel.
+
+    WGC can briefly retain a frame from the old size while a game, virtual
+    monitor, or RDP session is resizing. Always read the current client size
+    and scale the captured coordinate before converting it to screen space.
+    """
+
+    user32 = ctypes.windll.user32
+    rect = wintypes.RECT()
+    client_width, client_height = frame_width, frame_height
+    if user32.GetClientRect(hwnd, ctypes.byref(rect)):
+        measured_width = rect.right - rect.left
+        measured_height = rect.bottom - rect.top
+        if measured_width > 0 and measured_height > 0:
+            client_width, client_height = measured_width, measured_height
+
+    mapped_x = round(x * client_width / max(1, frame_width))
+    mapped_y = round(y * client_height / max(1, frame_height))
+    point = wintypes.POINT(mapped_x, mapped_y)
+    if not user32.ClientToScreen(hwnd, ctypes.byref(point)):
+        raise OSError("ClientToScreen failed")
+    return point.x, point.y, (client_width, client_height)
+
+
 def _ensure_input_access(hwnd: int) -> None:
     """Reject input that Windows UIPI will silently drop across integrity levels."""
 
@@ -1095,17 +1126,24 @@ class ScriptRunner:
                 if is_matched and box:
                     local_x, local_y = _calculate_anchor_point(box, anchor, offset_x, offset_y)
                     screen_x, screen_y = local_x, local_y
+                    frame_height, frame_width = frame.shape[:2]
+                    client_size = (frame_width, frame_height)
                     if hwnd_target and sys.platform == "win32":
                         try:
-                            pt = wintypes.POINT(local_x, local_y)
-                            ctypes.windll.user32.ClientToScreen(hwnd_target, ctypes.byref(pt))
-                            screen_x, screen_y = pt.x, pt.y
+                            screen_x, screen_y, client_size = _capture_point_to_screen(
+                                hwnd_target,
+                                local_x,
+                                local_y,
+                                frame_width,
+                                frame_height,
+                            )
                         except Exception as e:
                             log_service.debug("SCRIPT", f"窗口坐标转换失败: {e}")
 
                     log_service.info(
                         "SCRIPT",
-                        f"✅ 图像匹配成功 (相似度: {score:.3f}): 命中区域 [{box.x},{box.y} {box.width}x{box.height}] -> 联动目标点: ({screen_x}, {screen_y})",
+                        f"✅ 图像匹配成功 (相似度: {score:.3f}): 命中区域 [{box.x},{box.y} {box.width}x{box.height}] "
+                        f"-> 联动目标点: ({screen_x}, {screen_y}) (捕获: {frame_width}x{frame_height}, 客户区: {client_size[0]}x{client_size[1]})",
                         tmpl_detail,
                     )
 

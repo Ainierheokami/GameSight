@@ -87,3 +87,34 @@ def test_foreground_noops_when_target_is_already_active(monkeypatch) -> None:
     monkeypatch.setattr(script_runner.ctypes, "windll", fake_windll)
 
     assert script_runner._bring_to_foreground(15470942) is True
+
+
+def test_capture_point_scales_to_live_client_size_after_display_change(monkeypatch) -> None:
+    class ResizedWindowUser32:
+        def GetClientRect(self, _hwnd, rect_ptr) -> bool:
+            rect = rect_ptr._obj
+            rect.left, rect.top, rect.right, rect.bottom = 0, 0, 1536, 864
+            return True
+
+        def ClientToScreen(self, _hwnd, point_ptr) -> bool:
+            point = point_ptr._obj
+            point.x += -1536
+            point.y += 100
+            return True
+
+    monkeypatch.setattr(
+        script_runner.ctypes,
+        "windll",
+        SimpleNamespace(user32=ResizedWindowUser32()),
+    )
+
+    screen_x, screen_y, client_size = script_runner._capture_point_to_screen(
+        123,
+        960,
+        540,
+        1920,
+        1080,
+    )
+
+    assert (screen_x, screen_y) == (-768, 532)
+    assert client_size == (1536, 864)
