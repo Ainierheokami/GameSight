@@ -3,9 +3,12 @@ import contextlib
 import io
 import json
 import threading
+import time
 import urllib.error
 import urllib.request
 from types import SimpleNamespace
+
+import pytest
 
 from gamesight import mcp_artifacts, mcp_server
 from gamesight.core.logging_service import LogEntry
@@ -191,6 +194,158 @@ def test_start_run_spawns_background_thread(monkeypatch) -> None:
     assert result["step_count"] == 2
     assert runner.wait_called()
     assert runner.ran == [script]
+
+
+def _seed_run(monkeypatch, target: str = "demo-script", kind: str = "script", queued_at: float | None = None) -> str:
+    monkeypatch.setattr(mcp_server, "_RUN_HISTORY", {})
+    monkeypatch.setattr(mcp_server, "_RUN_ORDER", [])
+    run_id = mcp_server._new_run_id(target)
+    mcp_server._remember_run(
+        run_id,
+        {
+            "kind": kind,
+            "target_id": target,
+            "target_name": "示例脚本",
+            "queued_at": time.time() if queued_at is None else queued_at,
+            "log_since_id": 0,
+            "result": None,
+        },
+    )
+    return run_id
+
+
+def test_start_run_returns_async_continuation_and_keeps_legacy_fields(monkeypatch) -> None:
+    script = ScriptProfile("demo-script", "demo", "示例脚本", "", True, ("a",))
+    _registry(monkeypatch, scripts=[script])
+    runner = FakeRunner()
+    monkeypatch.setattr(mcp_server, "script_runner", runner)
+    monkeypatch.setattr(mcp_server, "log_service", FakeLogService())
+
+    result = mcp_server.start_run("demo-script")
+    continuation = result["async_continuation"]
+
+    assert {"started", "run_id", "kind", "target_id", "name", "step_count"} <= set(result)
+    assert result["state"] == "submitted"
+    assert continuation["state"] == "submitted"
+    assert continuation["terminal"] is False
+    assert continuation["poll_tool"] == "get_run_result"
+    assert continuation["poll_args"]["run_id"] == result["run_id"]
+    assert continuation["poll_args"]["wait_seconds"] >= 10
+    assert continuation["retry_after"] >= 1
+    assert continuation["poll_key"] == f"gamesight-run:{result['run_id']}"
+
+
+def test_get_run_result_running_async_continuation(monkeypatch) -> None:
+    script = ScriptProfile("demo-script", "demo", "示例脚本", "", True, ("a",))
+    _registry(monkeypatch, scripts=[script])
+    runner = FakeRunner()
+    monkeypatch.setattr(mcp_server, "script_runner", runner)
+    monkeypatch.setattr(mcp_server, "log_service", FakeLogService())
+    started = mcp_server.start_run("demo-script")
+    runner.status = ExecutionStatus(
+        target_id="demo-script",
+        is_running=True,
+        status="running",
+        total_steps=4,
+        current_step_index=2,
+        current_step_hint="点击开始",
+        elapsed_seconds=6.5,
+    )
+
+    result = mcp_server.get_run_result(started["run_id"])
+    continuation = result["async_continuation"]
+
+    assert {
+        "run_id",
+        "kind",
+        "target_id",
+        "target_name",
+        "state",
+        "paused",
+        "total_steps",
+        "step_index",
+        "step_hint",
+        "elapsed_seconds",
+    } <= set(result)
+    assert result["state"] == "running"
+    assert continuation["terminal"] is False
+    assert continuation["poll_tool"] == "get_run_result"
+    assert continuation["poll_args"]["run_id"] == started["run_id"]
+    assert continuation["retry_after"] >= 1
+    assert continuation["poll_key"] == f"gamesight-run:{started['run_id']}"
+
+
+def test_get_run_result_grace_period_still_offers_polling(monkeypatch) -> None:
+    _registry(monkeypatch)
+    runner = FakeRunner()
+    monkeypatch.setattr(mcp_server, "script_runner", runner)
+    run_id = _seed_run(monkeypatch)
+
+    result = mcp_server.get_run_result(run_id)
+
+    assert result["state"] == "running"
+    continuation = result["async_continuation"]
+    assert continuation["terminal"] is False
+    assert continuation["poll_tool"] == "get_run_result"
+    assert continuation["poll_args"]["run_id"] == run_id
+    assert continuation["poll_key"] == f"gamesight-run:{run_id}"
+
+
+@pytest.mark.parametrize(
+    ("status_name", "canonical"),
+    [("completed", "succeeded"), ("failed", "failed"), ("stopped", "cancelled")],
+)
+def test_get_run_result_terminal_async_continuation(monkeypatch, tmp_path, status_name, canonical) -> None:
+    script = ScriptProfile("demo-script", "demo", "示例脚本", "", True, ("a",))
+    _registry(monkeypatch, scripts=[script])
+    runner = FakeRunner()
+    monkeypatch.setattr(mcp_server, "script_runner", runner)
+    monkeypatch.setattr(mcp_server, "log_service", FakeLogService())
+    monkeypatch.setattr(mcp_server, "_capture_error_snapshot", lambda manager: None)
+    fake_artifacts = SimpleNamespace(
+        save_run_artifacts=lambda run_id, **kwargs: {"directory": str(tmp_path / run_id), "files": {}},
+        artifact_base_url=lambda: "http://127.0.0.1:9",
+    )
+    monkeypatch.setattr(mcp_server, "mcp_artifacts", fake_artifacts)
+    run_id = _seed_run(monkeypatch)
+    runner.status = ExecutionStatus(
+        target_id="demo-script",
+        is_running=False,
+        status=status_name,
+        error_message=None,
+        total_steps=3,
+        current_step_index=3,
+        elapsed_seconds=9.9,
+    )
+
+    result = mcp_server.get_run_result(run_id, wait_seconds=0)
+    continuation = result["async_continuation"]
+
+    assert result["run_id"] == run_id
+    assert result["state"] == status_name
+    assert result["success"] == (status_name == "completed")
+    assert continuation == {
+        "state": canonical,
+        "terminal": True,
+        "poll_key": f"gamesight-run:{run_id}",
+    }
+    assert "poll_tool" not in continuation and "poll_args" not in continuation
+
+
+def test_get_run_result_stale_maps_to_failed_terminal(monkeypatch) -> None:
+    _registry(monkeypatch)
+    monkeypatch.setattr(mcp_server, "script_runner", FakeRunner())
+    run_id = _seed_run(monkeypatch, queued_at=time.time() - 3600)
+
+    result = mcp_server.get_run_result(run_id)
+    continuation = result["async_continuation"]
+
+    assert result["state"] == "stale"
+    assert result["success"] is False
+    assert continuation["state"] == "failed"
+    assert continuation["terminal"] is True
+    assert continuation["poll_key"] == f"gamesight-run:{run_id}"
+    assert "poll_tool" not in continuation
 
 
 def test_execution_logs_do_not_contaminate_mcp_stdout() -> None:

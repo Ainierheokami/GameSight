@@ -31,15 +31,27 @@ mcp = FastMCP(
         "target_id (not runnable_id, task_id, game_id, or a user/account id). start_run(target_id) accepts "
         "exactly those ids - never a game, device, window, or process name; there is no device or "
         "capture-source selection tool because every run automatically attaches to the game window "
-        "configured on its script/task profile (field game_id). After starting, poll get_run_result to "
-        "receive success/failure plus screenshot and execution-log URLs served from 127.0.0.1 only. "
-        "Keyboard/mouse injection and window manipulation are intentionally not exposed."
+        "configured on its script/task profile (field game_id). After starting a run you MUST drive polling "
+        "from the returned async_continuation object instead of guessing: call its poll_tool with poll_args "
+        "(pass the wait_seconds value to use long polling), wait at least retry_after between calls, and stop "
+        "as soon as async_continuation.terminal is true - never tight-loop get_run_result. Poll results carry "
+        "success/failure plus screenshot and execution-log URLs served from 127.0.0.1 only. Keyboard/mouse "
+        "injection and window manipulation are intentionally not exposed."
     ),
 )
 
 _TERMINAL_STATES = {"completed", "failed", "stopped"}
 _START_GRACE_SECONDS = 5.0
 _MAX_RUN_HISTORY = 20
+_POLL_TOOL = "get_run_result"
+_POLL_WAIT_SECONDS = 30.0
+_POLL_RETRY_AFTER_SECONDS = 5.0
+_CANONICAL_TERMINAL_STATES = {
+    "completed": "succeeded",
+    "failed": "failed",
+    "stopped": "cancelled",
+    "stale": "failed",
+}
 
 _RUN_HISTORY: dict[str, dict[str, object]] = {}
 _RUN_ORDER: list[str] = []
@@ -61,6 +73,25 @@ def _remember_run(run_id: str, meta: dict[str, object]) -> None:
 def _new_run_id(target_id: str) -> str:
     clean = re.sub(r"[^A-Za-z0-9_.-]", "-", target_id.strip())[:40].strip("-.") or "run"
     return f"{clean}-{datetime.now().strftime('%Y%m%d-%H%M%S')}"
+
+
+def _async_continuation(state: str, run_id: str, *, terminal: bool) -> dict[str, object]:
+    """Build the Foxran async_continuation block for a run observation.
+
+    Non-terminal states point clients at :func:`get_run_result` with long-poll
+    ``poll_args`` plus a ``retry_after`` floor; terminal states normalize to
+    canonical states (succeeded/failed/cancelled) and omit polling hints.
+    """
+    payload: dict[str, object] = {
+        "state": _CANONICAL_TERMINAL_STATES.get(state, state) if terminal else state,
+        "terminal": terminal,
+        "poll_key": f"gamesight-run:{run_id}",
+    }
+    if not terminal:
+        payload["poll_tool"] = _POLL_TOOL
+        payload["poll_args"] = {"run_id": run_id, "wait_seconds": _POLL_WAIT_SECONDS}
+        payload["retry_after"] = _POLL_RETRY_AFTER_SECONDS
+    return payload
 
 
 @mcp.tool()
@@ -114,7 +145,12 @@ def start_run(
         Field(description="Exact scripts[].id or tasks[].id returned by list_runnables (for example starrail_task_01)."),
     ],
 ) -> dict[str, object]:
-    """Start a script or task by id; fails when another execution is already active."""
+    """Start a script or task by id; fails when another execution is already active.
+
+    Returns state="submitted" plus an async_continuation block: follow its
+    poll_tool/poll_args and retry_after to poll get_run_result (long-poll via
+    wait_seconds); do not tight-loop.
+    """
     profile_registry.ensure_defaults()
     target_id = target_id.strip()
     script = next((item for item in profile_registry.scripts() if item.id == target_id), None)
@@ -157,7 +193,16 @@ def start_run(
         mapping = {item.id: item for item in profile_registry.scripts()}
         threading.Thread(target=script_runner.run_task, args=(task, mapping), name=f"mcp-run-{target_id}", daemon=True).start()
         extra = {"script_count": len(task.scripts)}
-    return {"started": True, "run_id": run_id, "kind": kind, "target_id": target_id, "name": profile.name, **extra}
+    return {
+        "started": True,
+        "run_id": run_id,
+        "kind": kind,
+        "target_id": target_id,
+        "name": profile.name,
+        "state": "submitted",
+        **extra,
+        "async_continuation": _async_continuation("submitted", run_id, terminal=False),
+    }
 
 
 @mcp.tool()
@@ -173,7 +218,12 @@ def stop_run() -> dict[str, object]:
 
 @mcp.tool()
 def get_run_result(run_id: str = "", wait_seconds: float = 0) -> dict[str, object]:
-    """Fetch a run outcome (default: latest run). Waits up to wait_seconds (capped at 120) for completion."""
+    """Fetch a run outcome (default: latest run). Waits up to wait_seconds (capped at 120) for completion.
+
+    While state is running the response carries async_continuation pointing back
+    at this tool: poll again using its poll_args and honor retry_after instead of
+    tight-looping. Once terminal is true, stop polling.
+    """
     key = run_id.strip() or (_RUN_ORDER[-1] if _RUN_ORDER else "")
     if not key:
         raise ValueError("No run has been started yet; call start_run first.")
@@ -212,13 +262,19 @@ def _observe(run_id: str) -> dict[str, object]:
             "step_index": status.current_step_index,
             "step_hint": status.current_step_hint,
             "elapsed_seconds": status.elapsed_seconds,
+            "async_continuation": _async_continuation("running", run_id, terminal=False),
         }
     if matched and status.status in _TERMINAL_STATES:
         built = _build_terminal_result(run_id, meta, status)
         meta["result"] = built
         return built
     if time.time() - float(meta["queued_at"]) <= _START_GRACE_SECONDS:
-        return {**base, "state": "running", "note": "等待执行线程启动"}
+        return {
+            **base,
+            "state": "running",
+            "note": "等待执行线程启动",
+            "async_continuation": _async_continuation("running", run_id, terminal=False),
+        }
     return {
         **base,
         "state": "stale",
@@ -227,6 +283,7 @@ def _observe(run_id: str) -> dict[str, object]:
             f"运行记录已失效（当前执行器状态: {status.status}/{status.target_id or 'idle'}），"
             "该运行可能已被 WebUI 等其他入口的执行覆盖。"
         ),
+        "async_continuation": _async_continuation("stale", run_id, terminal=True),
     }
 
 
@@ -269,6 +326,7 @@ def _build_terminal_result(run_id: str, meta: dict[str, object], status: Executi
         "target_id": meta["target_id"],
         "target_name": meta["target_name"],
         **payload,
+        "async_continuation": _async_continuation(status.status, run_id, terminal=True),
     }
 
 
