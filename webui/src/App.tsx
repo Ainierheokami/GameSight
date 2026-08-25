@@ -189,28 +189,28 @@ const stepTemplates = [
     id: "foreground_window",
     category: "窗口与流程",
     hint: "🎯 聚焦前台窗口",
-    fields: [["process_name", "进程名(可选)", "留空自动查找并聚焦所属游戏窗口"]],
+    fields: [["process_name", "进程名(可选)", "留空自动聚焦所属游戏主窗口"]],
   },
   {
     id: "wait_window",
     category: "窗口与流程",
     hint: "⏳ 等待窗口就绪",
-    fields: [["process_name", "目标进程名", "留空自动等待所属游戏窗口就绪"], ["timeout_seconds", "超时（秒）", "留空为持续无限等待直至就绪"]],
+    fields: [["process_name", "目标进程名", "留空自动等待所属游戏窗口就绪"], ["timeout_seconds", "超时秒数", "60 (留空为持续无限等待直至就绪)"]],
   },
   {
     id: "sleep",
     category: "窗口与流程",
     hint: "⏱ 延时等待",
-    fields: [["seconds", "等待秒数", "1.0"]],
+    fields: [["seconds", "等待秒数", "1.0 (留空默认1.0秒)"]],
   },
   {
     id: "launch_process",
     category: "窗口与流程",
     hint: "🚀 启动外部程序 (支持已运行时自动跳过)",
     fields: [
-      ["executable", "程序路径", "留空自动使用所属游戏启动配置"],
-      ["args", "启动参数", "留空使用所属游戏参数"],
-      ["cwd", "工作目录", "留空自动使用程序目录"],
+      ["executable", "程序路径", "留空自动使用所属游戏配置路径"],
+      ["args", "启动参数", "留空自动使用所属游戏配置参数"],
+      ["cwd", "工作目录", "留空自动使用程序所在目录"],
       ["skip_if_running", "已运行时跳过", "true"],
     ],
   },
@@ -218,7 +218,7 @@ const stepTemplates = [
     id: "check_process",
     category: "窗口与流程",
     hint: "🔍 检查进程运行状态",
-    fields: [["process_name", "进程名(可选)", "留空自动检查所属游戏"]],
+    fields: [["process_name", "进程名(可选)", "留空自动检查所属游戏主进程"]],
   },
   {
     id: "kill_process",
@@ -228,20 +228,20 @@ const stepTemplates = [
       ["process_name", "进程名(可选)", "留空自动关闭所属游戏进程"],
       ["force", "是否强制终止", "true"],
       ["tree", "结束进程树", "true"],
-      ["wait_seconds", "关闭后等待(秒)", "2.0"],
+      ["wait_seconds", "关闭后等待(秒)", "2.0 (留空默认等待2.0秒)"],
     ],
   },
   {
     id: "close_window",
     category: "窗口与流程",
     hint: "🚪 关闭目标窗口 (WM_CLOSE)",
-    fields: [["process_name", "进程名(可选)", "留空自动关闭所属游戏窗口"]],
+    fields: [["process_name", "进程名(可选)", "留空自动关闭所属游戏主窗口"]],
   },
   {
     id: "capture_and_verify",
     category: "窗口与流程",
     hint: "📸 画面校验记录点",
-    fields: [["tag", "校验标签(可选)", "checkpoint_1"]],
+    fields: [["tag", "校验标签(可选)", "留空自动生成记录点标签"]],
   },
 
   // 叠加层与画面捕获
@@ -281,7 +281,7 @@ const stepTemplates = [
     id: "press_scan_codes",
     category: "键盘交互",
     hint: "🔘 敲击单个按键",
-    fields: [["scan_code", "按键名或扫描码", "例如 Enter, Escape, Space, Tab"]],
+    fields: [["scan_code", "按键名或扫描码", "例如 Enter, Esc, Space, Tab"]],
   },
   {
     id: "input_key_down",
@@ -301,13 +301,13 @@ const stepTemplates = [
     id: "click",
     category: "鼠标交互",
     hint: "🖱️ 鼠标点击坐标",
-    fields: [["x", "X 坐标", "0"], ["y", "Y 坐标", "0"], ["button", "按键(left/right/middle)", "left"]],
+    fields: [["x", "X 坐标", "0 (留空默认为0)"], ["y", "Y 坐标", "0 (留空默认为0)"], ["button", "按键(left/right/middle)", "left"]],
   },
   {
     id: "input_move",
     category: "鼠标交互",
     hint: "📍 鼠标移动坐标",
-    fields: [["x", "目标 X 坐标", "0"], ["y", "目标 Y 坐标", "0"]],
+    fields: [["x", "目标 X 坐标", "0 (留空默认为0)"], ["y", "目标 Y 坐标", "0 (留空默认为0)"]],
   },
   {
     id: "input_mouse_down",
@@ -325,7 +325,7 @@ const stepTemplates = [
     id: "input_scroll",
     category: "鼠标交互",
     hint: "🔄 鼠标滚轮滚动",
-    fields: [["dx", "水平滚动", "0"], ["dy", "垂直滚动(正上负下)", "-1"]],
+    fields: [["dx", "水平滚动", "0 (留空默认不滚动)"], ["dy", "垂直滚动(正上负下)", "-1 (留空默认向下滚1格)"]],
   },
 
   // 图像识别与 OCR
@@ -334,13 +334,13 @@ const stepTemplates = [
     category: "图像与识别",
     hint: "🖼️ 图像素材匹配",
     fields: [
-      ["path", "识别素材", "从游戏素材库选择"],
-      ["confidence", "相似度阈值", "0.85"],
+      ["path", "识别素材", "从游戏素材库选择图片路径"],
+      ["confidence", "相似度阈值", "0.85 (留空默认0.85)"],
       ["action", "命中子动作", "click"],
       ["anchor", "目标对齐锚点", "center"],
-      ["offset_x", "X偏移(px)", "0"],
-      ["offset_y", "Y偏移(px)", "0"],
-      ["timeout_seconds", "等待超时(秒)", "留空为单次即时检查"],
+      ["offset_x", "X偏移(px)", "0 (留空默认无偏移)"],
+      ["offset_y", "Y偏移(px)", "0 (留空默认无偏移)"],
+      ["timeout_seconds", "等待超时(秒)", "0 (留空为单次即时检查，不额外等待)"],
       ["on_failure", "失败处理策略", "abort"],
     ],
   },
@@ -348,7 +348,7 @@ const stepTemplates = [
     id: "wait_ocr",
     category: "图像与识别",
     hint: "🔤 OCR 文字识别等待",
-    fields: [["text", "目标文字", "例如 领取奖励"], ["timeout_seconds", "超时（秒）", "10"]],
+    fields: [["text", "目标文字", "例如 领取奖励"], ["timeout_seconds", "超时秒数", "10 (留空默认10秒)"], ["on_failure", "失败处理策略", "abort"]],
   },
 
   // 流程控制与子脚本
@@ -356,7 +356,7 @@ const stepTemplates = [
     id: "run_script",
     category: "流程控制",
     hint: "🔄 嵌套调用子脚本",
-    fields: [["script_id", "目标子脚本", "选择已有的原子脚本"]],
+    fields: [["script_id", "目标子脚本", "选择要调用的原子脚本"], ["on_failure", "失败处理策略", "abort"]],
   },
   {
     id: "loop",
@@ -364,8 +364,9 @@ const stepTemplates = [
     hint: "🔁 循环执行脚本",
     fields: [
       ["script_id", "目标子脚本", "选择要循环调用的脚本"],
-      ["count", "循环次数", "3"],
-      ["interval_seconds", "每次间隔(秒)", "0.5"],
+      ["count", "循环次数", "3 (留空默认循环3次)"],
+      ["interval_seconds", "每次间隔(秒)", "0.5 (留空默认间隔0.5秒)"],
+      ["on_failure", "失败处理策略", "abort"],
     ],
   },
   {
@@ -374,8 +375,8 @@ const stepTemplates = [
     hint: "🔀 图像条件分支 (存在则执行)",
     fields: [
       ["path", "识别素材", "games/<游戏>/assets/button.png"],
-      ["confidence", "相似度阈值", "0.85"],
-      ["timeout", "等待超时(秒)", "0"],
+      ["confidence", "相似度阈值", "0.85 (留空默认0.85)"],
+      ["timeout", "等待超时(秒)", "0 (留空为单帧即时检查)"],
       ["on_failure", "未满足失败策略", "continue"],
       ["then_script", "命中执行脚本", "选择素材命中时执行的脚本"],
       ["else_script", "未命中执行(可选)", "留空则不执行额外动作"],
@@ -387,8 +388,8 @@ const stepTemplates = [
     hint: "🔀 图像反向分支 (不存在则执行)",
     fields: [
       ["path", "识别素材", "games/<游戏>/assets/button.png"],
-      ["confidence", "相似度阈值", "0.85"],
-      ["timeout", "等待超时(秒)", "0"],
+      ["confidence", "相似度阈值", "0.85 (留空默认0.85)"],
+      ["timeout", "等待超时(秒)", "0 (留空为单帧即时检查)"],
       ["on_failure", "未满足失败策略", "continue"],
       ["then_script", "未命中执行脚本", "选择素材不存在时执行的脚本"],
       ["else_script", "命中执行(可选)", "留空则不执行额外动作"],
@@ -400,12 +401,12 @@ const stepTemplates = [
     hint: "🔄 图像条件循环 (存在时持续循环)",
     fields: [
       ["path", "识别素材", "games/<游戏>/assets/button.png"],
-      ["confidence", "相似度阈值", "0.85"],
-      ["timeout", "循环超时(秒)", "60"],
+      ["confidence", "相似度阈值", "0.85 (留空默认0.85)"],
+      ["timeout", "循环超时(秒)", "60 (留空默认最大超时60秒)"],
       ["on_failure", "超时失败策略", "continue"],
       ["script_id", "循环执行脚本", "选择每次循环调用的脚本"],
-      ["max_iterations", "最大保底次数", "20"],
-      ["interval_seconds", "检查间隔(秒)", "1.0"],
+      ["max_iterations", "最大保底次数", "20 (留空默认最大保底20次)"],
+      ["interval_seconds", "检查间隔(秒)", "1.0 (留空默认检查间隔1.0秒)"],
     ],
   },
   {
@@ -414,12 +415,12 @@ const stepTemplates = [
     hint: "🔄 图像反向循环 (直到出现才停止)",
     fields: [
       ["path", "识别素材", "games/<游戏>/assets/button.png"],
-      ["confidence", "相似度阈值", "0.85"],
-      ["timeout", "循环超时(秒)", "60"],
+      ["confidence", "相似度阈值", "0.85 (留空默认0.85)"],
+      ["timeout", "循环超时(秒)", "60 (留空默认最大超时60秒)"],
       ["on_failure", "超时失败策略", "continue"],
       ["script_id", "循环执行脚本", "选择每次循环调用的脚本"],
-      ["max_iterations", "最大保底次数", "20"],
-      ["interval_seconds", "检查间隔(秒)", "1.0"],
+      ["max_iterations", "最大保底次数", "20 (留空默认最大保底20次)"],
+      ["interval_seconds", "检查间隔(秒)", "1.0 (留空默认检查间隔1.0秒)"],
     ],
   },
 
@@ -444,12 +445,41 @@ const stepTemplates = [
   },
 ];
 
+const defaultStepParamValues: Record<string, Record<string, string>> = {
+  wait_window: { timeout_seconds: "60" },
+  sleep: { seconds: "1.0" },
+  launch_process: { skip_if_running: "true" },
+  kill_process: { force: "true", tree: "true", wait_seconds: "2.0" },
+  find_template: { confidence: "0.85", action: "click", anchor: "center", offset_x: "0", offset_y: "0", timeout_seconds: "0", on_failure: "abort" },
+  wait_ocr: { timeout_seconds: "10", on_failure: "abort" },
+  run_script: { on_failure: "abort" },
+  loop: { count: "3", interval_seconds: "0.5", on_failure: "abort" },
+  if_template: { confidence: "0.85", timeout: "0", on_failure: "continue" },
+  if_not_template: { confidence: "0.85", timeout: "0", on_failure: "continue" },
+  while_template: { confidence: "0.85", timeout: "60", on_failure: "continue", max_iterations: "20", interval_seconds: "1.0" },
+  while_not_template: { confidence: "0.85", timeout: "60", on_failure: "continue", max_iterations: "20", interval_seconds: "1.0" },
+  click: { x: "0", y: "0", button: "left" },
+  input_move: { x: "0", y: "0" },
+  input_mouse_down: { button: "left" },
+  input_mouse_up: { button: "left" },
+  input_scroll: { dx: "0", dy: "-1" },
+};
+
 const stepTemplate = (kind: string) => stepTemplates.find((item) => item.id === kind) || stepTemplates.at(-1)!;
-const newStep = (kind = "wait_window"): Step => ({
-  id: `${Date.now()}-${Math.random()}`,
-  kind,
-  params: Object.fromEntries(stepTemplate(kind).fields.map(([name]) => [name, ""])),
-});
+const newStep = (kind = "wait_window"): Step => {
+  const tpl = stepTemplate(kind);
+  const defaults = defaultStepParamValues[kind] || {};
+  const params: Record<string, string> = {};
+  for (const [name] of tpl.fields) {
+    params[name] = defaults[name] !== undefined ? defaults[name] : "";
+  }
+  return {
+    id: `${Date.now()}-${Math.random()}`,
+    kind,
+    params,
+  };
+};
+
 const decodeStep = (value: string): Step => {
   const trimmed = value.trim();
   const match = trimmed.match(/^(\w+)(?:\((.*)\))?$/);
@@ -485,7 +515,7 @@ const decodeStep = (value: string): Step => {
   }
   return step;
 };
-const numericStepFields = new Set(["x", "y", "dx", "dy", "offset_x", "offset_y", "scan_code", "confidence", "timeout_seconds", "seconds", "count", "interval_seconds", "max_iterations"]);
+const numericStepFields = new Set(["x", "y", "dx", "dy", "offset_x", "offset_y", "scan_code", "confidence", "timeout_seconds", "timeout", "seconds", "count", "interval_seconds", "max_iterations"]);
 const noArgStepKinds = new Set(["foreground_window", "capture_and_verify", "preview_frame", "attach_hud", "detach_hud", "bind_capture", "check_process"]);
 const encodeStep = (step: Step): string => {
   if (step.kind === "custom") return step.params.expression || "";
