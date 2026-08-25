@@ -3001,25 +3001,27 @@ textarea {
 /* 批量操作全局固定悬浮胶囊栏 (Fixed Floating Action Island) */
 .selection-action-bar {
   position: fixed !important;
-  top: 24px !important;
+  top: 20px !important;
   left: 50% !important;
   transform: translateX(-50%) !important;
   z-index: 9999 !important;
   display: flex !important;
   align-items: center !important;
   justify-content: space-between !important;
-  gap: 18px !important;
-  padding: 10px 24px !important;
-  min-width: 580px;
-  max-width: 90vw;
-  background: rgba(15, 23, 42, 0.92) !important;
-  backdrop-filter: blur(24px) saturate(200%) !important;
-  -webkit-backdrop-filter: blur(24px) saturate(200%) !important;
+  gap: 20px !important;
+  padding: 8px 20px !important;
+  width: max-content !important;
+  min-width: 520px !important;
+  max-width: min(94vw, 880px) !important;
+  background: rgba(15, 23, 42, 0.96) !important;
+  backdrop-filter: blur(28px) saturate(200%) !important;
+  -webkit-backdrop-filter: blur(28px) saturate(200%) !important;
   border: 1px solid rgba(56, 189, 248, 0.85) !important;
   border-radius: 999px !important;
-  box-shadow: 0 16px 48px rgba(0, 0, 0, 0.7), 0 0 28px rgba(56, 189, 248, 0.35) !important;
+  box-shadow: 0 16px 48px rgba(0, 0, 0, 0.75), 0 0 28px rgba(56, 189, 248, 0.35) !important;
   animation: floating-island-drop 0.22s cubic-bezier(0.16, 1, 0.3, 1) !important;
-  user-select: none;
+  user-select: none !important;
+  white-space: nowrap !important;
 }
 
 @keyframes floating-island-drop {
@@ -3034,30 +3036,39 @@ textarea {
 }
 
 .selection-info {
-  display: flex;
-  align-items: center;
-  gap: 8px;
+  display: flex !important;
+  align-items: center !important;
+  gap: 10px !important;
+  flex-shrink: 0 !important;
+  white-space: nowrap !important;
 }
 
 .selection-count {
-  font-size: 13px;
-  color: #f1f5f9;
+  font-size: 13px !important;
+  color: #f1f5f9 !important;
+  white-space: nowrap !important;
+  flex-shrink: 0 !important;
 }
 
 .selection-count strong {
-  color: #38bdf8;
-  font-size: 14px;
+  color: #38bdf8 !important;
+  font-size: 14px !important;
+  font-weight: 700 !important;
 }
 
 .selection-tip {
-  font-size: 11px;
-  color: #94a3b8;
+  font-size: 11.5px !important;
+  color: #94a3b8 !important;
+  white-space: nowrap !important;
+  flex-shrink: 0 !important;
 }
 
 .selection-actions {
-  display: flex;
-  align-items: center;
-  gap: 8px;
+  display: flex !important;
+  align-items: center !important;
+  gap: 8px !important;
+  flex-shrink: 0 !important;
+  white-space: nowrap !important;
 }
 
 .selection-actions .btn-sm {
