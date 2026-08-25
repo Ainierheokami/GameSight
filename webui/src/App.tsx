@@ -376,6 +376,7 @@ const stepTemplates = [
       ["path", "识别素材", "games/<游戏>/assets/button.png"],
       ["confidence", "相似度阈值", "0.85"],
       ["timeout", "等待超时(秒)", "0"],
+      ["on_failure", "未满足失败策略", "continue"],
       ["then_script", "命中执行脚本", "选择素材命中时执行的脚本"],
       ["else_script", "未命中执行(可选)", "留空则不执行额外动作"],
     ],
@@ -388,6 +389,7 @@ const stepTemplates = [
       ["path", "识别素材", "games/<游戏>/assets/button.png"],
       ["confidence", "相似度阈值", "0.85"],
       ["timeout", "等待超时(秒)", "0"],
+      ["on_failure", "未满足失败策略", "continue"],
       ["then_script", "未命中执行脚本", "选择素材不存在时执行的脚本"],
       ["else_script", "命中执行(可选)", "留空则不执行额外动作"],
     ],
@@ -400,6 +402,7 @@ const stepTemplates = [
       ["path", "识别素材", "games/<游戏>/assets/button.png"],
       ["confidence", "相似度阈值", "0.85"],
       ["timeout", "循环超时(秒)", "60"],
+      ["on_failure", "超时失败策略", "continue"],
       ["script_id", "循环执行脚本", "选择每次循环调用的脚本"],
       ["max_iterations", "最大保底次数", "20"],
       ["interval_seconds", "检查间隔(秒)", "1.0"],
@@ -413,6 +416,7 @@ const stepTemplates = [
       ["path", "识别素材", "games/<游戏>/assets/button.png"],
       ["confidence", "相似度阈值", "0.85"],
       ["timeout", "循环超时(秒)", "60"],
+      ["on_failure", "超时失败策略", "continue"],
       ["script_id", "循环执行脚本", "选择每次循环调用的脚本"],
       ["max_iterations", "最大保底次数", "20"],
       ["interval_seconds", "检查间隔(秒)", "1.0"],
@@ -2983,12 +2987,13 @@ export default function App() {
                                   </label>
                                 );
                               }
-                              if (step.kind === "find_template" && key === "on_failure") {
+                              if (key === "on_failure") {
+                                const defaultVal = (step.kind.startsWith("if_") || step.kind.startsWith("while_")) ? "continue" : "abort";
                                 return (
                                   <label key={key}>
-                                    <span>失败策略</span>
+                                    <span>{label || "失败策略"}</span>
                                     <select
-                                      value={step.params.on_failure || "abort"}
+                                      value={step.params.on_failure || defaultVal}
                                       onChange={(event) =>
                                         setScript({
                                           ...script,
@@ -2998,8 +3003,19 @@ export default function App() {
                                         })
                                       }
                                     >
-                                      <option value="abort">🛑 中断任务并报错 (默认)</option>
-                                      <option value="skip">⏭️ 跳过此步骤 (继续向下执行)</option>
+                                      {defaultVal === "continue" ? (
+                                        <>
+                                          <option value="continue">⏩ 正常继续 (执行分支或继续下一步)</option>
+                                          <option value="skip_script">⏭️ 跳过本脚本 (提前结束本脚本，继续后续脚本)</option>
+                                          <option value="abort">🛑 中断任务并报错</option>
+                                        </>
+                                      ) : (
+                                        <>
+                                          <option value="abort">🛑 中断任务并报错 (默认)</option>
+                                          <option value="skip">⏭️ 跳过此动作 (继续执行下一步)</option>
+                                          <option value="skip_script">⏩ 跳过本脚本 (提前结束本脚本，继续后续脚本)</option>
+                                        </>
+                                      )}
                                     </select>
                                   </label>
                                 );

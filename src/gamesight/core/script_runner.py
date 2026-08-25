@@ -61,6 +61,14 @@ import threading
 from dataclasses import asdict, dataclass
 
 
+class SkipScriptException(Exception):
+    """跳过当前脚本剩余步骤，提前正常结束本脚本执行（用于任务流水线中继续执行后续子脚本）。"""
+
+    def __init__(self, reason: str = "") -> None:
+        super().__init__(reason)
+        self.reason = reason
+
+
 @dataclass
 class ExecutionStatus:
     is_running: bool = False
@@ -1090,6 +1098,9 @@ class ScriptRunner:
 
             candidate_p = _resolve_template_path(raw_path, game=game, profile_registry=self._profile_registry)
             if not candidate_p or not candidate_p.is_file():
+                if on_failure in {"skip_script", "exit_script", "abort_script"}:
+                    log_service.warn("SCRIPT", f"⚠️ 图像素材不存在「{raw_path}」，按失败策略【跳过本脚本】，提前结束本脚本执行。")
+                    raise SkipScriptException(f"素材文件不存在「{raw_path}」")
                 if on_failure in {"skip", "continue", "ignore"}:
                     log_service.warn("SCRIPT", f"⚠️ 图像素材不存在「{raw_path}」，按失败策略【跳过】继续执行后续步骤。")
                     return True
@@ -1190,10 +1201,17 @@ class ScriptRunner:
                             "game_id": getattr(game, "id", "") if game else "",
                             "error_screenshot": snapshot_b64,
                         }
+                        if on_failure in {"skip_script", "exit_script", "abort_script"}:
+                            log_service.warn(
+                                "SCRIPT",
+                                f"⚠️ 在 {timeout:.1f} 秒内未匹配到素材「{candidate_p.name}」，按失败策略【跳过本脚本】，提前结束当前脚本。",
+                                warn_detail,
+                            )
+                            raise SkipScriptException(f"找图超时「{candidate_p.name}」({timeout:.1f}s)")
                         if on_failure in {"skip", "continue", "ignore"}:
                             log_service.warn(
                                 "SCRIPT",
-                                f"⚠️ 在 {timeout:.1f} 秒内未匹配到素材「{candidate_p.name}」，按失败策略【跳过】继续执行后续步骤。",
+                                f"⚠️ 在 {timeout:.1f} 秒内未匹配到素材「{candidate_p.name}」，按失败策略【跳过本动作】继续执行后续步骤。",
                                 warn_detail,
                             )
                             return True
@@ -1207,10 +1225,17 @@ class ScriptRunner:
                         "game_id": getattr(game, "id", "") if game else "",
                         "error_screenshot": snapshot_b64,
                     }
+                    if on_failure in {"skip_script", "exit_script", "abort_script"}:
+                        log_service.warn(
+                            "SCRIPT",
+                            f"⚠️ 画面中未匹配到素材「{candidate_p.name}」，按失败策略【跳过本脚本】，提前结束当前脚本。",
+                            warn_detail,
+                        )
+                        raise SkipScriptException(f"未匹配到素材「{candidate_p.name}」")
                     if on_failure in {"skip", "continue", "ignore"}:
                         log_service.warn(
                             "SCRIPT",
-                            f"⚠️ 画面中未匹配到素材「{candidate_p.name}」，按失败策略【跳过】继续执行后续步骤。",
+                            f"⚠️ 画面中未匹配到素材「{candidate_p.name}」，按失败策略【跳过本动作】继续执行后续步骤。",
                             warn_detail,
                         )
                         return True
@@ -1322,6 +1347,11 @@ class ScriptRunner:
                 tmpl_detail,
             )
 
+            on_failure = params.get("on_failure", "continue").strip().lower()
+            if not condition_met and on_failure in {"skip_script", "exit_script", "abort_script"}:
+                log_service.warn("SCRIPT", f"🔀 条件判断 [{kind}] 未成立，按失败策略【跳过本脚本】，提前结束当前脚本。")
+                raise SkipScriptException(f"条件分支未成立 [{kind}]")
+
             chosen_script_id = then_script_id if condition_met else else_script_id
             if chosen_script_id:
                 if not self._profile_registry:
@@ -1377,6 +1407,10 @@ class ScriptRunner:
                 if evt.is_set():
                     return False
                 if timeout > 0.0 and (time.monotonic() - start_t) >= timeout:
+                    on_failure = params.get("on_failure", "continue").strip().lower()
+                    if on_failure in {"skip_script", "exit_script", "abort_script"}:
+                        log_service.warn("SCRIPT", f"🔄 循环超时 ({timeout:.1f}秒)，按失败策略【跳过本脚本】，提前结束当前脚本。")
+                        raise SkipScriptException(f"循环超时 ({timeout:.1f}s)")
                     log_service.warn("SCRIPT", f"🔄 循环超时: 已达最大超时限制 ({timeout:.1f}秒)，安全终止循环")
                     break
 
@@ -1490,6 +1524,11 @@ class ScriptRunner:
             log_service.debug("SCRIPT", f"[{idx:02d}/{len(script.steps):02d}] {step_expr}")
             try:
                 self.execute_step(step_expr, game=resolved_game, stop_event=evt)
+            except SkipScriptException as sse:
+                log_service.info("SCRIPT", f"⏩ 脚本「{script.name}」在步骤 [{idx}] 触发失败策略【跳过本脚本】: {sse.reason}")
+                if self._overlay:
+                    self._overlay.write(f"跳过脚本: {script.name}")
+                break
             except Exception as e:
                 err_text = str(e)
                 screenshot = _capture_error_snapshot(self._capture_manager)
