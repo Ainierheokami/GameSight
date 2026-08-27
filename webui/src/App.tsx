@@ -700,6 +700,45 @@ const normalizeImageUrl = (url: string | null | undefined): string => {
   return clean;
 };
 
+const getAssetDisplayInfo = (path: string | undefined, assets: Asset[], gameId: string) => {
+  if (!path || !path.trim()) {
+    return { name: "从素材库选择图片", url: "", hasImage: false };
+  }
+  const rawPath = path.trim();
+  const fileName = rawPath.split(/[/\\]/).pop() || rawPath;
+  const stemName = fileName.replace(/\.[^/.]+$/, "");
+  const cleanId = rawPath.startsWith("asset://") ? rawPath.slice("asset://".length).trim() : "";
+
+  const matched = assets.find((a) =>
+    a.path === rawPath ||
+    a.relative_path === rawPath ||
+    a.name === fileName ||
+    a.name === stemName ||
+    (cleanId && (a.name === cleanId || a.name === `${cleanId}.png` || a.path.includes(cleanId))) ||
+    a.path.endsWith(fileName) ||
+    a.path.includes(stemName)
+  );
+
+  if (matched) {
+    return {
+      name: matched.relative_path || matched.name,
+      url: matched.url,
+      hasImage: true,
+    };
+  }
+
+  const previewUrl = `/api/assets/preview?path=${encodeURIComponent(rawPath)}&game_id=${encodeURIComponent(gameId)}`;
+  const displayName = fileName.endsWith(".png") || fileName.endsWith(".jpg") || fileName.endsWith(".jpeg") || fileName.endsWith(".webp")
+    ? fileName
+    : `${fileName}.png`;
+
+  return {
+    name: displayName,
+    url: previewUrl,
+    hasImage: true,
+  };
+};
+
 export default function App() {
   const dragSourceId = useRef<string | null>(null);
   const macroState = useRef<MacroStatus["state"]>("idle");
@@ -1250,6 +1289,7 @@ export default function App() {
 
   const selectGame = (item: Game) => {
     setGame(item);
+    if (item?.id) void loadAssets(item.id);
     try {
       localStorage.setItem("gamesight_active_game_id", item.id);
     } catch {}
@@ -1257,6 +1297,8 @@ export default function App() {
 
   const selectScript = (item: Script) => {
     setScript(item);
+    const gid = item.scope === "game" ? item.game_id : games[0]?.id;
+    if (gid) void loadAssets(gid);
     try {
       localStorage.setItem("gamesight_active_script_id", item.id);
     } catch {}
@@ -1327,6 +1369,13 @@ export default function App() {
       const matchedTask = (savedTaskId && ts.tasks.find((t) => t.id === savedTaskId)) || ts.tasks[0];
       if (matchedTask) setTask(matchedTask);
 
+      const activeGid = (matchedScript && matchedScript.scope === "game" && matchedScript.game_id)
+        ? matchedScript.game_id
+        : (matchedGame?.id || gs.games[0]?.id);
+      if (activeGid) {
+        void loadAssets(activeGid);
+      }
+
       setNote("已同步本地配置与可见窗口。");
     } catch {
       setNote("本地服务不可用。");
@@ -1336,6 +1385,13 @@ export default function App() {
   useEffect(() => {
     void refresh();
   }, []);
+
+  useEffect(() => {
+    const targetGid = (script.scope === "game" && script.game_id) ? script.game_id : (game?.id || games[0]?.id);
+    if (targetGid && targetGid !== assetGameId) {
+      void loadAssets(targetGid);
+    }
+  }, [script.game_id, script.scope, game?.id, games]);
 
   useEffect(() => {
     let active = true;
@@ -2919,14 +2975,23 @@ export default function App() {
                             </label>
                             {stepTemplate(step.kind).fields.map(([key, label, placeholder]) => {
                               if (step.kind === "find_template" && key === "path" || (["if_template", "if_not_template", "while_template", "while_not_template"].includes(step.kind) && key === "path")) {
-                                const selectedAsset = assets.find((asset) => asset.path === step.params.path);
+                                const targetGameId = script.scope === "game" ? script.game_id : assetGameId || games[0]?.id || "";
+                                const assetInfo = getAssetDisplayInfo(step.params.path, assets, targetGameId);
                                 return (
                                   <label className="asset-step-field" key={key}>
                                     <span>{label}</span>
                                     <div className="asset-select-with-test">
                                       <button type="button" className="asset-select-button" onClick={() => void openAssetPicker(index)}>
-                                        {selectedAsset && <img src={selectedAsset.url} alt="" />}
-                                        <span>{selectedAsset?.relative_path || step.params.path || "从素材库选择图片"}</span>
+                                        {assetInfo.hasImage && assetInfo.url ? (
+                                          <img
+                                            src={assetInfo.url}
+                                            alt=""
+                                            onError={(e) => {
+                                              (e.currentTarget as HTMLElement).style.display = "none";
+                                            }}
+                                          />
+                                        ) : null}
+                                        <span>{assetInfo.name}</span>
                                         <b>选择</b>
                                       </button>
                                       <button
