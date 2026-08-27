@@ -989,9 +989,14 @@ export default function App() {
     try {
       localStorage.setItem("gamesight_active_view", targetView);
     } catch {}
+    window.scrollTo({ top: 0, left: 0, behavior: "instant" });
     if (targetView === "设置" && !assetGameId && games[0]) void loadAssets(games[0].id);
     if (targetView === "日志") void fetchLogs();
   };
+
+  useEffect(() => {
+    window.scrollTo({ top: 0, left: 0, behavior: "instant" });
+  }, [view, script.id, task.id]);
 
   const fetchLogs = async (overrideDate?: string) => {
     const targetDate = overrideDate !== undefined ? overrideDate : logDate;
