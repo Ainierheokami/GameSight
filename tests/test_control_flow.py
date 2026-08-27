@@ -108,3 +108,190 @@ def test_skip_script_failure_strategy(tmp_path: Path) -> None:
     success = runner.run_task(task, scripts_map=scripts_map)
     assert success is True
 
+
+def test_while_template_with_initial_wait(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    import numpy as np
+    from PIL import Image
+    from gamesight.vision.template import TemplateMatcher
+
+    paths = AppPaths.for_project(tmp_path)
+    registry = ProfileRegistry(paths=paths)
+    game = registry.upsert_game(GameProfile("test_game", "测试游戏"))
+
+    img_path = tmp_path / "btn.png"
+    Image.new("RGB", (10, 10), "white").save(img_path)
+
+    # Mock capture_screen 返回虚拟图像帧
+    monkeypatch.setattr("gamesight.core.capture.capture_screen", lambda: np.zeros((50, 50, 3), dtype=np.uint8))
+
+    executed_counts = []
+    registry.upsert_script(
+        ScriptProfile("sub_work", game.id, "子动作", steps=('sleep(seconds="0.01")',))
+    )
+
+    # 模拟匹配行为：前两次判定未命中，第三次命中；下一次判定（循环判定）未命中以退出
+    call_state = {"count": 0}
+    def mock_locate_detailed(self, frame, template_path, threshold=0.85):
+        call_state["count"] += 1
+        if call_state["count"] < 3:
+            return False, 0.3, None, None
+        elif call_state["count"] == 3:
+            return True, 0.95, None, (5, 5)
+        else:
+            return False, 0.3, None, None
+
+    monkeypatch.setattr(TemplateMatcher, "locate_detailed", mock_locate_detailed)
+
+    runner = ScriptRunner(profile_registry=registry)
+    orig_exec = runner.execute_step
+    def hooked_execute_step(step_expr, **kwargs):
+        if "sleep" in step_expr:
+            executed_counts.append(1)
+        return orig_exec(step_expr, **kwargs)
+    monkeypatch.setattr(runner, "execute_step", hooked_execute_step)
+
+    # 配置 initial_wait=1.0，在首轮等待中会从未命中变为命中，执行一次后退出
+    raw_p = img_path.as_posix()
+    while_script = registry.upsert_script(
+        ScriptProfile(
+            "while_flow",
+            game.id,
+            "条件循环流",
+            steps=(
+                f'while_template(path="{raw_p}", initial_wait=1.0, script_id="sub_work", max_iterations=5, interval_seconds=0.01)',
+            ),
+        )
+    )
+
+    assert runner.run_script(while_script, game=game) is True
+    assert len(executed_counts) == 1
+
+
+def test_while_template_initial_wait_timeout_skip(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    import numpy as np
+    from PIL import Image
+    from gamesight.vision.template import TemplateMatcher
+
+    paths = AppPaths.for_project(tmp_path)
+    registry = ProfileRegistry(paths=paths)
+    game = registry.upsert_game(GameProfile("test_game", "测试游戏"))
+
+    img_path = tmp_path / "btn.png"
+    Image.new("RGB", (10, 10), "white").save(img_path)
+
+    monkeypatch.setattr("gamesight.core.capture.capture_screen", lambda: np.zeros((50, 50, 3), dtype=np.uint8))
+
+    registry.upsert_script(
+        ScriptProfile("sub_work", game.id, "子动作", steps=('sleep(seconds="0.01")',))
+    )
+
+    # 模拟始终未命中
+    def mock_locate_detailed(self, frame, template_path, threshold=0.85):
+        return False, 0.3, None, None
+
+    monkeypatch.setattr(TemplateMatcher, "locate_detailed", mock_locate_detailed)
+    runner = ScriptRunner(profile_registry=registry)
+
+    # initial_wait 耗尽后，按 continue 策略安全退出
+    raw_p = img_path.as_posix()
+    while_script = registry.upsert_script(
+        ScriptProfile(
+            "while_flow_timeout",
+            game.id,
+            "条件循环流超时",
+            steps=(
+                f'while_template(path="{raw_p}", initial_wait=0.1, on_failure="continue", script_id="sub_work")',
+            ),
+        )
+    )
+    assert runner.run_script(while_script, game=game) is True
+
+
+def test_while_template_immediate_exit_no_penalty(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    import numpy as np
+    import time
+    from PIL import Image
+    from gamesight.vision.template import TemplateMatcher
+
+    paths = AppPaths.for_project(tmp_path)
+    registry = ProfileRegistry(paths=paths)
+    game = registry.upsert_game(GameProfile("test_game", "测试游戏"))
+
+    img_path = tmp_path / "btn.png"
+    Image.new("RGB", (10, 10), "white").save(img_path)
+
+    monkeypatch.setattr("gamesight.core.capture.capture_screen", lambda: np.zeros((50, 50, 3), dtype=np.uint8))
+
+    registry.upsert_script(
+        ScriptProfile("sub_work", game.id, "子动作", steps=('sleep(seconds="0.01")',))
+    )
+
+    # 模拟：第 1 次匹配成功，第 2 次（循环体内）立即未匹配
+    match_seq = [True, False]
+    def mock_locate_detailed(self, frame, template_path, threshold=0.85):
+        is_hit = match_seq.pop(0) if match_seq else False
+        return (True, 0.95, None, (5, 5)) if is_hit else (False, 0.2, None, None)
+
+    monkeypatch.setattr(TemplateMatcher, "locate_detailed", mock_locate_detailed)
+    runner = ScriptRunner(profile_registry=registry)
+
+    # 设置很大的 initial_wait=5.0 和 max_duration=60.0，验证第 2 次判断不会傻等 5 秒，而是即时退出
+    raw_p = img_path.as_posix()
+    while_script = registry.upsert_script(
+        ScriptProfile(
+            "while_immediate_exit",
+            game.id,
+            "即时退出测试",
+            steps=(
+                f'while_template(path="{raw_p}", initial_wait=5.0, max_duration=60.0, script_id="sub_work", max_iterations=10, interval_seconds=0.01)',
+            ),
+        )
+    )
+
+    t0 = time.monotonic()
+    assert runner.run_script(while_script, game=game) is True
+    elapsed = time.monotonic() - t0
+    # 执行 1 次子动作耗时应远小于 1 秒，绝不应等待 5 秒的 initial_wait
+    assert elapsed < 1.0
+
+
+def test_while_template_legacy_timeout_compatibility(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    import numpy as np
+    from PIL import Image
+    from gamesight.vision.template import TemplateMatcher
+
+    paths = AppPaths.for_project(tmp_path)
+    registry = ProfileRegistry(paths=paths)
+    game = registry.upsert_game(GameProfile("test_game", "测试游戏"))
+
+    img_path = tmp_path / "btn.png"
+    Image.new("RGB", (10, 10), "white").save(img_path)
+
+    monkeypatch.setattr("gamesight.core.capture.capture_screen", lambda: np.zeros((50, 50, 3), dtype=np.uint8))
+
+    registry.upsert_script(
+        ScriptProfile("sub_work", game.id, "子动作", steps=('sleep(seconds="0.01")',))
+    )
+
+    # 模拟匹配成功
+    def mock_locate_detailed(self, frame, template_path, threshold=0.85):
+        return True, 0.95, None, (5, 5)
+
+    monkeypatch.setattr(TemplateMatcher, "locate_detailed", mock_locate_detailed)
+    runner = ScriptRunner(profile_registry=registry)
+
+    # 使用老参数 timeout="0.1"，验证在达到超时上限后安全退出
+    raw_p = img_path.as_posix()
+    while_script = registry.upsert_script(
+        ScriptProfile(
+            "while_legacy",
+            game.id,
+            "老参数兼容测试",
+            steps=(
+                f'while_template(path="{raw_p}", timeout="0.1", script_id="sub_work", max_iterations=50, interval_seconds=0.05)',
+            ),
+        )
+    )
+    assert runner.run_script(while_script, game=game) is True
+
+

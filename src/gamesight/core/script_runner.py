@@ -1376,7 +1376,9 @@ class ScriptRunner:
             target_id = params.get("script_id", params.get("id", "")).strip()
             max_iter = max(1, int(params.get("max_iterations", params.get("max_iter", "20"))))
             interval = max(0.0, float(params.get("interval_seconds", params.get("interval", "1.0"))))
-            timeout = max(0.0, float(params.get("timeout", "60.0")))
+            initial_wait = max(0.0, float(params.get("initial_wait", params.get("initial_wait_seconds", params.get("wait_seconds", "0.0")))))
+            max_duration = max(0.0, float(params.get("max_duration", params.get("max_duration_seconds", params.get("timeout", "60.0")))))
+            on_failure = params.get("on_failure", "continue").strip().lower()
 
             candidate_p = _resolve_template_path(raw_path, game=game, profile_registry=self._profile_registry)
             if not candidate_p or not candidate_p.is_file():
@@ -1396,9 +1398,10 @@ class ScriptRunner:
                 "template_path": str(candidate_p),
                 "game_id": getattr(game, "id", "") if game else "",
             }
+            wait_hint = f", 初始等待: {initial_wait:.1f}s" if initial_wait > 0 else ""
             log_service.info(
                 "SCRIPT",
-                f"🔄 开始条件循环 [{kind}]「{candidate_p.name}」-> 执行「{target_script.name}」(最大保底: {max_iter} 次, 超时: {timeout}s)",
+                f"🔄 开始条件循环 [{kind}]「{candidate_p.name}」-> 执行「{target_script.name}」(最大保底: {max_iter} 次, 最大限时: {max_duration:.1f}s{wait_hint})",
                 tmpl_detail,
             )
 
@@ -1406,27 +1409,58 @@ class ScriptRunner:
             for iter_i in range(max_iter):
                 if evt.is_set():
                     return False
-                if timeout > 0.0 and (time.monotonic() - start_t) >= timeout:
-                    on_failure = params.get("on_failure", "continue").strip().lower()
+                if max_duration > 0.0 and (time.monotonic() - start_t) >= max_duration:
                     if on_failure in {"skip_script", "exit_script", "abort_script"}:
-                        log_service.warn("SCRIPT", f"🔄 循环超时 ({timeout:.1f}秒)，按失败策略【跳过本脚本】，提前结束当前脚本。")
-                        raise SkipScriptException(f"循环超时 ({timeout:.1f}s)")
-                    log_service.warn("SCRIPT", f"🔄 循环超时: 已达最大超时限制 ({timeout:.1f}秒)，安全终止循环")
+                        log_service.warn("SCRIPT", f"🔄 循环超时 ({max_duration:.1f}秒)，按失败策略【跳过本脚本】，提前结束当前脚本。")
+                        raise SkipScriptException(f"循环超时 ({max_duration:.1f}s)")
+                    log_service.warn("SCRIPT", f"🔄 循环超时: 已达最大运行限时 ({max_duration:.1f}秒)，安全终止循环")
                     break
 
-                frame = None
-                if self._capture_manager:
-                    frame = self._capture_manager.latest_frame()
-                if frame is None:
-                    from gamesight.core.capture import capture_screen
-                    frame = capture_screen()
+                if iter_i == 0 and initial_wait > 0.0:
+                    init_start_t = time.monotonic()
+                    condition_met = False
+                    score = 0.0
+                    while True:
+                        if evt.is_set():
+                            return False
+                        frame = None
+                        if self._capture_manager:
+                            frame = self._capture_manager.latest_frame()
+                        if frame is None:
+                            from gamesight.core.capture import capture_screen
+                            frame = capture_screen()
 
-                is_matched, score, _, _ = matcher.locate_detailed(frame, candidate_p, threshold=confidence)
-                condition_met = is_matched if kind == "while_template" else (not is_matched)
+                        is_matched, score, _, _ = matcher.locate_detailed(frame, candidate_p, threshold=confidence)
+                        condition_met = is_matched if kind == "while_template" else (not is_matched)
+                        if condition_met:
+                            break
+                        if (time.monotonic() - init_start_t) >= initial_wait:
+                            break
+                        time.sleep(0.08)
 
-                if not condition_met:
-                    log_service.info("SCRIPT", f"🔄 循环终止: 条件已不满足 (当前相似度: {score:.3f}, 阈值: {confidence:.2f})")
-                    break
+                    if not condition_met:
+                        log_service.info(
+                            "SCRIPT",
+                            f"🔄 循环未启动: 初始等待 {initial_wait:.1f}s 后条件仍未满足 (相似度: {score:.3f}, 阈值: {confidence:.2f})",
+                        )
+                        if on_failure in {"skip_script", "exit_script", "abort_script"}:
+                            log_service.warn("SCRIPT", f"🔄 初始等待未满足条件，按失败策略【跳过本脚本】，提前结束当前脚本。")
+                            raise SkipScriptException(f"初始等待未满足条件 [{kind}]")
+                        break
+                else:
+                    frame = None
+                    if self._capture_manager:
+                        frame = self._capture_manager.latest_frame()
+                    if frame is None:
+                        from gamesight.core.capture import capture_screen
+                        frame = capture_screen()
+
+                    is_matched, score, _, _ = matcher.locate_detailed(frame, candidate_p, threshold=confidence)
+                    condition_met = is_matched if kind == "while_template" else (not is_matched)
+
+                    if not condition_met:
+                        log_service.info("SCRIPT", f"🔄 循环终止: 条件已不满足 (当前相似度: {score:.3f}, 阈值: {confidence:.2f})")
+                        break
 
                 log_service.info("SCRIPT", f"🔄 条件满足 (第 {iter_i+1}/{max_iter} 次)，执行「{target_script.name}」")
                 for s_idx, sub_expr in enumerate(target_script.steps, 1):
