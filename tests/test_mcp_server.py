@@ -236,6 +236,8 @@ def test_normal_integrity_mcp_requires_elevated_webui(monkeypatch) -> None:
 def _seed_run(monkeypatch, target: str = "demo-script", kind: str = "script", queued_at: float | None = None) -> str:
     monkeypatch.setattr(mcp_server, "_RUN_HISTORY", {})
     monkeypatch.setattr(mcp_server, "_RUN_ORDER", [])
+    monkeypatch.setattr(mcp_server, "_load_persisted_runs", lambda: {})
+    monkeypatch.setattr(mcp_server, "_save_persisted_runs", lambda h: None)
     run_id = mcp_server._new_run_id(target)
     mcp_server._remember_run(
         run_id,
@@ -267,7 +269,7 @@ def test_start_run_returns_async_continuation_and_keeps_legacy_fields(monkeypatc
     assert continuation["terminal"] is False
     assert continuation["poll_tool"] == "get_run_result"
     assert continuation["poll_args"]["run_id"] == result["run_id"]
-    assert continuation["poll_args"]["wait_seconds"] >= 10
+    assert continuation["poll_args"]["wait_seconds"] == 0.0
     assert continuation["retry_after"] >= 1
     assert continuation["poll_key"] == f"gamesight-run:{result['run_id']}"
 
@@ -555,3 +557,88 @@ def test_save_run_artifacts_ignores_invalid_screenshot(tmp_path) -> None:
     )
     assert saved["files"]["screenshot_error"] == "invalid"
     assert (tmp_path / "demo-run" / "result.json").is_file()
+
+
+def test_run_history_persistence_and_reload(monkeypatch, tmp_path) -> None:
+    history_file = tmp_path / "history.json"
+    monkeypatch.setattr(mcp_server, "_history_file_path", lambda: history_file)
+    monkeypatch.setattr(mcp_server, "_RUN_HISTORY", {})
+    monkeypatch.setattr(mcp_server, "_RUN_ORDER", [])
+
+    run_id = "test-persist-run-001"
+    meta = {
+        "kind": "script",
+        "target_id": "demo-script",
+        "target_name": "示例脚本",
+        "queued_at": time.time(),
+        "backend": "local",
+        "result": None,
+    }
+    mcp_server._remember_run(run_id, meta)
+    assert history_file.is_file()
+
+    # 模拟 MCP 进程重启：清空内存
+    monkeypatch.setattr(mcp_server, "_RUN_HISTORY", {})
+    monkeypatch.setattr(mcp_server, "_RUN_ORDER", [])
+
+    loaded_meta = mcp_server._get_run_meta(run_id)
+    assert loaded_meta is not None
+    assert loaded_meta["target_id"] == "demo-script"
+    assert run_id in mcp_server._RUN_ORDER
+
+
+def test_get_run_result_from_disk_artifact(monkeypatch, tmp_path) -> None:
+    history_file = tmp_path / "history.json"
+    monkeypatch.setattr(mcp_server, "_history_file_path", lambda: history_file)
+    monkeypatch.setattr(mcp_server, "_RUN_HISTORY", {})
+    monkeypatch.setattr(mcp_server, "_RUN_ORDER", [])
+
+    run_id = "disk-artifact-run-001"
+    runs_dir = tmp_path / run_id
+    runs_dir.mkdir(parents=True, exist_ok=True)
+    result_json = {
+        "run_id": run_id,
+        "kind": "task",
+        "target_id": "starrail_daily",
+        "target_name": "星铁每日",
+        "state": "completed",
+        "success": True,
+        "elapsed_seconds": 120.5,
+    }
+    (runs_dir / "result.json").write_text(json.dumps(result_json), encoding="utf-8")
+    monkeypatch.setattr(mcp_artifacts, "runs_root", lambda base_dir=None: tmp_path)
+
+    # 即使内存完全没有该 run_id，也能直接从磁盘加载已完成结果
+    outcome = mcp_server.get_run_result(run_id, wait_seconds=0)
+    assert outcome["run_id"] == run_id
+    assert outcome["success"] is True
+    assert outcome["state"] == "completed"
+
+
+def test_nonblocking_polling_returns_immediately(monkeypatch) -> None:
+    script = ScriptProfile("demo-script", "demo", "示例脚本", "", True, ("a",))
+    _registry(monkeypatch, scripts=[script])
+    runner = FakeRunner()
+    monkeypatch.setattr(mcp_server, "script_runner", runner)
+    monkeypatch.setattr(mcp_server, "log_service", FakeLogService())
+
+    started = mcp_server.start_run("demo-script")
+    runner.status = ExecutionStatus(
+        target_id="demo-script",
+        is_running=True,
+        status="running",
+        total_steps=5,
+        current_step_index=3,
+        current_step_hint="正在处理中",
+        elapsed_seconds=15.0,
+    )
+
+    t0 = time.monotonic()
+    result = mcp_server.get_run_result(started["run_id"], wait_seconds=0)
+    duration = time.monotonic() - t0
+
+    assert duration < 0.1  # 毫秒级非阻塞返回
+    assert result["state"] == "running"
+    assert result["step_index"] == 3
+    assert result["total_steps"] == 5
+    assert result["async_continuation"]["poll_args"]["wait_seconds"] == 0.0

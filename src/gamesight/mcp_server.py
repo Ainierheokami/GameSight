@@ -37,12 +37,12 @@ mcp = FastMCP(
         "target_id (not runnable_id, task_id, game_id, or a user/account id). start_run(target_id) accepts "
         "exactly those ids - never a game, device, window, or process name; there is no device or "
         "capture-source selection tool because every run automatically attaches to the game window "
-        "configured on its script/task profile (field game_id). After starting a run you MUST drive polling "
-        "from the returned async_continuation object instead of guessing: call its poll_tool with poll_args "
-        "(pass the wait_seconds value to use long polling), wait at least retry_after between calls, and stop "
-        "as soon as async_continuation.terminal is true - never tight-loop get_run_result. Poll results carry "
-        "success/failure plus screenshot and execution-log URLs served from 127.0.0.1 only. Keyboard/mouse "
-        "injection and window manipulation are intentionally not exposed."
+        "configured on its script/task profile (field game_id). After starting a run, drive polling "
+        "from the returned async_continuation object: call its poll_tool with poll_args to inspect live "
+        "step progress, wait at least retry_after seconds between checks, and stop as soon as "
+        "async_continuation.terminal is true. Poll results carry real-time step hints, success/failure status, "
+        "plus screenshot and execution-log URLs served from 127.0.0.1 only. Keyboard/mouse injection and "
+        "window manipulation are intentionally not exposed."
     ),
 )
 
@@ -50,8 +50,8 @@ _TERMINAL_STATES = {"completed", "failed", "stopped"}
 _START_GRACE_SECONDS = 5.0
 _MAX_RUN_HISTORY = 20
 _POLL_TOOL = "get_run_result"
-_POLL_WAIT_SECONDS = 30.0
-_POLL_RETRY_AFTER_SECONDS = 5.0
+_POLL_WAIT_SECONDS = 0.0
+_POLL_RETRY_AFTER_SECONDS = 3.0
 _CANONICAL_TERMINAL_STATES = {
     "completed": "succeeded",
     "failed": "failed",
@@ -64,10 +64,76 @@ _RUN_HISTORY: dict[str, dict[str, object]] = {}
 _RUN_ORDER: list[str] = []
 
 
+def _runs_root_path() -> Path:
+    if hasattr(mcp_artifacts, "runs_root") and callable(mcp_artifacts.runs_root):
+        return mcp_artifacts.runs_root()
+    return app_paths.var_dir / "runs"
+
+
+def _history_file_path() -> Path:
+    return _runs_root_path() / "history.json"
+
+
+def _load_persisted_runs() -> dict[str, dict[str, object]]:
+    path = _history_file_path()
+    if not path.is_file():
+        return {}
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+        if isinstance(data, dict):
+            return data
+    except Exception:
+        pass
+    return {}
+
+
+def _save_persisted_runs(history: dict[str, dict[str, object]]) -> None:
+    try:
+        path = _history_file_path()
+        path.parent.mkdir(parents=True, exist_ok=True)
+        tmp_path = path.with_suffix(".tmp")
+        tmp_path.write_text(json.dumps(history, ensure_ascii=False, indent=2), encoding="utf-8")
+        tmp_path.replace(path)
+    except Exception:
+        pass
+
+
+def _check_disk_artifact_result(run_id: str) -> dict[str, object] | None:
+    try:
+        result_file = _runs_root_path() / run_id / "result.json"
+        if result_file.is_file():
+            data = json.loads(result_file.read_text(encoding="utf-8"))
+            if isinstance(data, dict):
+                return data
+    except Exception:
+        pass
+    return None
+
+
+def _get_run_meta(run_id: str) -> dict[str, object] | None:
+    if run_id in _RUN_HISTORY:
+        return _RUN_HISTORY[run_id]
+    persisted = _load_persisted_runs()
+    if run_id in persisted:
+        meta = persisted[run_id]
+        _RUN_HISTORY[run_id] = meta
+        if run_id not in _RUN_ORDER:
+            _RUN_ORDER.append(run_id)
+        return meta
+    return None
+
+
+import os
+
+
 def _is_mcp_console_entrypoint() -> bool:
     """Avoid auto-delegating library/test callers merely because port 8787 is open."""
-
-    return Path(sys.argv[0]).stem.lower() == "gamesight-mcp"
+    if os.environ.get("GAMESIGHT_MCP_SERVER") == "1":
+        return True
+    stem = Path(sys.argv[0]).stem.lower()
+    if stem in {"gamesight-mcp", "mcp_server"} or sys.argv[0].endswith("mcp_server.py"):
+        return True
+    return False
 
 
 def _web_json(method: str, path: str, payload: dict[str, object] | None = None) -> dict[str, object]:
@@ -79,7 +145,7 @@ def _web_json(method: str, path: str, payload: dict[str, object] | None = None) 
         headers={"Content-Type": "application/json"} if data is not None else {},
     )
     try:
-        with urlopen(request, timeout=3.0) as response:
+        with urlopen(request, timeout=1.5) as response:
             decoded = json.loads(response.read().decode("utf-8"))
     except HTTPError as error:
         detail = error.read().decode("utf-8", errors="replace")
@@ -96,7 +162,7 @@ def _web_json(method: str, path: str, payload: dict[str, object] | None = None) 
 def _web_status(*, require_elevated: bool = True) -> ExecutionStatus | None:
     try:
         response = _web_json("GET", "/api/execution/status")
-    except RuntimeError:
+    except (RuntimeError, Exception):
         if require_elevated:
             raise
         return None
@@ -112,24 +178,37 @@ def _web_status(*, require_elevated: bool = True) -> ExecutionStatus | None:
 
 
 def _preferred_backend() -> str:
-    """Use the elevated WebUI as broker for a normal-integrity MCP subprocess."""
+    """Select execution backend.
 
-    if not _is_mcp_console_entrypoint() or _process_is_elevated() is not False:
+    When running under a standalone MCP server process:
+    - If WebUI is running on 127.0.0.1:8787, prioritize delegating to WebUI (web broker)
+      so that task executions are shared across WebUI and MCP, and survive MCP process reloads.
+    - If WebUI is offline and the process has normal integrity, guide user to start WebUI as admin.
+    - Otherwise, fallback to local script_runner.
+    When running in tests or embedded Python (non-standalone MCP entrypoint), default to 'local'.
+    """
+    if not _is_mcp_console_entrypoint():
         return "local"
-    response = _web_status(require_elevated=False)
-    if response is None:
-        raise RuntimeError(
-            "GameSight MCP 当前是普通权限，无法直接控制需要管理员权限的游戏；"
-            "请先以管理员身份运行 start_webui.bat，再重试任务。"
-        )
-    # Re-query the raw capability because an old WebUI build does not expose it.
-    capability = _web_json("GET", "/api/execution/status")
-    if capability.get("process_elevated") is not True:
+
+    web_stat = _web_status(require_elevated=False)
+    if web_stat is not None:
+        capability = _web_json("GET", "/api/execution/status")
+        if capability.get("process_elevated") is True:
+            return "web"
+        if _process_is_elevated() is not False:
+            return "web"
         raise RuntimeError(
             "检测到的 GameSight WebUI 未以管理员权限运行（或仍是旧版本）；"
             "请关闭并以管理员身份重新运行 start_webui.bat。"
         )
-    return "web"
+
+    if _process_is_elevated() is False:
+        raise RuntimeError(
+            "GameSight MCP 当前是普通权限，无法直接控制需要管理员权限的游戏；"
+            "请先以管理员身份运行 start_webui.bat，再重试任务。"
+        )
+
+    return "local"
 
 
 def _backend_status(backend: str) -> ExecutionStatus:
@@ -156,9 +235,18 @@ def _audit(action: str, **details: object) -> None:
 
 def _remember_run(run_id: str, meta: dict[str, object]) -> None:
     _RUN_HISTORY[run_id] = meta
-    _RUN_ORDER.append(run_id)
+    if run_id not in _RUN_ORDER:
+        _RUN_ORDER.append(run_id)
     while len(_RUN_ORDER) > _MAX_RUN_HISTORY:
-        _RUN_HISTORY.pop(_RUN_ORDER.pop(0), None)
+        pop_id = _RUN_ORDER.pop(0)
+        _RUN_HISTORY.pop(pop_id, None)
+
+    persisted = _load_persisted_runs()
+    persisted[run_id] = meta
+    if len(persisted) > _MAX_RUN_HISTORY:
+        keys_to_keep = set(_RUN_ORDER)
+        persisted = {k: v for k, v in persisted.items() if k in keys_to_keep}
+    _save_persisted_runs(persisted)
 
 
 def _new_run_id(target_id: str) -> str:
@@ -167,11 +255,11 @@ def _new_run_id(target_id: str) -> str:
 
 
 def _async_continuation(state: str, run_id: str, *, terminal: bool) -> dict[str, object]:
-    """Build the Foxran async_continuation block for a run observation.
+    """Build the async_continuation block for a run observation.
 
-    Non-terminal states point clients at :func:`get_run_result` with long-poll
-    ``poll_args`` plus a ``retry_after`` floor; terminal states normalize to
-    canonical states (succeeded/failed/cancelled) and omit polling hints.
+    Non-terminal states point clients at :func:`get_run_result` with immediate non-blocking
+    ``poll_args`` plus a ``retry_after`` floor; terminal states normalize to canonical
+    states (succeeded/failed/cancelled) and omit polling hints.
     """
     payload: dict[str, object] = {
         "state": _CANONICAL_TERMINAL_STATES.get(state, state) if terminal else state,
@@ -336,7 +424,10 @@ def stop_run() -> dict[str, object]:
 
 @mcp.tool()
 def get_run_result(run_id: str = "", wait_seconds: float = 0) -> dict[str, object]:
-    """Fetch a run outcome (default: latest run). Waits up to wait_seconds (capped at 120) for completion.
+    """Fetch a run outcome (default: latest run).
+
+    Returns immediately when wait_seconds is 0 (recommended for non-blocking polling).
+    Waits up to wait_seconds (capped at 120) for completion when wait_seconds > 0.
 
     While state is running the response carries async_continuation pointing back
     at this tool: poll again using its poll_args and honor retry_after instead of
@@ -344,25 +435,45 @@ def get_run_result(run_id: str = "", wait_seconds: float = 0) -> dict[str, objec
     """
     key = run_id.strip() or (_RUN_ORDER[-1] if _RUN_ORDER else "")
     if not key:
+        persisted = _load_persisted_runs()
+        if persisted:
+            key = list(persisted.keys())[-1]
+    if not key:
         raise ValueError("No run has been started yet; call start_run first.")
-    meta = _RUN_HISTORY.get(key)
+    meta = _get_run_meta(key)
     if meta is None:
+        disk_res = _check_disk_artifact_result(key)
+        if disk_res is not None:
+            return disk_res
         known = ", ".join(_RUN_ORDER) or "(none)"
         raise ValueError(f"Unknown run id: {key}; known runs: {known}")
 
     deadline = time.monotonic() + max(0.0, min(120.0, float(wait_seconds)))
     payload = _observe(key)
-    while payload["state"] == "running" and time.monotonic() < deadline:
+    while payload.get("state") == "running" and time.monotonic() < deadline:
         time.sleep(0.25)
         payload = _observe(key)
     return payload
 
 
 def _observe(run_id: str) -> dict[str, object]:
-    meta = _RUN_HISTORY[run_id]
+    meta = _get_run_meta(run_id)
+    if meta is None:
+        disk_res = _check_disk_artifact_result(run_id)
+        if disk_res is not None:
+            return disk_res
+        raise ValueError(f"Unknown run id: {run_id}")
+
     cached = meta.get("result")
     if isinstance(cached, dict):
         return cached
+
+    disk_res = _check_disk_artifact_result(run_id)
+    if disk_res is not None and isinstance(disk_res, dict):
+        meta["result"] = disk_res
+        _remember_run(run_id, meta)
+        return disk_res
+
     backend = str(meta.get("backend", "local"))
     status = _backend_status(backend)
     matched = bool(status.target_id) and status.target_id == meta["target_id"]
@@ -386,6 +497,7 @@ def _observe(run_id: str) -> dict[str, object]:
     if matched and status.status in _TERMINAL_STATES:
         built = _build_terminal_result(run_id, meta, status)
         meta["result"] = built
+        _remember_run(run_id, meta)
         return built
     if time.time() - float(meta["queued_at"]) <= _START_GRACE_SECONDS:
         return {
