@@ -138,25 +138,34 @@ def _is_mcp_console_entrypoint() -> bool:
 
 def _web_json(method: str, path: str, payload: dict[str, object] | None = None) -> dict[str, object]:
     data = json.dumps(payload).encode("utf-8") if payload is not None else None
+    headers = {"Content-Type": "application/json"} if data is not None else {}
+    headers["Connection"] = "close"
     request = Request(
         f"{_WEB_API_BASE}{path}",
         data=data,
         method=method,
-        headers={"Content-Type": "application/json"} if data is not None else {},
+        headers=headers,
     )
-    try:
-        with urlopen(request, timeout=1.5) as response:
-            decoded = json.loads(response.read().decode("utf-8"))
-    except HTTPError as error:
-        detail = error.read().decode("utf-8", errors="replace")
-        raise RuntimeError(f"GameSight WebUI 请求失败 ({error.code}): {detail}") from error
-    except (URLError, TimeoutError, OSError) as error:
-        raise RuntimeError(
-            "无法连接管理员权限的 GameSight WebUI 服务；请先以管理员身份运行 start_webui.bat。"
-        ) from error
-    if not isinstance(decoded, dict):
-        raise RuntimeError("GameSight WebUI 返回了无效响应。")
-    return decoded
+    last_error: Exception | None = None
+    for attempt in range(2):
+        try:
+            with urlopen(request, timeout=3.0) as response:
+                decoded = json.loads(response.read().decode("utf-8"))
+            if not isinstance(decoded, dict):
+                raise RuntimeError("GameSight WebUI 返回了无效响应。")
+            return decoded
+        except HTTPError as error:
+            detail = error.read().decode("utf-8", errors="replace")
+            raise RuntimeError(f"GameSight WebUI 请求失败 ({error.code}): {detail}") from error
+        except (URLError, TimeoutError, OSError) as error:
+            last_error = error
+            if attempt == 0:
+                time.sleep(0.05)
+                continue
+            raise RuntimeError(
+                "无法连接管理员权限的 GameSight WebUI 服务；请先以管理员身份运行 start_webui.bat。"
+            ) from last_error
+    raise RuntimeError("无法连接管理员权限的 GameSight WebUI 服务；请先以管理员身份运行 start_webui.bat。")
 
 
 def _web_status(*, require_elevated: bool = True) -> ExecutionStatus | None:

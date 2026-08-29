@@ -53,8 +53,34 @@ from gamesight.core.execution_hotkeys import ExecutionHotkeyConfig, ExecutionHot
 MIGRATION_REPORT = migrate_legacy_layout(app_paths)
 
 
+def _patch_windows_proactor() -> None:
+    """Silence harmless WinError 10054 on Windows Proactor event loop when clients close connections."""
+    if sys.platform != "win32":
+        return
+    try:
+        from asyncio.proactor_events import _ProactorBasePipeTransport
+
+        orig_call_connection_lost = _ProactorBasePipeTransport._call_connection_lost
+
+        def _safe_call_connection_lost(self, exc):
+            try:
+                orig_call_connection_lost(self, exc)
+            except (ConnectionResetError, OSError) as error:
+                if getattr(error, "winerror", None) == 10054 or "10054" in str(error):
+                    return
+                raise
+
+        _ProactorBasePipeTransport._call_connection_lost = _safe_call_connection_lost
+    except Exception:
+        pass
+
+
+_patch_windows_proactor()
+
+
 @asynccontextmanager
 async def lifespan(_app: FastAPI):
+    _patch_windows_proactor()
     enable_per_monitor_dpi_awareness()
     macro_runtime.start()
     execution_hotkey_manager.start()
@@ -906,6 +932,7 @@ def save_osd_target(request: OsdTargetRequest) -> dict[str, object]:
 def run() -> None:
     """Launch the console on localhost only."""
 
+    _patch_windows_proactor()
     enable_per_monitor_dpi_awareness()
     from gamesight import enable_windows_ansi_support
 
