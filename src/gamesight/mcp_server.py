@@ -20,6 +20,7 @@ from urllib.error import HTTPError, URLError
 from urllib.parse import quote, urlencode
 from urllib.request import Request, urlopen
 
+import anyio
 from mcp.server.fastmcp import FastMCP
 from pydantic import Field
 
@@ -62,6 +63,10 @@ _WEB_API_BASE = "http://127.0.0.1:8787"
 
 _RUN_HISTORY: dict[str, dict[str, object]] = {}
 _RUN_ORDER: list[str] = []
+# Tool bodies now run on worker threads (see the async wrappers below), so the
+# shared run-history structures need explicit guarding instead of the implicit
+# serialization they enjoyed when tools ran on the event loop.
+_RUN_STATE_LOCK = threading.RLock()
 
 
 def _runs_root_path() -> Path:
@@ -111,16 +116,17 @@ def _check_disk_artifact_result(run_id: str) -> dict[str, object] | None:
 
 
 def _get_run_meta(run_id: str) -> dict[str, object] | None:
-    if run_id in _RUN_HISTORY:
-        return _RUN_HISTORY[run_id]
-    persisted = _load_persisted_runs()
-    if run_id in persisted:
-        meta = persisted[run_id]
-        _RUN_HISTORY[run_id] = meta
-        if run_id not in _RUN_ORDER:
-            _RUN_ORDER.append(run_id)
-        return meta
-    return None
+    with _RUN_STATE_LOCK:
+        if run_id in _RUN_HISTORY:
+            return _RUN_HISTORY[run_id]
+        persisted = _load_persisted_runs()
+        if run_id in persisted:
+            meta = persisted[run_id]
+            _RUN_HISTORY[run_id] = meta
+            if run_id not in _RUN_ORDER:
+                _RUN_ORDER.append(run_id)
+            return meta
+        return None
 
 
 import os
@@ -238,24 +244,25 @@ def _web_log_cursor() -> int:
 
 def _audit(action: str, **details: object) -> None:
     path = app_paths.var_dir / "logs" / "mcp-input.jsonl"; path.parent.mkdir(parents=True, exist_ok=True)
-    with path.open("a", encoding="utf-8") as file:
+    with _RUN_STATE_LOCK, path.open("a", encoding="utf-8") as file:
         file.write(json.dumps({"at": datetime.now(timezone.utc).isoformat(), "action": action, **details}) + "\n")
 
 
 def _remember_run(run_id: str, meta: dict[str, object]) -> None:
-    _RUN_HISTORY[run_id] = meta
-    if run_id not in _RUN_ORDER:
-        _RUN_ORDER.append(run_id)
-    while len(_RUN_ORDER) > _MAX_RUN_HISTORY:
-        pop_id = _RUN_ORDER.pop(0)
-        _RUN_HISTORY.pop(pop_id, None)
+    with _RUN_STATE_LOCK:
+        _RUN_HISTORY[run_id] = meta
+        if run_id not in _RUN_ORDER:
+            _RUN_ORDER.append(run_id)
+        while len(_RUN_ORDER) > _MAX_RUN_HISTORY:
+            pop_id = _RUN_ORDER.pop(0)
+            _RUN_HISTORY.pop(pop_id, None)
 
-    persisted = _load_persisted_runs()
-    persisted[run_id] = meta
-    if len(persisted) > _MAX_RUN_HISTORY:
-        keys_to_keep = set(_RUN_ORDER)
-        persisted = {k: v for k, v in persisted.items() if k in keys_to_keep}
-    _save_persisted_runs(persisted)
+        persisted = _load_persisted_runs()
+        persisted[run_id] = meta
+        if len(persisted) > _MAX_RUN_HISTORY:
+            keys_to_keep = set(_RUN_ORDER)
+            persisted = {k: v for k, v in persisted.items() if k in keys_to_keep}
+        _save_persisted_runs(persisted)
 
 
 def _new_run_id(target_id: str) -> str:
@@ -282,7 +289,6 @@ def _async_continuation(state: str, run_id: str, *, terminal: bool) -> dict[str,
     return payload
 
 
-@mcp.tool()
 def list_runnables() -> dict[str, object]:
     """List runnable scripts and tasks with ids, names, enabled flags, and step counts."""
     profile_registry.ensure_defaults()
@@ -326,7 +332,6 @@ def list_runnables() -> dict[str, object]:
     }
 
 
-@mcp.tool()
 def start_run(
     target_id: Annotated[
         str,
@@ -414,7 +419,6 @@ def start_run(
     }
 
 
-@mcp.tool()
 def stop_run() -> dict[str, object]:
     """Stop the currently running script or task."""
     backend = str(_RUN_HISTORY.get(_RUN_ORDER[-1], {}).get("backend", "")) if _RUN_ORDER else ""
@@ -431,7 +435,6 @@ def stop_run() -> dict[str, object]:
     return {"stopped": stopped, "target_id": current.target_id}
 
 
-@mcp.tool()
 def get_run_result(run_id: str = "", wait_seconds: float = 0) -> dict[str, object]:
     """Fetch a run outcome (default: latest run).
 
@@ -581,6 +584,34 @@ def _build_terminal_result(run_id: str, meta: dict[str, object], status: Executi
         **payload,
         "async_continuation": _async_continuation(status.status, run_id, terminal=True),
     }
+
+
+# FastMCP executes synchronous tool handlers directly on its event-loop thread.
+# Keep the tested synchronous cores above, but expose async wrappers that move
+# every blocking operation (HTTP, filesystem, and long-poll sleeps) to a worker.
+@mcp.tool(name="list_runnables")
+async def _mcp_list_runnables() -> dict[str, object]:
+    return await anyio.to_thread.run_sync(list_runnables)
+
+
+@mcp.tool(name="start_run")
+async def _mcp_start_run(
+    target_id: Annotated[
+        str,
+        Field(description="Exact scripts[].id or tasks[].id returned by list_runnables (for example starrail_task_01)."),
+    ],
+) -> dict[str, object]:
+    return await anyio.to_thread.run_sync(lambda: start_run(target_id))
+
+
+@mcp.tool(name="stop_run")
+async def _mcp_stop_run() -> dict[str, object]:
+    return await anyio.to_thread.run_sync(stop_run)
+
+
+@mcp.tool(name="get_run_result")
+async def _mcp_get_run_result(run_id: str = "", wait_seconds: float = 0) -> dict[str, object]:
+    return await anyio.to_thread.run_sync(lambda: get_run_result(run_id, wait_seconds))
 
 
 def main() -> None:
