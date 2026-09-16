@@ -2,6 +2,7 @@
 from __future__ import annotations
 import ctypes
 import sys
+import time
 from ctypes import wintypes
 from dataclasses import asdict, dataclass
 from gamesight.core.capture import capture_screen
@@ -56,25 +57,43 @@ class CaptureManager:
     def __init__(self) -> None:
         self._selected: CaptureSource | None = None
         self._window_capture: WindowGraphicsCapture | None = None
+        self._rebuild_not_before: float = 0.0
         self.fps = 30
     def sources(self) -> list[CaptureSource]: return discover_sources()
     def select(self, source_id: str) -> CaptureSource:
+        # Reuse the live session for the same target: re-creating a WGC session
+        # per call (every window-related step calls select) churns native
+        # stop/start cycles, which is the known crash path of the capture lib.
+        current = self._window_capture
+        if (
+            self._selected is not None
+            and self._selected.id == source_id
+            and current is not None
+            and not current.closed
+        ):
+            return self._selected
         source = next((item for item in self.sources() if item.id == source_id), None)
         if source is None: raise KeyError(source_id)
-        if self._window_capture is not None:
-            self._window_capture.close()
-            self._window_capture = None
+        self._close_window_capture()
         self._selected = source
         if source.hwnd is not None:
-            try:
-                self._window_capture = WindowGraphicsCapture(source.hwnd, self.fps)
-            except Exception:
-                # Some protected/minimized apps deny WGC. Keep the source
-                # selectable so the caller can report that limitation.
-                self._window_capture = None
+            self._start_window_capture(source.hwnd)
         return source
     @property
     def selected(self) -> CaptureSource | None: return self._selected
+
+    def _start_window_capture(self, hwnd: int) -> None:
+        try:
+            self._window_capture = WindowGraphicsCapture(hwnd, self.fps)
+        except Exception:
+            # Some protected/minimized apps deny WGC. Keep the source
+            # selectable so the caller can report that limitation.
+            self._window_capture = None
+
+    def _close_window_capture(self) -> None:
+        if self._window_capture is not None:
+            self._window_capture.close()
+            self._window_capture = None
 
     def grab(self, timeout: float = 1.0):
         """Capture only the selected target window whenever WGC is available."""
@@ -82,7 +101,19 @@ class CaptureManager:
         if self._selected is None:
             raise RuntimeError("No capture source selected")
         if self._window_capture is not None:
-            return self._window_capture.grab(timeout)
+            if self._window_capture.closed:
+                # The session died (target destroyed or device lost). Drop it
+                # and try one rate-limited rebuild for transient device loss
+                # before callers fall back to full-screen capture.
+                self._close_window_capture()
+                if (
+                    self._selected.hwnd is not None
+                    and time.monotonic() >= self._rebuild_not_before
+                ):
+                    self._rebuild_not_before = time.monotonic() + 2.0
+                    self._start_window_capture(self._selected.hwnd)
+            if self._window_capture is not None:
+                return self._window_capture.grab(timeout)
         if self._selected.hwnd is not None:
             raise RuntimeError("Window Graphics Capture is unavailable for this target")
         return capture_screen(self._selected.bounds)
@@ -100,9 +131,7 @@ class CaptureManager:
             return None
 
     def close(self) -> None:
-        if self._window_capture is not None:
-            self._window_capture.close()
-            self._window_capture = None
+        self._close_window_capture()
 
     def clear(self) -> None:
         """Release the active capture session and forget its selected source."""
@@ -112,6 +141,8 @@ class CaptureManager:
 
     def configure(self, fps: int) -> int:
         self.fps = max(1, min(120, int(fps)))
-        if self._selected is not None:
-            self.select(self._selected.id)
+        if self._selected is not None and self._selected.hwnd is not None:
+            # Rebuild the session so the new fps takes effect immediately.
+            self._close_window_capture()
+            self._start_window_capture(self._selected.hwnd)
         return self.fps
