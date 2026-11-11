@@ -1,0 +1,17 @@
+{
+  "schema_version": 2,
+  "id": "starrail_script_06",
+  "game_id": "starrail",
+  "name": "自动领取委托",
+  "description": "",
+  "enabled": true,
+  "steps": [
+    "find_template(path=\"asset://crop_046836\", confidence=0.65, action=\"none\", anchor=\"center\", offset_x=0, offset_y=0, timeout_seconds=60, on_failure=\"skip\")",
+    "press_scan_codes(scan_code=Esc)",
+    "find_template(path=\"asset://crop_258096\", confidence=0.85, action=\"click\", anchor=\"center\", offset_x=0, offset_y=0, timeout_seconds=5, on_failure=\"skip\")",
+    "find_template(path=\"asset://crop_330804\", confidence=0.85, action=\"click\", anchor=\"center\", offset_x=0, offset_y=0, timeout_seconds=5, on_failure=\"skip\")",
+    "find_template(path=\"asset://crop_033310\", confidence=0.85, action=\"click\", anchor=\"center\", offset_x=0, offset_y=0, timeout_seconds=5, on_failure=\"skip\")",
+    "while_template(path=\"asset://crop_073683\", confidence=0.75, initial_wait=\"10\", max_duration=\"60\", on_failure=\"continue\", script_id=\"starrail_script_07\", max_iterations=3, interval_seconds=1)"
+  ],
+  "scope": "game"
+}

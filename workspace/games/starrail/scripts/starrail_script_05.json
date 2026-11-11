@@ -1,0 +1,23 @@
+{
+  "schema_version": 2,
+  "id": "starrail_script_05",
+  "game_id": "starrail",
+  "name": "自动领取无名勋礼",
+  "description": "",
+  "enabled": true,
+  "steps": [
+    "find_template(path=\"asset://crop_388259\", confidence=0.75, action=\"none\", anchor=\"center\", offset_x=0, offset_y=0, timeout_seconds=60, on_failure=\"skip_script\")",
+    "sleep(seconds=1)",
+    "input_key_down(scan_code=Alt)",
+    "find_template(path=\"asset://crop_388259\", confidence=0.75, action=\"click\", anchor=\"center\", offset_x=0, offset_y=0, timeout_seconds=5, on_failure=\"abort\")",
+    "input_key_up(scan_code=Alt)",
+    "find_template(path=\"asset://crop_531353\", confidence=0.85, action=\"click\", anchor=\"center\", offset_x=0, offset_y=0, timeout_seconds=5, on_failure=\"skip\")",
+    "find_template(path=\"asset://crop_597786\", confidence=0.85, action=\"click\", anchor=\"center\", offset_x=0, offset_y=0, timeout_seconds=5, on_failure=\"skip\")",
+    "sleep(seconds=2.0)",
+    "find_template(path=\"asset://crop_785341\", confidence=0.85, action=\"click\", anchor=\"center\", offset_x=0, offset_y=0, timeout_seconds=5, on_failure=\"skip\")",
+    "find_template(path=\"asset://crop_810124\", confidence=0.85, action=\"click\", anchor=\"center\", offset_x=0, offset_y=0, timeout_seconds=5, on_failure=\"skip\")",
+    "find_template(path=\"asset://crop_033310\", confidence=0.85, action=\"click\", anchor=\"center\", offset_x=0, offset_y=0, timeout_seconds=5, on_failure=\"skip\")",
+    "find_template(path=\"asset://crop_073683\", confidence=0.85, action=\"click\", anchor=\"center\", offset_x=0, offset_y=0, timeout_seconds=5, on_failure=\"skip\")"
+  ],
+  "scope": "game"
+}

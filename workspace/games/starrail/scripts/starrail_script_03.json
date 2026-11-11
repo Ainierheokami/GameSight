@@ -1,0 +1,13 @@
+{
+  "schema_version": 2,
+  "id": "starrail_script_03",
+  "game_id": "starrail",
+  "name": "关闭游戏",
+  "description": "",
+  "enabled": true,
+  "steps": [
+    "detach_hud",
+    "kill_process()"
+  ],
+  "scope": "game"
+}

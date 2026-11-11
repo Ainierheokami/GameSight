@@ -1,0 +1,13 @@
+{
+  "schema_version": 2,
+  "id": "starrail_script_04",
+  "game_id": "starrail",
+  "name": "领取活跃度",
+  "description": "",
+  "enabled": true,
+  "steps": [
+    "find_template(path=\"asset://crop_978735\", timeout_seconds=5, on_failure=\"skip\")",
+    "input_move()"
+  ],
+  "scope": "game"
+}

@@ -1,7 +1,8 @@
 {
+  "schema_version": 2,
   "id": "starrail_task_01",
   "game_id": "starrail",
-  "name": "1",
+  "name": "星铁-自动每日",
   "description": "",
   "enabled": true,
   "scripts": [
@@ -14,7 +15,7 @@
       "enabled": true
     },
     {
-      "script_id": "starrail_script_01",
+      "script_id": "starrail_script_06",
       "enabled": true
     },
     {
@@ -22,11 +23,22 @@
       "enabled": true
     },
     {
+      "script_id": "starrail_script_08",
+      "enabled": true
+    },
+    {
       "script_id": "starrail_script_01",
+      "enabled": true
+    },
+    {
+      "script_id": "starrail_script_05",
+      "enabled": true
+    },
+    {
+      "script_id": "starrail_script_03",
       "enabled": true
     }
   ],
   "steps": [],
-  "scope": "game",
-  "schema_version": 2
+  "scope": "game"
 }

@@ -1,4 +1,5 @@
 {
+  "schema_version": 2,
   "id": "2",
   "game_id": "starrail",
   "name": "登陆游戏",
@@ -6,8 +7,7 @@
   "enabled": true,
   "steps": [
     "foreground_window",
-    "find_template(path=\"asset://crop_096637\", timeout_seconds=120)"
+    "find_template(path=\"asset://crop_096637\", confidence=0.85, action=\"click\", anchor=\"center\", offset_x=0, offset_y=0, timeout_seconds=120, on_failure=\"skip_script\")"
   ],
-  "scope": "game",
-  "schema_version": 2
+  "scope": "game"
 }

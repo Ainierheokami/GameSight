@@ -1,0 +1,12 @@
+{
+  "schema_version": 2,
+  "id": "starrail_script_07",
+  "game_id": "starrail",
+  "name": "关闭",
+  "description": "",
+  "enabled": true,
+  "steps": [
+    "find_template(path=\"asset://crop_073683\", confidence=0.7, action=\"click\", anchor=\"center\", offset_x=0, offset_y=0, timeout_seconds=1, on_failure=\"skip\")"
+  ],
+  "scope": "game"
+}
