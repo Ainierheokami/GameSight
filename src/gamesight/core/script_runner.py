@@ -1183,6 +1183,8 @@ class ScriptRunner:
             on_failure = params.get("on_failure", "abort").strip().lower()
             raw_timeout = params.get("timeout_seconds", "").strip()
             timeout = float(raw_timeout) if (raw_timeout and float(raw_timeout) > 0) else 0.0
+            stable_frames = max(1, int(params.get("stable_frames", "2")))
+            stable_tolerance = max(0, int(float(params.get("stable_tolerance_px", "8"))))
 
             candidate_p = _resolve_template_path(raw_path, game=game, profile_registry=self._profile_registry)
             if not candidate_p or not candidate_p.is_file():
@@ -1203,10 +1205,12 @@ class ScriptRunner:
             }
             log_service.info(
                 "SCRIPT",
-                f"图像识别匹配「{candidate_p.name}」(阈值: {confidence:.2f}, 动作: {action}, 锚点: {anchor}, 偏移: {offset_x},{offset_y}, 失败策略: {on_failure})",
+                f"图像识别匹配「{candidate_p.name}」(阈值: {confidence:.2f}, 动作: {action}, 锚点: {anchor}, 偏移: {offset_x},{offset_y}, 稳定帧: {stable_frames}, 位置容差: {stable_tolerance}px, 失败策略: {on_failure})",
                 tmpl_detail,
             )
 
+            last_match_point: tuple[int, int] | None = None
+            stable_count = 0
             while True:
                 if evt.is_set():
                     return False
@@ -1214,6 +1218,24 @@ class ScriptRunner:
 
                 is_matched, score, box, _ = matcher.locate_detailed(frame, candidate_p, threshold=confidence)
                 if is_matched and box:
+                    current_match_point = (box.x, box.y)
+                    if (
+                        last_match_point is not None
+                        and max(
+                            abs(current_match_point[0] - last_match_point[0]),
+                            abs(current_match_point[1] - last_match_point[1]),
+                        ) <= stable_tolerance
+                    ):
+                        stable_count += 1
+                    else:
+                        stable_count = 1
+                    last_match_point = current_match_point
+                    if stable_count < stable_frames:
+                        # The UI is still moving. Recheck and use the newest
+                        # stable frame instead of clicking the first transient position.
+                        time.sleep(0.08)
+                        continue
+
                     local_x, local_y = _calculate_anchor_point(box, anchor, offset_x, offset_y)
                     screen_x, screen_y = local_x + frame_origin[0], local_y + frame_origin[1]
                     frame_height, frame_width = frame.shape[:2]
@@ -1270,6 +1292,9 @@ class ScriptRunner:
                         elif action == "move":
                             controller.move_to(screen_x, screen_y)
                     return True
+                else:
+                    last_match_point = None
+                    stable_count = 0
 
                 if timeout > 0:
                     if time.monotonic() - start_t >= timeout:

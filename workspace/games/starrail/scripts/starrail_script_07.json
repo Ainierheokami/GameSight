@@ -6,7 +6,7 @@
   "description": "",
   "enabled": true,
   "steps": [
-    "find_template(path=\"asset://crop_073683\", confidence=0.7, action=\"click\", anchor=\"center\", offset_x=0, offset_y=0, timeout_seconds=1, on_failure=\"skip\")"
+    "find_template(path=\"asset://crop_073683\", confidence=0.8, action=\"click\", timeout_seconds=5, stable_frames=2, stable_tolerance_px=8, on_failure=\"skip_script\")"
   ],
   "scope": "game"
 }

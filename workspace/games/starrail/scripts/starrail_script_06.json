@@ -6,12 +6,12 @@
   "description": "",
   "enabled": true,
   "steps": [
-    "find_template(path=\"asset://crop_046836\", confidence=0.65, action=\"none\", anchor=\"center\", offset_x=0, offset_y=0, timeout_seconds=60, on_failure=\"skip\")",
+    "find_template(path=\"asset://crop_046836\", confidence=0.75, action=\"none\", timeout_seconds=60, stable_frames=2, stable_tolerance_px=8, on_failure=\"skip_script\")",
     "press_scan_codes(scan_code=Esc)",
-    "find_template(path=\"asset://crop_258096\", confidence=0.85, action=\"click\", anchor=\"center\", offset_x=0, offset_y=0, timeout_seconds=5, on_failure=\"skip\")",
-    "find_template(path=\"asset://crop_330804\", confidence=0.85, action=\"click\", anchor=\"center\", offset_x=0, offset_y=0, timeout_seconds=5, on_failure=\"skip\")",
-    "find_template(path=\"asset://crop_033310\", confidence=0.85, action=\"click\", anchor=\"center\", offset_x=0, offset_y=0, timeout_seconds=5, on_failure=\"skip\")",
-    "while_template(path=\"asset://crop_073683\", confidence=0.75, initial_wait=\"10\", max_duration=\"60\", on_failure=\"continue\", script_id=\"starrail_script_07\", max_iterations=3, interval_seconds=1)"
+    "find_template(path=\"asset://crop_258096\", confidence=0.85, action=\"click\", timeout_seconds=5, stable_frames=2, stable_tolerance_px=8, on_failure=\"skip_script\")",
+    "find_template(path=\"asset://crop_330804\", confidence=0.85, action=\"click\", timeout_seconds=5, stable_frames=2, stable_tolerance_px=8, on_failure=\"skip_script\")",
+    "find_template(path=\"asset://crop_033310\", confidence=0.85, action=\"click\", timeout_seconds=5, stable_frames=2, stable_tolerance_px=8, on_failure=\"skip_script\")",
+    "while_template(path=\"asset://crop_073683\", confidence=0.8, initial_wait=10, max_duration=120, on_failure=\"skip_script\", script_id=\"starrail_script_07\", max_iterations=3, interval_seconds=1)"
   ],
   "scope": "game"
 }

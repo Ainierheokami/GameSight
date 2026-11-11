@@ -7,7 +7,7 @@
   "enabled": true,
   "steps": [
     "foreground_window",
-    "find_template(path=\"asset://crop_096637\", confidence=0.85, action=\"click\", anchor=\"center\", offset_x=0, offset_y=0, timeout_seconds=120, on_failure=\"skip_script\")"
+    "find_template(path=\"asset://crop_096637\", confidence=0.85, action=\"click\", timeout_seconds=120, stable_frames=2, stable_tolerance_px=8, on_failure=\"abort\")"
   ],
   "scope": "game"
 }

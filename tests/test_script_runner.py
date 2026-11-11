@@ -180,3 +180,36 @@ def test_failed_script_releases_held_inputs() -> None:
 
     assert runner.run_script(script, game=SimpleNamespace(process_name="", name="")) is False
     assert controller.calls[-1] == ("key_up", 56)
+
+
+def test_find_template_clicks_only_after_position_stabilizes(monkeypatch, tmp_path: Path) -> None:
+    template_path = tmp_path / "moving-button.png"
+    template_path.write_bytes(b"placeholder")
+    frame = np.zeros((100, 120, 3), dtype=np.uint8)
+
+    class CaptureFrames:
+        def latest_frame_with_source(self):
+            return frame, None
+
+    positions = iter([
+        Rect(10, 20, 20, 10),
+        Rect(30, 40, 20, 10),
+        Rect(31, 41, 20, 10),
+    ])
+    from gamesight.vision.template import TemplateMatcher
+    monkeypatch.setattr(
+        TemplateMatcher,
+        "locate_detailed",
+        lambda *_args, **_kwargs: (True, 0.95, next(positions), (0, 0)),
+    )
+
+    controller = FakeController()
+    runner = ScriptRunner(capture_manager=CaptureFrames())
+    runner._controller = controller
+
+    assert runner.execute_step(
+        f'find_template(path="{template_path}", action="click", timeout_seconds=1, stable_frames=2, stable_tolerance_px=3)'
+    ) is True
+    assert ("move_to", (41, 46)) in controller.calls
+    assert ("move_to", (20, 25)) not in controller.calls
+    assert ("move_to", (40, 45)) not in controller.calls
