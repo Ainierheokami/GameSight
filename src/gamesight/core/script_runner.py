@@ -644,6 +644,10 @@ class ScriptRunner:
         self._pause_event = Event()
         self._pause_event.set()
         self._current_status = ExecutionStatus()
+        # Track only inputs issued by this runner so a failed step cannot leave
+        # Alt/Ctrl or a mouse button logically held in the target game.
+        self._held_scan_codes: set[int] = set()
+        self._held_mouse_buttons: set[str] = set()
 
         def _forward_to_overlay(entry: Any) -> None:
             lvl = str(getattr(entry, "level", "INFO")).upper()
@@ -704,6 +708,7 @@ class ScriptRunner:
         return not (evt.is_set() or self._stop_event.is_set())
 
     def stop(self) -> bool:
+        stopped = False
         with self._lock:
             self._stop_event.set()
             self._pause_event.set()  # 唤醒挂起的暂停
@@ -713,11 +718,64 @@ class ScriptRunner:
                 self._current_status.status = "stopped"
                 self._current_status.error_message = "执行已被用户手动中止。"
                 self._current_status.elapsed_seconds = round(time.time() - self._current_status.started_at, 1)
-                log_service.warn("SCRIPT", "自动化执行流程已被用户手动中止。")
-                if self._overlay:
-                    self._overlay.write("已中止执行")
-                return True
-            return False
+                stopped = True
+        if stopped:
+            self._release_held_inputs()
+            log_service.warn("SCRIPT", "自动化执行流程已被用户手动中止。")
+            if self._overlay:
+                self._overlay.write("已中止执行")
+        return stopped
+
+    def _release_held_inputs(self) -> None:
+        """Release only keys/buttons pressed by this runner after failure/stop."""
+        controller = self._controller
+        if controller is None:
+            return
+        with self._lock:
+            scan_codes = tuple(self._held_scan_codes)
+            buttons = tuple(self._held_mouse_buttons)
+            self._held_scan_codes.clear()
+            self._held_mouse_buttons.clear()
+        for scan_code in reversed(scan_codes):
+            try:
+                controller.key_up(scan_code)
+            except Exception as error:
+                log_service.warn("INPUT", f"清理按键状态失败 (扫描码: {scan_code}): {error}")
+        for button in buttons:
+            try:
+                controller.mouse_up(button)
+            except Exception as error:
+                log_service.warn("INPUT", f"清理鼠标状态失败 (按键: {button}): {error}")
+
+    def _track_key_down(self, scan_code: int, controller: InputController) -> None:
+        with self._lock:
+            self._held_scan_codes.add(scan_code)
+        try:
+            controller.key_down(scan_code)
+        except Exception:
+            with self._lock:
+                self._held_scan_codes.discard(scan_code)
+            raise
+
+    def _track_key_up(self, scan_code: int, controller: InputController) -> None:
+        controller.key_up(scan_code)
+        with self._lock:
+            self._held_scan_codes.discard(scan_code)
+
+    def _track_mouse_down(self, button: str, controller: InputController) -> None:
+        with self._lock:
+            self._held_mouse_buttons.add(button)
+        try:
+            controller.mouse_down(button)
+        except Exception:
+            with self._lock:
+                self._held_mouse_buttons.discard(button)
+            raise
+
+    def _track_mouse_up(self, button: str, controller: InputController) -> None:
+        controller.mouse_up(button)
+        with self._lock:
+            self._held_mouse_buttons.discard(button)
 
     def _latest_match_frame(self):
         """Return a frame plus the coordinate space it actually came from.
@@ -1089,13 +1147,13 @@ class ScriptRunner:
         elif kind == "input_mouse_down":
             btn = params.get("button", "left")
             if controller:
-                controller.mouse_down(btn)
+                self._track_mouse_down(btn, controller)
             return True
 
         elif kind == "input_mouse_up":
             btn = params.get("button", "left")
             if controller:
-                controller.mouse_up(btn)
+                self._track_mouse_up(btn, controller)
             return True
 
         elif kind == "input_scroll":
@@ -1108,7 +1166,7 @@ class ScriptRunner:
         elif kind == "input_key_down":
             sc = _resolve_scancode(params.get("scan_code", "0"))
             if sc > 0 and controller:
-                controller.key_down(sc)
+                self._track_key_down(sc, controller)
             return True
 
         elif kind == "find_template":
@@ -1265,7 +1323,7 @@ class ScriptRunner:
         elif kind == "input_key_up":
             sc = _resolve_scancode(params.get("scan_code", "0"))
             if sc > 0 and controller:
-                controller.key_up(sc)
+                self._track_key_up(sc, controller)
             return True
         elif kind == "run_script":
             target_id = params.get("script_id", params.get("id", "")).strip()
@@ -1548,6 +1606,7 @@ class ScriptRunner:
                     self._current_status.status = "stopped"
                     self._current_status.error_message = "执行已被用户手动中止。"
                     self._current_status.elapsed_seconds = round(time.time() - self._current_status.started_at, 1)
+                self._release_held_inputs()
                 log_service.warn("SCRIPT", f"脚本「{script.name}」已由用户中止。")
                 return False
 
@@ -1565,11 +1624,13 @@ class ScriptRunner:
             try:
                 self.execute_step(step_expr, game=resolved_game, stop_event=evt)
             except SkipScriptException as sse:
+                self._release_held_inputs()
                 log_service.info("SCRIPT", f"⏩ 脚本「{script.name}」在步骤 [{idx}] 触发失败策略【跳过本脚本】: {sse.reason}")
                 if self._overlay:
                     self._overlay.write(f"跳过脚本: {script.name}")
                 break
             except Exception as e:
+                self._release_held_inputs()
                 err_text = str(e)
                 screenshot = _capture_error_snapshot(self._capture_manager)
                 with self._lock:
@@ -1593,6 +1654,7 @@ class ScriptRunner:
                     self._overlay.write(f"执行中断: {script.name}")
                 return False
 
+        self._release_held_inputs()
         if parent_task is None:
             with self._lock:
                 self._current_status.is_running = False

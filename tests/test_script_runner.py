@@ -26,6 +26,15 @@ class FakeController:
     def key_down(self, scan_code: int) -> None:
         self.calls.append(("key_down", scan_code))
 
+    def key_up(self, scan_code: int) -> None:
+        self.calls.append(("key_up", scan_code))
+
+    def mouse_down(self, button: str) -> None:
+        self.calls.append(("mouse_down", button))
+
+    def mouse_up(self, button: str) -> None:
+        self.calls.append(("mouse_up", button))
+
 
 def test_click_rejects_elevated_game_before_sending_input(monkeypatch) -> None:
     controller = FakeController()
@@ -153,3 +162,21 @@ def test_find_template_does_not_map_desktop_fallback_through_window(monkeypatch,
 
     assert runner.execute_step(f'find_template(path="{template_path}", action="click")') is True
     assert ("move_to", (20, 25)) in controller.calls
+
+
+def test_failed_script_releases_held_inputs() -> None:
+    controller = FakeController()
+    runner = ScriptRunner()
+    runner._controller = controller
+    script = SimpleNamespace(
+        id="failed",
+        game_id="",
+        name="失败流程",
+        steps=(
+            "input_key_down(scan_code=Alt)",
+            'find_template(path="missing-template.png")',
+        ),
+    )
+
+    assert runner.run_script(script, game=SimpleNamespace(process_name="", name="")) is False
+    assert controller.calls[-1] == ("key_up", 56)
