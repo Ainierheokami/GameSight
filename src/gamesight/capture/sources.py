@@ -118,17 +118,30 @@ class CaptureManager:
             raise RuntimeError("Window Graphics Capture is unavailable for this target")
         return capture_screen(self._selected.bounds)
 
+    def latest_frame_with_source(self, timeout: float = 1.0):
+        """Return ``(frame, source)`` while preserving the real capture origin.
+
+        A selected window can fall back to a desktop screenshot when WGC is
+        unavailable. Returning ``None`` for the source in that case is
+        intentional: callers must treat the frame as desktop coordinates and
+        must not map it through the selected window client rectangle.
+        """
+        selected = self._selected
+        if selected is not None:
+            try:
+                return self.grab(timeout), selected
+            except Exception:
+                # The fallback is a desktop frame, not a window-local frame.
+                pass
+        try:
+            return capture_screen(), None
+        except Exception:
+            return None, None
+
     def latest_frame(self, timeout: float = 1.0):
         """Safely grab the latest frame from the selected source or fall back to screen capture."""
-        try:
-            if self._selected is not None:
-                return self.grab(timeout)
-        except Exception:
-            pass
-        try:
-            return capture_screen()
-        except Exception:
-            return None
+        frame, _source = self.latest_frame_with_source(timeout)
+        return frame
 
     def close(self) -> None:
         self._close_window_capture()

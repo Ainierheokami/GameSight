@@ -27,7 +27,12 @@ class PillowCapture:
     def grab(self, region: Rect | None = None) -> np.ndarray:
         bbox = None if region is None else (region.x, region.y, region.x + region.width, region.y + region.height)
         try:
-            return np.asarray(ImageGrab.grab(bbox=bbox, all_screens=True).convert("RGB"))
+            # Keep every capture backend on the same BGR contract. OpenCV
+            # template matching and JPEG/PNG encoding consume BGR frames;
+            # returning Pillow's native RGB order makes colored templates
+            # score incorrectly whenever DXcam is unavailable.
+            rgb = np.asarray(ImageGrab.grab(bbox=bbox, all_screens=True).convert("RGB"))
+            return rgb[:, :, ::-1].copy()
         except OSError as error:
             raise CaptureError("Unable to capture the desktop. Check that a graphical session is active.") from error
 
@@ -67,7 +72,7 @@ def default_capture() -> FrameCapture:
 
 
 def capture_screen(region: Rect | None = None, *, all_screens: bool = False) -> np.ndarray:
-    """Capture the desktop, or a pixel region, as an RGB Pillow image.
+    """Capture the desktop, or a pixel region, as a BGR NumPy image.
 
     On Windows, ``all_screens=True`` captures the complete virtual desktop.
     ``region`` always uses absolute desktop pixels.

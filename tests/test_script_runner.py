@@ -1,8 +1,12 @@
 from types import SimpleNamespace
+from pathlib import Path
+
+import numpy as np
 
 import pytest
 
 from gamesight.core import script_runner
+from gamesight.core.contracts import Rect
 from gamesight.core.script_runner import ScriptRunner
 
 
@@ -118,3 +122,34 @@ def test_capture_point_scales_to_live_client_size_after_display_change(monkeypat
 
     assert (screen_x, screen_y) == (-768, 532)
     assert client_size == (1536, 864)
+
+
+def test_find_template_does_not_map_desktop_fallback_through_window(monkeypatch, tmp_path: Path) -> None:
+    template_path = tmp_path / "button.png"
+    template_path.write_bytes(b"placeholder")
+    frame = np.zeros((100, 120, 3), dtype=np.uint8)
+
+    class CaptureFallback:
+        def latest_frame_with_source(self):
+            # The selected window existed, but WGC fell back to a desktop frame.
+            return frame, None
+
+    controller = FakeController()
+    runner = ScriptRunner(capture_manager=CaptureFallback())
+    runner._controller = controller
+
+    # Patch the imported matcher class at its module boundary.
+    from gamesight.vision.template import TemplateMatcher
+    monkeypatch.setattr(
+        TemplateMatcher,
+        "locate_detailed",
+        lambda *_args, **_kwargs: (True, 0.99, Rect(10, 20, 20, 10), (20, 25)),
+    )
+    monkeypatch.setattr(
+        script_runner,
+        "_capture_point_to_screen",
+        lambda *_args, **_kwargs: (_ for _ in ()).throw(AssertionError("desktop fallback must not be window-mapped")),
+    )
+
+    assert runner.execute_step(f'find_template(path="{template_path}", action="click")') is True
+    assert ("move_to", (20, 25)) in controller.calls

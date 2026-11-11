@@ -18,6 +18,31 @@ class TemplateMatcher:
     files inside that game's adapter; this class contains no game knowledge.
     """
 
+    def __init__(self) -> None:
+        # A find_template step can inspect the same asset hundreds of times
+        # while waiting. Cache decoded pixels and invalidate when the file
+        # changes so repeated recognition does not perform disk I/O per frame.
+        self._template_cache: dict[str, tuple[int, int, np.ndarray]] = {}
+
+    def _load_template(self, template: str | Path) -> np.ndarray:
+        path = Path(template)
+        try:
+            stat = path.stat()
+        except OSError as error:
+            raise FileNotFoundError(f"Template image not found or unreadable: {template}") from error
+
+        key = str(path.resolve())
+        signature = (stat.st_mtime_ns, stat.st_size)
+        cached = self._template_cache.get(key)
+        if cached is not None and cached[:2] == signature:
+            return cached[2]
+
+        target = cv2.imread(str(path), cv2.IMREAD_COLOR)
+        if target is None:
+            raise FileNotFoundError(f"Template image not found or unreadable: {template}")
+        self._template_cache[key] = (signature[0], signature[1], target)
+        return target
+
     def locate(self, image: np.ndarray, template: str | Path, *, threshold: float = 0.85, region: Rect | None = None) -> Match | None:
         if not 0.0 <= threshold <= 1.0:
             raise ValueError("threshold must be between 0 and 1")
@@ -26,9 +51,7 @@ class TemplateMatcher:
         if region is not None:
             offset_x, offset_y = region.x, region.y
             source = source[region.y : region.y + region.height, region.x : region.x + region.width]
-        target = cv2.imread(str(template), cv2.IMREAD_COLOR)
-        if target is None:
-            raise FileNotFoundError(f"Template image not found or unreadable: {template}")
+        target = self._load_template(template)
         source_bgr = source if source.shape[2] == 3 else cv2.cvtColor(source, cv2.COLOR_BGRA2BGR)
         height, width = target.shape[:2]
         if height > source_bgr.shape[0] or width > source_bgr.shape[1]:
@@ -45,9 +68,7 @@ class TemplateMatcher:
         *,
         threshold: float = 0.85,
     ) -> tuple[bool, float, Rect | None, tuple[int, int]]:
-        target = cv2.imread(str(template), cv2.IMREAD_COLOR)
-        if target is None:
-            raise FileNotFoundError(f"Template image not found or unreadable: {template}")
+        target = self._load_template(template)
         source_bgr = image if image.shape[2] == 3 else cv2.cvtColor(image, cv2.COLOR_BGRA2BGR)
         height, width = target.shape[:2]
         if height > source_bgr.shape[0] or width > source_bgr.shape[1]:

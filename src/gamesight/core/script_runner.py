@@ -719,6 +719,36 @@ class ScriptRunner:
                 return True
             return False
 
+    def _latest_match_frame(self):
+        """Return a frame plus the coordinate space it actually came from.
+
+        Window Graphics Capture returns client-local pixels. If that backend
+        fails, CaptureManager falls back to a desktop frame; in that case the
+        selected window must not be used for coordinate conversion.
+        """
+        from gamesight.core.capture import capture_screen
+
+        if self._capture_manager:
+            with_source = getattr(self._capture_manager, "latest_frame_with_source", None)
+            if callable(with_source):
+                frame, source = with_source()
+                if frame is not None:
+                    hwnd = getattr(source, "hwnd", None) if source is not None else None
+                    bounds = getattr(source, "bounds", None) if source is not None else None
+                    origin = (
+                        (int(getattr(bounds, "x", 0)), int(getattr(bounds, "y", 0)))
+                        if source is not None and hwnd is None and bounds is not None
+                        else (0, 0)
+                    )
+                    return frame, hwnd, origin
+            else:
+                frame = self._capture_manager.latest_frame()
+                if frame is not None:
+                    return frame, None, (0, 0)
+
+        frame = capture_screen()
+        return frame, None, (0, 0)
+
     def _capture_error_snapshot(self) -> str | None:
         """捕获当前画面的 JPEG Base64 快照。"""
         return _capture_error_snapshot(self._capture_manager)
@@ -1122,21 +1152,12 @@ class ScriptRunner:
             while True:
                 if evt.is_set():
                     return False
-                frame = None
-                hwnd_target = None
-                if self._capture_manager:
-                    frame = self._capture_manager.latest_frame()
-                    if self._capture_manager._selected and self._capture_manager._selected.hwnd:
-                        hwnd_target = self._capture_manager._selected.hwnd
-                if not hwnd_target and game and getattr(game, "process_name", None):
-                    hwnd_target = _find_window_by_process(game.process_name, getattr(game, "name", ""))
-                if frame is None:
-                    frame = capture_screen()
+                frame, hwnd_target, frame_origin = self._latest_match_frame()
 
                 is_matched, score, box, _ = matcher.locate_detailed(frame, candidate_p, threshold=confidence)
                 if is_matched and box:
                     local_x, local_y = _calculate_anchor_point(box, anchor, offset_x, offset_y)
-                    screen_x, screen_y = local_x, local_y
+                    screen_x, screen_y = local_x + frame_origin[0], local_y + frame_origin[1]
                     frame_height, frame_width = frame.shape[:2]
                     client_size = (frame_width, frame_height)
                     if hwnd_target and sys.platform == "win32":
@@ -1317,12 +1338,7 @@ class ScriptRunner:
             while True:
                 if evt.is_set():
                     return False
-                frame = None
-                if self._capture_manager:
-                    frame = self._capture_manager.latest_frame()
-                if frame is None:
-                    from gamesight.core.capture import capture_screen
-                    frame = capture_screen()
+                frame, _hwnd_target, _frame_origin = self._latest_match_frame()
 
                 is_matched, score, _, _ = matcher.locate_detailed(frame, candidate_p, threshold=confidence)
                 if kind == "if_template" and is_matched:
@@ -1423,12 +1439,7 @@ class ScriptRunner:
                     while True:
                         if evt.is_set():
                             return False
-                        frame = None
-                        if self._capture_manager:
-                            frame = self._capture_manager.latest_frame()
-                        if frame is None:
-                            from gamesight.core.capture import capture_screen
-                            frame = capture_screen()
+                        frame, _hwnd_target, _frame_origin = self._latest_match_frame()
 
                         is_matched, score, _, _ = matcher.locate_detailed(frame, candidate_p, threshold=confidence)
                         condition_met = is_matched if kind == "while_template" else (not is_matched)
@@ -1448,12 +1459,7 @@ class ScriptRunner:
                             raise SkipScriptException(f"初始等待未满足条件 [{kind}]")
                         break
                 else:
-                    frame = None
-                    if self._capture_manager:
-                        frame = self._capture_manager.latest_frame()
-                    if frame is None:
-                        from gamesight.core.capture import capture_screen
-                        frame = capture_screen()
+                    frame, _hwnd_target, _frame_origin = self._latest_match_frame()
 
                     is_matched, score, _, _ = matcher.locate_detailed(frame, candidate_p, threshold=confidence)
                     condition_met = is_matched if kind == "while_template" else (not is_matched)
