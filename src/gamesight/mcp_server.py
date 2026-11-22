@@ -17,7 +17,7 @@ from pathlib import Path
 from typing import Annotated
 from urllib.error import HTTPError, URLError
 from urllib.parse import quote, urlencode
-from urllib.request import Request, urlopen
+from urllib.request import Request, ProxyHandler, build_opener
 
 import anyio
 from mcp.server.fastmcp import FastMCP
@@ -68,6 +68,7 @@ _CANONICAL_TERMINAL_STATES = {
     "stale": "failed",
 }
 _WEB_API_BASE = "http://127.0.0.1:8787"
+_LOCAL_WEB_OPENER = build_opener(ProxyHandler({}))
 
 _RUN_HISTORY: dict[str, dict[str, object]] = {}
 _RUN_ORDER: list[str] = []
@@ -165,7 +166,7 @@ def _web_json(method: str, path: str, payload: dict[str, object] | None = None) 
     last_error: Exception | None = None
     for attempt in range(2):
         try:
-            with urlopen(request, timeout=3.0) as response:
+            with _LOCAL_WEB_OPENER.open(request, timeout=3.0) as response:
                 decoded = json.loads(response.read().decode("utf-8"))
             if not isinstance(decoded, dict):
                 raise RuntimeError("GameSight WebUI 返回了无效响应。")
