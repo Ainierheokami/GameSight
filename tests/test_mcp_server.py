@@ -82,6 +82,24 @@ def test_mcp_server_has_expected_name() -> None:
     assert mcp.name == "GameSight"
 
 
+def test_module_entrypoint_is_treated_as_mcp_console(monkeypatch) -> None:
+    monkeypatch.setattr(mcp_server, "__name__", "__main__")
+    monkeypatch.setattr(mcp_server.sys, "argv", ["python"])
+
+    assert mcp_server._is_mcp_console_entrypoint() is True
+
+
+def test_main_marks_wrapper_launch_as_mcp_console(monkeypatch) -> None:
+    monkeypatch.delenv("GAMESIGHT_MCP_SERVER", raising=False)
+    monkeypatch.setattr(mcp_server, "enable_per_monitor_dpi_awareness", lambda: None)
+    monkeypatch.setattr(mcp_server.mcp, "run", lambda **_kwargs: None)
+
+    mcp_server.main()
+
+    assert mcp_server.os.environ["GAMESIGHT_MCP_SERVER"] == "1"
+    mcp_server.os.environ.pop("GAMESIGHT_MCP_SERVER", None)
+
+
 def test_input_and_window_tools_are_removed() -> None:
     removed = {
         "press_scan_codes",

@@ -144,6 +144,8 @@ def _is_mcp_console_entrypoint() -> bool:
     """Avoid auto-delegating library/test callers merely because port 8787 is open."""
     if os.environ.get("GAMESIGHT_MCP_SERVER") == "1":
         return True
+    if __name__ == "__main__":
+        return True
     stem = Path(sys.argv[0]).stem.lower()
     if stem in {"gamesight-mcp", "mcp_server"} or sys.argv[0].endswith("mcp_server.py"):
         return True
@@ -985,6 +987,11 @@ async def _mcp_get_run_result(run_id: str = "", wait_seconds: float = 0) -> dict
 
 def main() -> None:
     """Run as an MCP stdio server. Keep stdout reserved for MCP protocol frames."""
+    # Mark module-based and wrapper-based launches so tool calls use the
+    # elevated WebUI broker when one is running. Without this marker, a
+    # launcher such as ``python -c 'from gamesight.mcp_server import main; main()'``
+    # looks like a normal library caller and may try to inject input locally.
+    os.environ["GAMESIGHT_MCP_SERVER"] = "1"
     enable_per_monitor_dpi_awareness()
     mcp.run(transport="stdio")
 
