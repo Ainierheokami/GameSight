@@ -153,7 +153,25 @@ def _is_mcp_console_entrypoint() -> bool:
     return False
 
 
-def _web_json(method: str, path: str, payload: dict[str, object] | None = None) -> dict[str, object]:
+_WEB_TIMEOUT_SECONDS = 3.0
+# auto-bind 会在 WebUI 里等游戏窗口出现（wait_seconds），HTTP 超时要比它长
+_AUTO_BIND_EXTRA_SECONDS = 15.0
+
+
+def _is_timeout(error: BaseException) -> bool:
+    if isinstance(error, TimeoutError):
+        return True
+    reason = getattr(error, "reason", None)
+    return isinstance(reason, TimeoutError) or "timed out" in str(reason or error).lower()
+
+
+def _web_json(
+    method: str,
+    path: str,
+    payload: dict[str, object] | None = None,
+    *,
+    timeout: float = _WEB_TIMEOUT_SECONDS,
+) -> dict[str, object]:
     data = json.dumps(payload).encode("utf-8") if payload is not None else None
     headers = {"Content-Type": "application/json"} if data is not None else {}
     headers["Connection"] = "close"
@@ -166,7 +184,7 @@ def _web_json(method: str, path: str, payload: dict[str, object] | None = None) 
     last_error: Exception | None = None
     for attempt in range(2):
         try:
-            with _LOCAL_WEB_OPENER.open(request, timeout=3.0) as response:
+            with _LOCAL_WEB_OPENER.open(request, timeout=timeout) as response:
                 decoded = json.loads(response.read().decode("utf-8"))
             if not isinstance(decoded, dict):
                 raise RuntimeError("GameSight WebUI 返回了无效响应。")
@@ -175,6 +193,12 @@ def _web_json(method: str, path: str, payload: dict[str, object] | None = None) 
             detail = error.read().decode("utf-8", errors="replace")
             raise RuntimeError(f"GameSight WebUI 请求失败 ({error.code}): {detail}") from error
         except (URLError, TimeoutError, OSError) as error:
+            if _is_timeout(error):
+                # 服务连上了只是还没处理完：不重试（POST 重发会重复执行），也不要说成没开 WebUI
+                raise RuntimeError(
+                    f"GameSight WebUI 处理 {method} {path} 超过 {timeout:.0f} 秒还没返回；"
+                    "服务在运行，可能还在等待游戏窗口或执行中，可以稍后用 get_capture_status 或 get_run_result 查看结果。"
+                ) from error
             last_error = error
             if attempt == 0:
                 time.sleep(0.05)
@@ -562,7 +586,12 @@ def auto_bind_capture(
         "wait_seconds": max(0.0, min(float(wait_seconds), 120.0)),
     }
     if _capture_backend() == "web":
-        return _web_json("POST", "/api/capture/auto-bind", payload)
+        return _web_json(
+            "POST",
+            "/api/capture/auto-bind",
+            payload,
+            timeout=float(payload["wait_seconds"]) + _AUTO_BIND_EXTRA_SECONDS,
+        )
     game = _game_for_id(payload["game_id"]) if payload["game_id"] else None
     source = capture_manager.auto_select(
         process_name=payload["process_name"] or (getattr(game, "process_name", "") if game else ""),

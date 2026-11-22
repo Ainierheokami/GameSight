@@ -264,6 +264,54 @@ def test_normal_integrity_mcp_requires_elevated_webui(monkeypatch) -> None:
         mcp_server._preferred_backend()
 
 
+class _FakeOpener:
+    def __init__(self, error: BaseException) -> None:
+        self.error = error
+        self.calls: list[float] = []
+
+    def open(self, request, timeout=None):
+        self.calls.append(timeout)
+        raise self.error
+
+
+def test_web_timeout_is_not_reported_as_missing_webui_and_is_not_retried(monkeypatch) -> None:
+    opener = _FakeOpener(urllib.error.URLError(TimeoutError("timed out")))
+    monkeypatch.setattr(mcp_server, "_LOCAL_WEB_OPENER", opener)
+
+    with pytest.raises(RuntimeError) as caught:
+        mcp_server._web_json("POST", "/api/capture/auto-bind", {"game_id": "starrail"}, timeout=7)
+
+    assert "超过 7 秒还没返回" in str(caught.value)
+    assert "start_webui.bat" not in str(caught.value)
+    assert opener.calls == [7]
+
+
+def test_web_connection_refused_still_asks_for_elevated_webui(monkeypatch) -> None:
+    opener = _FakeOpener(urllib.error.URLError(ConnectionRefusedError("refused")))
+    monkeypatch.setattr(mcp_server, "_LOCAL_WEB_OPENER", opener)
+    monkeypatch.setattr(mcp_server.time, "sleep", lambda _seconds: None)
+
+    with pytest.raises(RuntimeError, match="start_webui.bat"):
+        mcp_server._web_json("GET", "/api/execution/status")
+
+    assert opener.calls == [mcp_server._WEB_TIMEOUT_SECONDS] * 2
+
+
+def test_auto_bind_waits_longer_than_the_window_wait(monkeypatch) -> None:
+    monkeypatch.setattr(mcp_server, "_capture_backend", lambda: "web")
+    seen: dict[str, object] = {}
+
+    def fake_web_json(method: str, path: str, payload=None, *, timeout: float = 3.0):
+        seen.update(method=method, path=path, payload=payload, timeout=timeout)
+        return {"capture_bound": True}
+
+    monkeypatch.setattr(mcp_server, "_web_json", fake_web_json)
+
+    assert mcp_server.auto_bind_capture(game_id="starrail", wait_seconds=20) == {"capture_bound": True}
+    assert seen["path"] == "/api/capture/auto-bind"
+    assert seen["timeout"] == 20 + mcp_server._AUTO_BIND_EXTRA_SECONDS
+
+
 def _seed_run(monkeypatch, target: str = "demo-script", kind: str = "script", queued_at: float | None = None) -> str:
     monkeypatch.setattr(mcp_server, "_RUN_HISTORY", {})
     monkeypatch.setattr(mcp_server, "_RUN_ORDER", [])
