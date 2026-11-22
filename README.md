@@ -85,14 +85,25 @@ gamesight-web
 
 ## MCP 智能体接入
 
-运行 `gamesight-mcp` 可启动标准 MCP stdio Server。出于安全考虑，工具面被刻意收窄为脚本/任务执行编排，不暴露任何键鼠注入、窗口操控或采集源控制能力：
+运行 `gamesight-mcp` 可启动标准 MCP stdio Server。工具面提供工作区脚本编辑、脚本校验、执行观测和应用窗口捕获绑定能力，键鼠注入仍由 GameSight 执行器内部处理：
 
 - `list_runnables`：列出工作区中可执行的脚本与任务（id、名称、步骤数、启用状态）。
+- `inspect_script`：读取脚本步骤、内容版本和 agent 生成的备份列表。
+- `validate_script`：校验脚本步骤表达式、步骤类型、子脚本引用和素材引用。
+- `update_script`：在版本匹配并通过校验后更新脚本步骤，更新前自动生成备份。
+- `list_script_revisions`：列出当前版本和可回滚版本。
+- `rollback_script`：恢复指定的 agent 备份。
 - `start_run`：按 id 启动一个已启用的脚本或任务；已有执行在跑时拒绝重复启动。
 - `stop_run`：停止当前执行中的运行。
 - `get_run_result`：查询某次运行（默认最近一次）的结果，支持等待至多 120 秒。运行结束后返回成功/失败摘要，以及 `result.json`、`report.log` 与现场截图的访问 URL。
+- `list_capture_sources`：列出显示器和可见窗口捕获源。
+- `get_capture_status`：查询当前捕获源和捕获设置。
+- `auto_bind_capture`：按游戏档案、进程名或窗口标题等待并绑定应用窗口。
+- `capture_snapshot`：获取当前捕获源的现场截图 URL。
 
 启动/停止动作会写入 `var/logs/mcp-input.jsonl` 审计日志。结果产物保存在 `var/runs/<run_id>/`，由 MCP 进程内嵌的 HTTP 服务对外提供，该服务**只绑定本机回环地址 `127.0.0.1` 并使用随机端口**，且仅允许访问白名单文件名，无法遍历其他路径，也不会暴露到局域网或公网。
+
+WebUI 的“启动游戏”接口会在启动进程后按游戏档案中的进程名等待主窗口，并自动选择捕获源、聚焦窗口和附着 HUD。脚本中的 `launch_process(...)` 也会默认等待目标窗口并完成同样的绑定，可使用 `auto_bind=false` 关闭这一步。
 
 ## 自动化工作区
 

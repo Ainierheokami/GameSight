@@ -1,14 +1,13 @@
-"""MCP stdio server exposing GameSight script/task execution with loopback-only results.
+"""MCP stdio server exposing GameSight automation and bounded script editing.
 
-The tool surface is intentionally minimal: list configured runnables, start or
-stop one run, and fetch the finished-run outcome. Screenshots and execution
-logs are written by :mod:`gamesight.mcp_artifacts` and served from
-``127.0.0.1`` exclusively. Input injection and window manipulation are not
-exposed through MCP.
+The server exposes workspace-scoped profile editing, validation, capture
+observation, and script execution. Screenshots and execution logs are written
+by :mod:`gamesight.mcp_artifacts` and served from ``127.0.0.1`` exclusively.
 """
 from __future__ import annotations
 
 import json
+import hashlib
 import re
 import sys
 import threading
@@ -25,8 +24,15 @@ from mcp.server.fastmcp import FastMCP
 from pydantic import Field
 
 from gamesight import __version__, mcp_artifacts
-from gamesight.core.script_runner import ExecutionStatus, _capture_error_snapshot, _process_is_elevated
-from gamesight.storage import app_paths
+from gamesight.core.script_runner import (
+    ExecutionStatus,
+    _capture_error_snapshot,
+    _parse_step_expression,
+    _process_is_elevated,
+    _resolve_template_path,
+)
+from gamesight.profiles import ScriptProfile
+from gamesight.storage import app_paths, read_json, safe_id, write_json
 from gamesight.platform_windows import enable_per_monitor_dpi_awareness
 from gamesight.web.app import capture_manager, log_service, profile_registry, script_runner
 
@@ -42,8 +48,10 @@ mcp = FastMCP(
         "from the returned async_continuation object: call its poll_tool with poll_args to inspect live "
         "step progress, wait at least retry_after seconds between checks, and stop as soon as "
         "async_continuation.terminal is true. Poll results carry real-time step hints, success/failure status, "
-        "plus screenshot and execution-log URLs served from 127.0.0.1 only. Keyboard/mouse injection and "
-        "window manipulation are intentionally not exposed."
+        "plus screenshot and execution-log URLs served from 127.0.0.1 only. Use inspect_script, "
+        "validate_script, update_script, list_script_revisions, and rollback_script for bounded script "
+        "editing. Use list_capture_sources, get_capture_status, auto_bind_capture, and capture_snapshot "
+        "to observe or bind the configured application window."
     ),
 )
 
@@ -287,6 +295,307 @@ def _async_continuation(state: str, run_id: str, *, terminal: bool) -> dict[str,
         payload["poll_args"] = {"run_id": run_id, "wait_seconds": _POLL_WAIT_SECONDS}
         payload["retry_after"] = _POLL_RETRY_AFTER_SECONDS
     return payload
+
+
+_KNOWN_STEP_KINDS = {
+    "foreground_window",
+    "wait_window",
+    "attach_hud",
+    "detach_hud",
+    "bind_capture",
+    "launch_process",
+    "check_process",
+    "is_running",
+    "capture_and_verify",
+    "kill_process",
+    "close_process",
+    "close_window",
+    "press_chord",
+    "type_text",
+    "press_scan_codes",
+    "sleep",
+    "click",
+    "input_click",
+    "input_move",
+    "input_mouse_down",
+    "input_mouse_up",
+    "input_scroll",
+    "input_key_down",
+    "input_key_up",
+    "find_template",
+    "run_script",
+    "loop",
+    "if_template",
+    "if_not_template",
+    "while_template",
+    "while_not_template",
+}
+
+
+def _find_script(script_id: str):
+    profile_registry.ensure_defaults()
+    key = script_id.strip()
+    script = next((item for item in profile_registry.scripts() if item.id == key), None)
+    if script is None:
+        raise ValueError(f"Unknown script id: {key}")
+    return script
+
+
+def _game_for_id(game_id: str):
+    key = game_id.strip().lower()
+    if not key:
+        return None
+    return next((item for item in profile_registry.games() if item.id.lower() == key), None)
+
+
+def _script_document_path(script: ScriptProfile) -> Path:
+    if getattr(profile_registry, "_legacy_mode", False):
+        return profile_registry.scripts_path
+    return profile_registry._item_path("scripts", script.id, script.game_id, script.scope)
+
+
+def _script_revision(document: dict[str, object]) -> str:
+    canonical = json.dumps(document, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
+    return hashlib.sha256(canonical.encode("utf-8")).hexdigest()[:16]
+
+
+def _agent_backup_dir(script_id: str) -> Path:
+    return profile_registry.paths.workspace_dir / ".archive" / "agent" / "scripts" / safe_id(script_id, "script")
+
+
+def _save_script_backup(script: ScriptProfile, *, reason: str) -> str:
+    document = {"schema_version": 2, **script.json()}
+    revision = _script_revision(document)
+    stamp = datetime.now().strftime("%Y%m%d-%H%M%S-%f")
+    backup_id = f"{stamp}-{revision}-{safe_id(reason, 'change')}.json"
+    write_json(_agent_backup_dir(script.id) / backup_id, document)
+    return backup_id
+
+
+def _validate_step_list(steps: list[str], game_id: str = "") -> dict[str, object]:
+    errors: list[dict[str, object]] = []
+    warnings: list[dict[str, object]] = []
+    game = _game_for_id(game_id)
+    for index, raw_step in enumerate(steps):
+        step = raw_step.strip() if isinstance(raw_step, str) else ""
+        if not step:
+            errors.append({"index": index, "message": "Step expression cannot be empty"})
+            continue
+        if not re.fullmatch(r"\w+(?:\(.*\))?", step):
+            errors.append({"index": index, "step": step, "message": "Invalid step expression"})
+            continue
+        kind, params = _parse_step_expression(step)
+        if kind not in _KNOWN_STEP_KINDS:
+            errors.append({"index": index, "step": step, "message": f"Unsupported step kind: {kind}"})
+            continue
+        if kind in {"find_template", "if_template", "if_not_template", "while_template", "while_not_template"}:
+            path = params.get("path", "").strip()
+            if not path:
+                errors.append({"index": index, "step": step, "message": "Template step requires path"})
+            elif _resolve_template_path(path, game=game, profile_registry=profile_registry) is None:
+                warnings.append({"index": index, "step": step, "message": f"Template asset not found: {path}"})
+        if kind == "run_script":
+            child_id = params.get("script_id", "").strip()
+            if not child_id:
+                errors.append({"index": index, "step": step, "message": "run_script requires script_id"})
+            elif not any(item.id == child_id for item in profile_registry.scripts()):
+                errors.append({"index": index, "step": step, "message": f"Unknown child script: {child_id}"})
+    return {"valid": not errors, "errors": errors, "warnings": warnings, "step_count": len(steps)}
+
+
+def inspect_script(script_id: str) -> dict[str, object]:
+    """Return a script, its content revision, and available agent backups."""
+
+    script = _find_script(script_id)
+    document = {"schema_version": 2, **script.json()}
+    path = _script_document_path(script)
+    try:
+        display_path = str(path.relative_to(profile_registry.paths.workspace_dir))
+    except ValueError:
+        display_path = str(path)
+    backups = []
+    backup_dir = _agent_backup_dir(script.id)
+    if backup_dir.is_dir():
+        for item in sorted(backup_dir.glob("*.json"), reverse=True):
+            raw = read_json(item, {})
+            backups.append(
+                {
+                    "backup_id": item.name,
+                    "revision": _script_revision(raw) if raw else "",
+                    "created_at": item.stat().st_mtime,
+                }
+            )
+    return {
+        "script": script.json(),
+        "revision": _script_revision(document),
+        "path": display_path,
+        "backups": backups,
+    }
+
+
+def validate_script(script_id: str = "", steps: list[str] | None = None, game_id: str = "") -> dict[str, object]:
+    """Validate a stored script or a draft step list without executing it."""
+
+    if steps is None:
+        if not script_id.strip():
+            raise ValueError("script_id or steps is required")
+        script = _find_script(script_id)
+        steps = list(script.steps)
+        game_id = game_id.strip() or script.game_id
+    return {"script_id": script_id.strip(), **_validate_step_list(list(steps), game_id)}
+
+
+def update_script(script_id: str, steps: list[str], expected_revision: str = "") -> dict[str, object]:
+    """Update only the ordered steps after validating and backing up the current script."""
+
+    script = _find_script(script_id)
+    current = inspect_script(script.id)
+    current_revision = str(current["revision"])
+    if expected_revision.strip() and expected_revision.strip() != current_revision:
+        raise RuntimeError(
+            f"Script revision conflict for {script.id}: expected {expected_revision.strip()}, current {current_revision}"
+        )
+    validation = _validate_step_list(list(steps), script.game_id)
+    if not validation["valid"]:
+        raise ValueError(json.dumps(validation, ensure_ascii=False))
+    backup_id = _save_script_backup(script, reason="before-update")
+    updated = profile_registry.upsert_script(
+        ScriptProfile(
+            script.id,
+            script.game_id,
+            script.name,
+            script.description,
+            script.enabled,
+            tuple(step.strip() for step in steps),
+            script.scope,
+        )
+    )
+    _audit("update_script", script_id=updated.id, backup_id=backup_id, previous_revision=current_revision)
+    result = inspect_script(updated.id)
+    result.update({"updated": True, "backup_id": backup_id, "validation": validation})
+    return result
+
+
+def list_script_revisions(script_id: str) -> dict[str, object]:
+    """List the current script revision and agent-created rollback points."""
+
+    return {"script_id": script_id.strip(), **inspect_script(script_id)}
+
+
+def rollback_script(script_id: str, backup_id: str) -> dict[str, object]:
+    """Restore a previously saved agent backup for one script."""
+
+    script = _find_script(script_id)
+    clean_backup_id = Path(backup_id.strip()).name
+    if clean_backup_id != backup_id.strip() or not clean_backup_id.endswith(".json"):
+        raise ValueError("Invalid backup_id")
+    backup_path = _agent_backup_dir(script.id) / clean_backup_id
+    document = read_json(backup_path, {})
+    if not isinstance(document, dict) or not isinstance(document.get("steps"), list):
+        raise ValueError(f"Unknown or invalid backup: {clean_backup_id}")
+    validation = _validate_step_list([str(step) for step in document["steps"]], script.game_id)
+    if not validation["valid"]:
+        raise ValueError(json.dumps(validation, ensure_ascii=False))
+    current_backup_id = _save_script_backup(script, reason="before-rollback")
+    restored = profile_registry.upsert_script(
+        ScriptProfile(
+            script.id,
+            script.game_id,
+            str(document.get("name", script.name)),
+            str(document.get("description", script.description)),
+            bool(document.get("enabled", script.enabled)),
+            tuple(str(step).strip() for step in document["steps"]),
+            str(document.get("scope", script.scope)),
+        )
+    )
+    _audit("rollback_script", script_id=restored.id, backup_id=clean_backup_id, previous_backup_id=current_backup_id)
+    result = inspect_script(restored.id)
+    result.update({"restored": True, "restored_backup_id": clean_backup_id, "validation": validation})
+    return result
+
+
+def _capture_backend() -> str:
+    if _is_mcp_console_entrypoint():
+        try:
+            if _web_status(require_elevated=False) is not None:
+                return "web"
+        except Exception:
+            pass
+    return "local"
+
+
+def list_capture_sources() -> dict[str, object]:
+    """List monitor and visible-window capture sources."""
+
+    if _capture_backend() == "web":
+        return _web_json("GET", "/api/capture/sources")
+    return {"sources": [source.json() for source in capture_manager.sources()]}
+
+
+def get_capture_status() -> dict[str, object]:
+    """Return the selected capture source and capture settings."""
+
+    if _capture_backend() == "web":
+        return _web_json("GET", "/api/capture/status")
+    return {
+        "selected": capture_manager.selected.json() if capture_manager.selected else None,
+        "fps": capture_manager.fps,
+        "gpu_accelerated": True,
+    }
+
+
+def auto_bind_capture(
+    game_id: str = "",
+    process_name: str = "",
+    window_title: str = "",
+    wait_seconds: float = 8.0,
+) -> dict[str, object]:
+    """Find a launched application window and select it as the capture source."""
+
+    payload = {
+        "game_id": game_id.strip(),
+        "process_name": process_name.strip(),
+        "window_title": window_title.strip(),
+        "wait_seconds": max(0.0, min(float(wait_seconds), 120.0)),
+    }
+    if _capture_backend() == "web":
+        return _web_json("POST", "/api/capture/auto-bind", payload)
+    game = _game_for_id(payload["game_id"]) if payload["game_id"] else None
+    source = capture_manager.auto_select(
+        process_name=payload["process_name"] or (getattr(game, "process_name", "") if game else ""),
+        window_title=payload["window_title"] or (getattr(game, "name", "") if game else ""),
+        timeout=payload["wait_seconds"],
+    )
+    return {"selected": source.json(), "capture_bound": True}
+
+
+def capture_snapshot() -> dict[str, object]:
+    """Return a loopback URL for the currently selected application frame."""
+
+    status = get_capture_status()
+    if not status.get("selected"):
+        raise RuntimeError("No capture source selected; call auto_bind_capture first")
+    if _capture_backend() == "web":
+        return {"preview_url": f"{_WEB_API_BASE}/api/capture/preview", "selected": status["selected"]}
+    frame = capture_manager.latest_frame()
+    if frame is None:
+        raise RuntimeError("Unable to capture the selected source")
+    import base64
+    import cv2
+
+    success, encoded = cv2.imencode(".jpg", frame, [int(cv2.IMWRITE_JPEG_QUALITY), 80])
+    if not success:
+        raise RuntimeError("Unable to encode the selected source frame")
+    snapshot_id = f"capture-{datetime.now().strftime('%Y%m%d-%H%M%S-%f')}"
+    data_uri = "data:image/jpeg;base64," + base64.b64encode(encoded.tobytes()).decode("ascii")
+    saved = mcp_artifacts.save_run_artifacts(snapshot_id, result={"selected": status["selected"]}, log_lines=[], screenshot_data_uri=data_uri)
+    file_name = saved["files"].get("screenshot")
+    if not file_name:
+        raise RuntimeError("Unable to save the selected source frame")
+    return {
+        "selected": status["selected"],
+        "screenshot_url": f"{mcp_artifacts.artifact_base_url()}/artifacts/{snapshot_id}/{file_name}",
+    }
 
 
 def list_runnables() -> dict[str, object]:
@@ -592,6 +901,66 @@ def _build_terminal_result(run_id: str, meta: dict[str, object], status: Executi
 @mcp.tool(name="list_runnables")
 async def _mcp_list_runnables() -> dict[str, object]:
     return await anyio.to_thread.run_sync(list_runnables)
+
+
+@mcp.tool(name="inspect_script")
+async def _mcp_inspect_script(script_id: str) -> dict[str, object]:
+    return await anyio.to_thread.run_sync(lambda: inspect_script(script_id))
+
+
+@mcp.tool(name="validate_script")
+async def _mcp_validate_script(
+    script_id: str = "",
+    steps: list[str] | None = None,
+    game_id: str = "",
+) -> dict[str, object]:
+    return await anyio.to_thread.run_sync(lambda: validate_script(script_id, steps, game_id))
+
+
+@mcp.tool(name="update_script")
+async def _mcp_update_script(
+    script_id: str,
+    steps: list[str],
+    expected_revision: str = "",
+) -> dict[str, object]:
+    return await anyio.to_thread.run_sync(lambda: update_script(script_id, steps, expected_revision))
+
+
+@mcp.tool(name="list_script_revisions")
+async def _mcp_list_script_revisions(script_id: str) -> dict[str, object]:
+    return await anyio.to_thread.run_sync(lambda: list_script_revisions(script_id))
+
+
+@mcp.tool(name="rollback_script")
+async def _mcp_rollback_script(script_id: str, backup_id: str) -> dict[str, object]:
+    return await anyio.to_thread.run_sync(lambda: rollback_script(script_id, backup_id))
+
+
+@mcp.tool(name="list_capture_sources")
+async def _mcp_list_capture_sources() -> dict[str, object]:
+    return await anyio.to_thread.run_sync(list_capture_sources)
+
+
+@mcp.tool(name="get_capture_status")
+async def _mcp_get_capture_status() -> dict[str, object]:
+    return await anyio.to_thread.run_sync(get_capture_status)
+
+
+@mcp.tool(name="auto_bind_capture")
+async def _mcp_auto_bind_capture(
+    game_id: str = "",
+    process_name: str = "",
+    window_title: str = "",
+    wait_seconds: float = 8.0,
+) -> dict[str, object]:
+    return await anyio.to_thread.run_sync(
+        lambda: auto_bind_capture(game_id, process_name, window_title, wait_seconds)
+    )
+
+
+@mcp.tool(name="capture_snapshot")
+async def _mcp_capture_snapshot() -> dict[str, object]:
+    return await anyio.to_thread.run_sync(capture_snapshot)
 
 
 @mcp.tool(name="start_run")

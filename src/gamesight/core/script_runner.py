@@ -975,6 +975,26 @@ class ScriptRunner:
             if not executable:
                 raise ValueError("启动进程步骤未指定路径，且所属游戏档案中未配置启动项。")
             launch_executable(executable, args=args, cwd=cwd, auto_elevate=True)
+            auto_bind = params.get("auto_bind", "true").lower() in {"true", "1", "yes"}
+            if auto_bind and (proc_name or game_title):
+                raw_wait = params.get("wait_window_seconds", "").strip()
+                if not raw_wait and game is not None:
+                    raw_wait = str(getattr(game, "launch_wait_seconds", 8))
+                wait_seconds = max(0.0, float(raw_wait)) if raw_wait else 5.0
+                deadline = time.monotonic() + wait_seconds
+                while True:
+                    if evt.is_set():
+                        return False
+                    hwnd = _find_window_by_process(proc_name, game_title)
+                    if hwnd:
+                        _bring_to_foreground(hwnd)
+                        self._sync_capture_and_overlay(hwnd, proc_name)
+                        log_service.info("SCRIPT", f"程序启动后已自动绑定窗口与捕获源: [{hwnd}]")
+                        break
+                    if time.monotonic() >= deadline:
+                        log_service.warn("CAPTURE", f"程序已启动，但在 {wait_seconds:.1f} 秒内未找到可绑定窗口。")
+                        break
+                    time.sleep(0.25)
             return True
 
         elif kind in {"check_process", "is_running"}:

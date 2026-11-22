@@ -93,7 +93,6 @@ def test_input_and_window_tools_are_removed() -> None:
         "set_foreground_window_aspect",
         "select_capture_source",
         "selected_capture_source",
-        "list_capture_sources",
         "foreground_window",
         "gamesight_status",
     }
@@ -101,7 +100,21 @@ def test_input_and_window_tools_are_removed() -> None:
 
 
 def test_only_execution_tools_are_registered() -> None:
-    assert set(TOOLS) == {"list_runnables", "start_run", "stop_run", "get_run_result"}
+    assert set(TOOLS) == {
+        "list_runnables",
+        "start_run",
+        "stop_run",
+        "get_run_result",
+        "inspect_script",
+        "validate_script",
+        "update_script",
+        "list_script_revisions",
+        "rollback_script",
+        "list_capture_sources",
+        "get_capture_status",
+        "auto_bind_capture",
+        "capture_snapshot",
+    }
 
 
 def test_start_run_schema_explains_exact_target_parameter() -> None:

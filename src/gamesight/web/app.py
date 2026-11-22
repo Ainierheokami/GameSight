@@ -24,7 +24,7 @@ from gamesight.core.capture import capture_screen
 from gamesight.core.contracts import Rect
 from gamesight.core.logging_service import log_service
 from gamesight.core.overlay import LogOverlay
-from gamesight.core.script_runner import ScriptRunner, _process_is_elevated
+from gamesight.core.script_runner import ScriptRunner, _bring_to_foreground, _process_is_elevated
 from gamesight.hud import HudSettingsRegistry
 from gamesight.core.overlay import HudStyle
 from gamesight.input.macro_runtime import MacroRuntime
@@ -196,6 +196,13 @@ class HudSettingsRequest(BaseModel):
 
 class CaptureSettingsRequest(BaseModel):
     fps: int = 30
+
+
+class CaptureAutoBindRequest(BaseModel):
+    game_id: str = ""
+    process_name: str = ""
+    window_title: str = ""
+    wait_seconds: float = 8.0
 
 
 class MacroRecordToggleRequest(BaseModel):
@@ -438,7 +445,27 @@ def launch_game(game_id: str) -> dict[str, object]:
             cwd=game.launch_cwd,
             auto_elevate=True,
         )
-        return {"started": True, "pid": pid or 0, "wait_seconds": game.launch_wait_seconds}
+        bound: dict[str, object] = {"capture_bound": False}
+        process_name = game.process_name.strip()
+        window_title = game.name.strip()
+        if process_name or window_title:
+            try:
+                source = capture_manager.auto_select(
+                    process_name=process_name,
+                    window_title=window_title if not process_name else "",
+                    timeout=max(0.0, float(game.launch_wait_seconds)),
+                )
+                if source.hwnd:
+                    _bring_to_foreground(source.hwnd)
+                    try:
+                        overlay.attach_to_window(source.hwnd)
+                    except Exception as error:
+                        log_service.debug("HUD", f"自动附着 HUD 略过: {error}")
+                bound = {"capture_bound": True, "selected": source.json()}
+            except (LookupError, ValueError) as error:
+                log_service.warn("CAPTURE", f"程序已启动，但自动绑定窗口失败: {error}")
+                bound = {"capture_bound": False, "capture_error": str(error)}
+        return {"started": True, "pid": pid or 0, "wait_seconds": game.launch_wait_seconds, **bound}
     except FileNotFoundError as error:
         raise HTTPException(422, str(error)) from error
     except Exception as error:
@@ -790,6 +817,35 @@ def capture_status() -> dict[str, object]:
 @app.put("/api/capture/settings")
 def save_capture_settings(request: CaptureSettingsRequest) -> dict[str, object]:
     return {"fps": capture_manager.configure(request.fps), "gpu_accelerated": True}
+
+
+@app.post("/api/capture/auto-bind")
+def auto_bind_capture(request: CaptureAutoBindRequest) -> dict[str, object]:
+    process_name = request.process_name.strip()
+    window_title = request.window_title.strip()
+    if request.game_id:
+        game = _game_profile(request.game_id)
+        process_name = process_name or game.process_name.strip()
+        window_title = window_title or game.name.strip()
+    if not process_name and not window_title:
+        raise HTTPException(422, "Provide game_id, process_name, or window_title")
+    try:
+        source = capture_manager.auto_select(
+            process_name=process_name,
+            window_title=window_title,
+            timeout=max(0.0, min(float(request.wait_seconds), 120.0)),
+        )
+    except ValueError as error:
+        raise HTTPException(422, str(error)) from error
+    except LookupError as error:
+        raise HTTPException(404, str(error)) from error
+    if source.hwnd:
+        _bring_to_foreground(source.hwnd)
+        try:
+            overlay.attach_to_window(source.hwnd)
+        except Exception as error:
+            log_service.debug("HUD", f"自动附着 HUD 略过: {error}")
+    return {"selected": source.json(), "capture_bound": True}
 
 @app.post("/api/capture/source/{source_id:path}")
 def select_capture_source(source_id: str) -> dict[str, object]:

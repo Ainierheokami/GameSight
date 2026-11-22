@@ -60,6 +60,49 @@ class CaptureManager:
         self._rebuild_not_before: float = 0.0
         self.fps = 30
     def sources(self) -> list[CaptureSource]: return discover_sources()
+
+    def auto_select(
+        self,
+        process_name: str = "",
+        window_title: str = "",
+        *,
+        timeout: float = 0.0,
+        poll_interval: float = 0.25,
+    ) -> CaptureSource:
+        """Find and select a visible window by process name or title.
+
+        Launching an application can create its top-level window a few seconds
+        after the process starts. Polling here keeps callers from having to
+        refresh the source list and click the new window manually.
+        """
+
+        process = process_name.strip().lower()
+        title = window_title.strip().lower()
+        if not process and not title:
+            raise ValueError("process_name or window_title is required")
+
+        process_stem = process.removesuffix(".exe")
+        deadline = time.monotonic() + max(0.0, float(timeout))
+        while True:
+            candidates = [source for source in self.sources() if source.kind == "window"]
+            for source in candidates:
+                source_process = (source.process_name or "").lower()
+                source_title = source.label.lower()
+                process_match = bool(process) and (
+                    source_process == process
+                    or source_process == f"{process_stem}.exe"
+                    or source_process.startswith(process_stem)
+                )
+                title_match = bool(title) and title in source_title
+                if process_match or title_match:
+                    return self.select(source.id)
+
+            if time.monotonic() >= deadline:
+                break
+            time.sleep(max(0.05, float(poll_interval)))
+
+        criteria = ", ".join(value for value in (process_name.strip(), window_title.strip()) if value)
+        raise LookupError(f"No visible capture window matched: {criteria}")
     def select(self, source_id: str) -> CaptureSource:
         # Reuse the live session for the same target: re-creating a WGC session
         # per call (every window-related step calls select) churns native
