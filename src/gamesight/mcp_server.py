@@ -772,6 +772,46 @@ def crop_asset(
     return {"asset": {**record, "path": f"asset://{record['id']}"}, "source": asset_ref}
 
 
+def capture_crop_asset(
+    game_id: str,
+    x: int,
+    y: int,
+    width: int,
+    height: int,
+    output_name: str,
+) -> dict[str, object]:
+    """Crop the current game frame and register it as a new template asset."""
+
+    if width <= 0 or height <= 0 or x < 0 or y < 0:
+        raise ValueError("Crop coordinates and dimensions must be positive")
+    snapshot = capture_snapshot()
+    image_path = Path(str(snapshot.get("image_path", "")))
+    if not image_path.is_file():
+        raise RuntimeError("The captured frame is unavailable for cropping")
+    from io import BytesIO
+    from PIL import Image as PILImage
+    from gamesight.storage import register_asset
+
+    with PILImage.open(image_path) as image:
+        right, bottom = x + width, y + height
+        if right > image.width or bottom > image.height:
+            raise ValueError(f"Crop rectangle exceeds image bounds {image.width}x{image.height}")
+        cropped = image.crop((x, y, right, bottom)).convert("RGBA")
+        buffer = BytesIO()
+        cropped.save(buffer, format="PNG")
+    record = register_asset(profile_registry.paths, game_id, output_name, buffer.getvalue())
+    _audit(
+        "capture_crop_asset",
+        game_id=game_id,
+        output=record["id"],
+        rectangle={"x": x, "y": y, "width": width, "height": height},
+    )
+    return {
+        "asset": {**record, "path": f"asset://{record['id']}"},
+        "screenshot_url": snapshot.get("screenshot_url"),
+    }
+
+
 def _capture_backend() -> str:
     if _is_mcp_console_entrypoint():
         try:
@@ -1257,6 +1297,20 @@ async def _mcp_crop_asset(
 ) -> dict[str, object]:
     return await anyio.to_thread.run_sync(
         lambda: crop_asset(game_id, asset_ref, x, y, width, height, output_name)
+    )
+
+
+@mcp.tool(name="capture_crop_asset")
+async def _mcp_capture_crop_asset(
+    game_id: str,
+    x: int,
+    y: int,
+    width: int,
+    height: int,
+    output_name: str,
+) -> dict[str, object]:
+    return await anyio.to_thread.run_sync(
+        lambda: capture_crop_asset(game_id, x, y, width, height, output_name)
     )
 
 

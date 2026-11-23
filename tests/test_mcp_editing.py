@@ -96,3 +96,21 @@ def test_get_logs_filters_structured_entries(monkeypatch) -> None:
     assert result["count"] == 1
     assert result["logs"][0]["level"] == "ERROR"
     assert result["logs"][0]["date"] == "2026-11-23"
+
+
+def test_capture_crop_asset_registers_template(monkeypatch, tmp_path) -> None:
+    registry = _registry(tmp_path)
+    monkeypatch.setattr(mcp_server, "profile_registry", registry)
+    frame_path = tmp_path / "frame.jpg"
+    Image.new("RGB", (30, 20), "white").save(frame_path)
+    monkeypatch.setattr(
+        mcp_server,
+        "capture_snapshot",
+        lambda: {"image_path": str(frame_path), "screenshot_url": "http://127.0.0.1/frame.jpg"},
+    )
+
+    result = mcp_server.capture_crop_asset("demo", 4, 5, 8, 6, "from-frame")
+
+    assert result["asset"]["path"] == "asset://from-frame"
+    with Image.open(registry.paths.assets_dir("demo") / "files" / "from-frame.png") as image:
+        assert image.size == (8, 6)

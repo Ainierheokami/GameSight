@@ -105,6 +105,7 @@ gamesight-web
 - `list_assets`：列出游戏模板图片、`asset://` 引用和预览地址。
 - `get_asset_image`：读取模板图片元数据并直接返回 MCP 图片内容。
 - `crop_asset`：裁剪已有模板并注册为新的游戏素材。
+- `capture_crop_asset`：裁剪当前游戏截图并注册为新的游戏素材。
 
 启动/停止动作会写入 `var/logs/mcp-input.jsonl` 审计日志。结果产物保存在 `var/runs/<run_id>/`，由 MCP 进程内嵌的 HTTP 服务对外提供，该服务**只绑定本机回环地址 `127.0.0.1` 并使用随机端口**，且仅允许访问白名单文件名，无法遍历其他路径，也不会暴露到局域网或公网。
 

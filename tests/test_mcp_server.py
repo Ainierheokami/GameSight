@@ -133,6 +133,7 @@ def test_only_execution_tools_are_registered() -> None:
         "list_assets",
         "get_asset_image",
         "crop_asset",
+        "capture_crop_asset",
         "list_capture_sources",
         "get_capture_status",
         "auto_bind_capture",
