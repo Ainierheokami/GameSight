@@ -21,6 +21,8 @@ from urllib.request import Request, ProxyHandler, build_opener
 
 import anyio
 from mcp.server.fastmcp import FastMCP
+from mcp.server.fastmcp.utilities.types import Image
+from mcp.types import CallToolResult, TextContent
 from pydantic import Field
 
 from gamesight import __version__, mcp_artifacts
@@ -51,7 +53,10 @@ mcp = FastMCP(
         "plus screenshot and execution-log URLs served from 127.0.0.1 only. Use inspect_script, "
         "validate_script, update_script, list_script_revisions, and rollback_script for bounded script "
         "editing. Use list_capture_sources, get_capture_status, auto_bind_capture, and capture_snapshot "
-        "to observe or bind the configured application window."
+        "to observe or bind the configured application window. Use get_logs and list_log_archives "
+        "for filtered structured logs. Use list_assets, get_asset_image, crop_asset, and "
+        "capture_snapshot to inspect and edit template images. Image tools return MCP image content "
+        "so the calling agent can see the actual pixels."
     ),
 )
 
@@ -199,6 +204,27 @@ def _web_json(
                     f"GameSight WebUI 处理 {method} {path} 超过 {timeout:.0f} 秒还没返回；"
                     "服务在运行，可能还在等待游戏窗口或执行中，可以稍后用 get_capture_status 或 get_run_result 查看结果。"
                 ) from error
+            last_error = error
+            if attempt == 0:
+                time.sleep(0.05)
+                continue
+            raise RuntimeError(
+                "无法连接管理员权限的 GameSight WebUI 服务；请先以管理员身份运行 start_webui.bat。"
+            ) from last_error
+    raise RuntimeError("无法连接管理员权限的 GameSight WebUI 服务；请先以管理员身份运行 start_webui.bat。")
+
+
+def _web_bytes(path: str, *, timeout: float = _WEB_TIMEOUT_SECONDS) -> bytes:
+    request = Request(f"{_WEB_API_BASE}{path}", headers={"Connection": "close"})
+    last_error: Exception | None = None
+    for attempt in range(2):
+        try:
+            with _LOCAL_WEB_OPENER.open(request, timeout=timeout) as response:
+                return response.read()
+        except HTTPError as error:
+            detail = error.read().decode("utf-8", errors="replace")
+            raise RuntimeError(f"GameSight WebUI 请求失败 ({error.code}): {detail}") from error
+        except (URLError, TimeoutError, OSError) as error:
             last_error = error
             if attempt == 0:
                 time.sleep(0.05)
@@ -541,6 +567,211 @@ def rollback_script(script_id: str, backup_id: str) -> dict[str, object]:
     return result
 
 
+def _log_entry_matches(entry: dict[str, object], keyword: str) -> bool:
+    if not keyword:
+        return True
+    haystack = " ".join(
+        str(entry.get(key, ""))
+        for key in ("date", "timestamp", "level", "category", "message")
+    )
+    haystack += " " + json.dumps(entry.get("detail", {}), ensure_ascii=False)
+    return keyword.casefold() in haystack.casefold()
+
+
+def get_logs(
+    *,
+    date: str = "",
+    since_id: int = 0,
+    limit: int = 200,
+    level: str = "ALL",
+    category: str = "ALL",
+    keyword: str = "",
+) -> dict[str, object]:
+    """Return structured logs with date, level, category, and keyword filters."""
+
+    bounded_limit = max(1, min(int(limit), 2000))
+    date = date.strip()
+    level = level.strip() or "ALL"
+    category = category.strip() or "ALL"
+    keyword = keyword.strip()
+    if _capture_backend() == "web":
+        if date:
+            query = urlencode(
+                {
+                    "limit": bounded_limit,
+                    "level": level,
+                    "category": category,
+                    "search": keyword,
+                }
+            )
+            result = _web_json("GET", f"/api/logs/archives/{quote(date, safe='')}?{query}")
+        else:
+            query = urlencode(
+                {
+                    "since_id": max(0, int(since_id)),
+                    "limit": bounded_limit,
+                    "level": level,
+                    "category": category,
+                    "search": keyword,
+                }
+            )
+            result = _web_json("GET", f"/api/logs?{query}")
+        logs = result.get("logs") if isinstance(result.get("logs"), list) else []
+        return {
+            "date": date or None,
+            "filters": {
+                "since_id": since_id,
+                "limit": bounded_limit,
+                "level": level,
+                "category": category,
+                "keyword": keyword,
+            },
+            "count": len(logs),
+            "logs": logs,
+        }
+
+    entries = [
+        entry.json()
+        for entry in log_service.list(
+            since_id=max(0, int(since_id)),
+            limit=bounded_limit,
+            category=category,
+            level=level,
+        )
+    ]
+    if date:
+        entries = [entry for entry in entries if str(entry.get("date", "")) == date]
+    entries = [entry for entry in entries if _log_entry_matches(entry, keyword)]
+    return {
+        "date": date or None,
+        "filters": {
+            "since_id": since_id,
+            "limit": bounded_limit,
+            "level": level,
+            "category": category,
+            "keyword": keyword,
+        },
+        "count": len(entries),
+        "logs": entries,
+    }
+
+
+def list_log_archives() -> dict[str, object]:
+    """List available dated log archives for historical filtering."""
+
+    if _capture_backend() == "web":
+        return _web_json("GET", "/api/logs/archives")
+    return {"archives": log_service.list_archives()}
+
+
+def _resolve_asset(game_id: str, asset_ref: str) -> tuple[object, Path]:
+    game = _game_for_id(game_id)
+    if game is None:
+        raise ValueError(f"Unknown game id: {game_id}")
+    from gamesight.storage import resolve_asset_reference
+
+    raw = asset_ref.strip()
+    path = resolve_asset_reference(profile_registry.paths, game.id, raw) if raw.startswith("asset://") else None
+    if path is None:
+        candidate = (profile_registry.paths.assets_dir(game.id) / raw.removeprefix("asset://")).resolve()
+        root = profile_registry.paths.assets_dir(game.id).resolve()
+        if root not in candidate.parents or candidate.suffix.lower() not in {".png", ".jpg", ".jpeg", ".bmp", ".webp"}:
+            raise ValueError(f"Asset not found: {asset_ref}")
+        path = candidate
+    if not path.is_file():
+        raise ValueError(f"Asset not found: {asset_ref}")
+    return game, path
+
+
+def list_assets(game_id: str) -> dict[str, object]:
+    """List image templates with stable asset references and preview URLs."""
+
+    game = _game_for_id(game_id)
+    if game is None:
+        raise ValueError(f"Unknown game id: {game_id}")
+    from gamesight.storage import asset_records
+
+    records = asset_records(profile_registry.paths, game.id)
+    base_url = f"{_WEB_API_BASE}/api/games/{quote(game.id, safe='')}/assets"
+    assets = []
+    for record in records:
+        asset_ref = f"asset://{record['id']}"
+        assets.append(
+            {
+                **record,
+                "path": asset_ref,
+                "image_url": f"{base_url}/{quote(record['file'], safe='/')}",
+                "preview_url": (
+                    f"{_WEB_API_BASE}/api/assets/preview?game_id={quote(game.id, safe='')}"
+                    f"&path={quote(asset_ref, safe='')}"
+                ),
+            }
+        )
+    return {"game_id": game.id, "count": len(assets), "assets": assets}
+
+
+def _asset_metadata(game_id: str, asset_ref: str, path: Path) -> dict[str, object]:
+    from PIL import Image as PILImage
+
+    with PILImage.open(path) as image:
+        width, height = image.size
+        mode = image.mode
+        fmt = image.format or path.suffix.removeprefix(".").upper()
+    return {
+        "game_id": game_id,
+        "asset_ref": asset_ref,
+        "path": str(path),
+        "filename": path.name,
+        "width": width,
+        "height": height,
+        "mode": mode,
+        "format": fmt,
+    }
+
+
+def get_asset_image(game_id: str, asset_ref: str) -> tuple[dict[str, object], Path]:
+    """Return image metadata and a local path for MCP image content."""
+
+    _game, path = _resolve_asset(game_id, asset_ref)
+    return _asset_metadata(game_id, asset_ref, path), path
+
+
+def crop_asset(
+    game_id: str,
+    asset_ref: str,
+    x: int,
+    y: int,
+    width: int,
+    height: int,
+    output_name: str,
+) -> dict[str, object]:
+    """Crop an existing template image and register the result as a new asset."""
+
+    game, source = _resolve_asset(game_id, asset_ref)
+    if width <= 0 or height <= 0 or x < 0 or y < 0:
+        raise ValueError("Crop coordinates and dimensions must be positive")
+    from PIL import Image as PILImage
+    from io import BytesIO
+    from gamesight.storage import register_asset
+
+    with PILImage.open(source) as image:
+        right, bottom = x + width, y + height
+        if right > image.width or bottom > image.height:
+            raise ValueError(f"Crop rectangle exceeds image bounds {image.width}x{image.height}")
+        cropped = image.crop((x, y, right, bottom)).convert("RGBA")
+        buffer = BytesIO()
+        cropped.save(buffer, format="PNG")
+    record = register_asset(profile_registry.paths, game.id, output_name, buffer.getvalue())
+    _audit(
+        "crop_asset",
+        game_id=game.id,
+        source=asset_ref,
+        output=record["id"],
+        rectangle={"x": x, "y": y, "width": width, "height": height},
+    )
+    return {"asset": {**record, "path": f"asset://{record['id']}"}, "source": asset_ref}
+
+
 def _capture_backend() -> str:
     if _is_mcp_console_entrypoint():
         try:
@@ -602,24 +833,27 @@ def auto_bind_capture(
 
 
 def capture_snapshot() -> dict[str, object]:
-    """Return a loopback URL for the currently selected application frame."""
+    """Capture the selected application frame and persist it as an MCP artifact."""
 
     status = get_capture_status()
     if not status.get("selected"):
         raise RuntimeError("No capture source selected; call auto_bind_capture first")
-    if _capture_backend() == "web":
-        return {"preview_url": f"{_WEB_API_BASE}/api/capture/preview", "selected": status["selected"]}
-    frame = capture_manager.latest_frame()
-    if frame is None:
-        raise RuntimeError("Unable to capture the selected source")
     import base64
-    import cv2
 
-    success, encoded = cv2.imencode(".jpg", frame, [int(cv2.IMWRITE_JPEG_QUALITY), 80])
-    if not success:
-        raise RuntimeError("Unable to encode the selected source frame")
+    if _capture_backend() == "web":
+        image_bytes = _web_bytes("/api/capture/preview", timeout=5.0)
+    else:
+        frame = capture_manager.latest_frame()
+        if frame is None:
+            raise RuntimeError("Unable to capture the selected source")
+        import cv2
+
+        success, encoded = cv2.imencode(".jpg", frame, [int(cv2.IMWRITE_JPEG_QUALITY), 80])
+        if not success:
+            raise RuntimeError("Unable to encode the selected source frame")
+        image_bytes = encoded.tobytes()
     snapshot_id = f"capture-{datetime.now().strftime('%Y%m%d-%H%M%S-%f')}"
-    data_uri = "data:image/jpeg;base64," + base64.b64encode(encoded.tobytes()).decode("ascii")
+    data_uri = "data:image/jpeg;base64," + base64.b64encode(image_bytes).decode("ascii")
     saved = mcp_artifacts.save_run_artifacts(snapshot_id, result={"selected": status["selected"]}, log_lines=[], screenshot_data_uri=data_uri)
     file_name = saved["files"].get("screenshot")
     if not file_name:
@@ -627,6 +861,7 @@ def capture_snapshot() -> dict[str, object]:
     return {
         "selected": status["selected"],
         "screenshot_url": f"{mcp_artifacts.artifact_base_url()}/artifacts/{snapshot_id}/{file_name}",
+        "image_path": str(Path(saved["directory"]) / file_name),
     }
 
 
@@ -968,6 +1203,63 @@ async def _mcp_rollback_script(script_id: str, backup_id: str) -> dict[str, obje
     return await anyio.to_thread.run_sync(lambda: rollback_script(script_id, backup_id))
 
 
+@mcp.tool(name="get_logs")
+async def _mcp_get_logs(
+    date: str = "",
+    since_id: int = 0,
+    limit: int = 200,
+    level: str = "ALL",
+    category: str = "ALL",
+    keyword: str = "",
+) -> dict[str, object]:
+    return await anyio.to_thread.run_sync(
+        lambda: get_logs(
+            date=date,
+            since_id=since_id,
+            limit=limit,
+            level=level,
+            category=category,
+            keyword=keyword,
+        )
+    )
+
+
+@mcp.tool(name="list_log_archives")
+async def _mcp_list_log_archives() -> dict[str, object]:
+    return await anyio.to_thread.run_sync(list_log_archives)
+
+
+@mcp.tool(name="list_assets")
+async def _mcp_list_assets(game_id: str) -> dict[str, object]:
+    return await anyio.to_thread.run_sync(lambda: list_assets(game_id))
+
+
+@mcp.tool(name="get_asset_image")
+async def _mcp_get_asset_image(game_id: str, asset_ref: str) -> CallToolResult:
+    metadata, path = await anyio.to_thread.run_sync(lambda: get_asset_image(game_id, asset_ref))
+    return CallToolResult(
+        content=[
+            TextContent(type="text", text=json.dumps(metadata, ensure_ascii=False)),
+            Image(path=path).to_image_content(),
+        ]
+    )
+
+
+@mcp.tool(name="crop_asset")
+async def _mcp_crop_asset(
+    game_id: str,
+    asset_ref: str,
+    x: int,
+    y: int,
+    width: int,
+    height: int,
+    output_name: str,
+) -> dict[str, object]:
+    return await anyio.to_thread.run_sync(
+        lambda: crop_asset(game_id, asset_ref, x, y, width, height, output_name)
+    )
+
+
 @mcp.tool(name="list_capture_sources")
 async def _mcp_list_capture_sources() -> dict[str, object]:
     return await anyio.to_thread.run_sync(list_capture_sources)
@@ -991,8 +1283,13 @@ async def _mcp_auto_bind_capture(
 
 
 @mcp.tool(name="capture_snapshot")
-async def _mcp_capture_snapshot() -> dict[str, object]:
-    return await anyio.to_thread.run_sync(capture_snapshot)
+async def _mcp_capture_snapshot() -> CallToolResult:
+    result = await anyio.to_thread.run_sync(capture_snapshot)
+    image_path = str(result.pop("image_path", ""))
+    content: list[object] = [TextContent(type="text", text=json.dumps(result, ensure_ascii=False))]
+    if image_path:
+        content.append(Image(path=image_path).to_image_content())
+    return CallToolResult(content=content)
 
 
 @mcp.tool(name="start_run")

@@ -96,10 +96,15 @@ gamesight-web
 - `start_run`：按 id 启动一个已启用的脚本或任务；已有执行在跑时拒绝重复启动。
 - `stop_run`：停止当前执行中的运行。
 - `get_run_result`：查询某次运行（默认最近一次）的结果，支持等待至多 120 秒。运行结束后返回成功/失败摘要，以及 `result.json`、`report.log` 与现场截图的访问 URL。
+- `get_logs`：按日期、日志等级、分类、关键词和 id 游标查询结构化日志，保留日期、时间、等级、分类、消息和 detail 字段。
+- `list_log_archives`：列出可查询的历史日志日期。
 - `list_capture_sources`：列出显示器和可见窗口捕获源。
 - `get_capture_status`：查询当前捕获源和捕获设置。
 - `auto_bind_capture`：按游戏档案、进程名或窗口标题等待并绑定应用窗口。
-- `capture_snapshot`：获取当前捕获源的现场截图 URL。
+- `capture_snapshot`：获取当前捕获源的现场截图 URL 和 MCP 图片内容。
+- `list_assets`：列出游戏模板图片、`asset://` 引用和预览地址。
+- `get_asset_image`：读取模板图片元数据并直接返回 MCP 图片内容。
+- `crop_asset`：裁剪已有模板并注册为新的游戏素材。
 
 启动/停止动作会写入 `var/logs/mcp-input.jsonl` 审计日志。结果产物保存在 `var/runs/<run_id>/`，由 MCP 进程内嵌的 HTTP 服务对外提供，该服务**只绑定本机回环地址 `127.0.0.1` 并使用随机端口**，且仅允许访问白名单文件名，无法遍历其他路径，也不会暴露到局域网或公网。
 

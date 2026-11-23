@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import ctypes
 from contextlib import asynccontextmanager
+import json
 from pathlib import Path
 import subprocess
 import sys
@@ -730,8 +731,20 @@ def get_logs(
     limit: int = 200,
     category: str = "ALL",
     level: str = "ALL",
+    search: str = "",
 ) -> dict[str, list[dict[str, object]]]:
-    return {"logs": [entry.json() for entry in log_service.list(since_id=since_id, limit=limit, category=category, level=level)]}
+    entries = log_service.list(since_id=since_id, limit=limit, category=category, level=level)
+    keyword = search.strip().casefold()
+    if keyword:
+        entries = [
+            entry
+            for entry in entries
+            if keyword in entry.message.casefold()
+            or keyword in entry.category.casefold()
+            or keyword in entry.level.casefold()
+            or keyword in json.dumps(entry.detail or {}, ensure_ascii=False).casefold()
+        ]
+    return {"logs": [entry.json() for entry in entries]}
 
 
 @app.get("/api/logs/archives")
