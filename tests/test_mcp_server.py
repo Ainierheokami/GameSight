@@ -142,7 +142,52 @@ def test_only_execution_tools_are_registered() -> None:
         "create_script",
         "update_task",
         "test_template",
+        "launch_game",
     }
+
+
+def test_launch_game_binds_running_game_without_relaunching(monkeypatch) -> None:
+    game = SimpleNamespace(id="starrail", name="星铁", process_name="starrail.exe", launch_path="C:/g/StarRail.exe",
+                           launch_args="", launch_cwd="", launch_wait_seconds=8)
+    _registry(monkeypatch, games=[game])
+    monkeypatch.setattr(mcp_server, "list_capture_sources", lambda: {"sources": [{"id": "window:1", "process_name": "StarRail.exe"}]})
+    monkeypatch.setattr(mcp_server, "auto_bind_capture", lambda *args: {"selected": {"id": "window:1"}, "capture_bound": True})
+    monkeypatch.setattr(mcp_server, "_web_json", lambda *a, **k: pytest.fail("must not launch again"))
+
+    result = mcp_server.launch_game("starrail")
+
+    assert result["already_running"] is True and result["capture_bound"] is True
+
+
+def test_launch_game_starts_through_webui_and_waits_for_window(monkeypatch) -> None:
+    game = SimpleNamespace(id="starrail", name="星铁", process_name="starrail.exe", launch_path="C:/g/StarRail.exe",
+                           launch_args="", launch_cwd="", launch_wait_seconds=8)
+    _registry(monkeypatch, games=[game])
+    monkeypatch.setattr(mcp_server, "list_capture_sources", lambda: {"sources": []})
+    monkeypatch.setattr(mcp_server, "_capture_backend", lambda: "web")
+    monkeypatch.setattr(mcp_server, "_audit", lambda *a, **k: None)
+    calls = []
+
+    def fake_web_json(method, path, payload=None, *, timeout=0):
+        calls.append((method, path, timeout))
+        return {"started": True, "pid": 42, "capture_bound": False}
+
+    monkeypatch.setattr(mcp_server, "_web_json", fake_web_json)
+    monkeypatch.setattr(mcp_server, "auto_bind_capture", lambda game_id, process, title, wait: {"selected": {"id": "window:9"}, "capture_bound": True, "waited": wait})
+
+    result = mcp_server.launch_game("starrail", wait_seconds=30)
+
+    assert calls == [("POST", "/api/games/starrail/launch", 28.0)]
+    assert result["launched"] is True and result["capture_bound"] is True and result["waited"] == 30
+
+
+def test_launch_game_without_launch_path_explains_what_to_configure(monkeypatch) -> None:
+    game = SimpleNamespace(id="g", name="某游戏", process_name="g.exe", launch_path="", launch_args="", launch_cwd="", launch_wait_seconds=8)
+    _registry(monkeypatch, games=[game])
+    monkeypatch.setattr(mcp_server, "list_capture_sources", lambda: {"sources": []})
+
+    with pytest.raises(ValueError, match="EXE 路径"):
+        mcp_server.launch_game("g")
 
 
 def test_every_tool_has_a_description() -> None:
@@ -230,7 +275,7 @@ def test_list_runnables_reports_scripts_tasks_and_games(monkeypatch) -> None:
             "script_ids": ["demo-script"],
         }
     ]
-    assert result["games"] == [{"id": "demo", "name": "演示游戏", "process_name": "demo.exe"}]
+    assert result["games"] == [{"id": "demo", "name": "演示游戏", "process_name": "demo.exe", "can_launch": False}]
     assert result["workspace"] == "<workspace>"
     assert "start_run" in result["note"]
 

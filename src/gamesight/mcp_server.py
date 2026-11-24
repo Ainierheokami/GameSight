@@ -42,7 +42,8 @@ mcp = FastMCP(
     "GameSight",
     instructions=(
         "GameSight 是游戏画面识别 + 键鼠自动化。脚本（script）是一串步骤表达式，任务（task）按顺序跑多个脚本。"
-        "键鼠只能通过脚本执行，没有直接点击/按键的工具。\n"
+        "键鼠只能通过脚本执行，没有直接点击/按键的工具。GameSight 跑在游戏所在的那台 Windows 上，"
+        "游戏没开就用 launch_game(game_id) 启动（会自动绑定窗口），不需要也不要去自己的命令行环境里找 exe。\n"
         "跑现成的：list_runnables 拿 id → start_run(target_id) → 按 async_continuation 轮询 get_run_result，"
         "terminal=true 就停。结论看 outcome：succeeded 才是全部做完；partial 表示有脚本中途跳过（没做成）；"
         "failed 表示中断。scripts[] 写着每个脚本的结局和原因，issues[] 是警告和错误原文。\n"
@@ -1068,7 +1069,9 @@ def _current_frame():
 
     status = get_capture_status()
     if not status.get("selected"):
-        raise RuntimeError("No capture source selected; call auto_bind_capture first")
+        raise RuntimeError(
+            "还没绑定游戏窗口：游戏开着就 auto_bind_capture(game_id=...)，没开就 launch_game(game_id=...) 启动并绑定。"
+        )
     import cv2
     import numpy as np
 
@@ -1081,7 +1084,7 @@ def _current_frame():
                 raise RuntimeError(
                     "截不到绑定的游戏窗口：游戏可能没开、最小化了或窗口已经换了。"
                     "先确认游戏开着且没最小化，再用 auto_bind_capture(game_id=...) 重新绑定；"
-                    f"游戏没开就先 start_run 跑启动游戏的脚本。原始错误：{error}"
+                    f"游戏没开就用 launch_game(game_id=...) 启动。原始错误：{error}"
                 ) from error
             raise
         frame = cv2.imdecode(np.frombuffer(raw, dtype=np.uint8), cv2.IMREAD_COLOR)
@@ -1155,6 +1158,58 @@ def _view_image(frame, *, x: int = 0, y: int = 0, width: int = 0, height: int = 
         "coordinates": "网格上的数字是原始帧像素坐标；capture_crop_asset / click 直接用这些坐标，不用按显示缩放换算。",
     }
     return encoded.tobytes(), info
+
+
+_LAUNCH_HTTP_EXTRA_SECONDS = 20.0
+_LAUNCH_BIND_WAIT_SECONDS = 30.0
+
+
+def _running_window(process_name: str) -> dict[str, object] | None:
+    if not process_name:
+        return None
+    key = process_name.strip().lower()
+    for source in list_capture_sources().get("sources") or []:
+        if isinstance(source, dict) and str(source.get("process_name") or "").lower() == key:
+            return source
+    return None
+
+
+def launch_game(game_id: str, wait_seconds: float = _LAUNCH_BIND_WAIT_SECONDS) -> dict[str, object]:
+    """Start a game from its profile (or reuse the running one) and bind its window as capture source."""
+
+    game = _game_for_id(game_id)
+    if game is None:
+        known = ", ".join(item.id for item in profile_registry.games()) or "(none)"
+        raise ValueError(f"Unknown game id: {game_id}; games: {known}")
+    wait = max(0.0, min(float(wait_seconds), _MAX_WAIT_SECONDS))
+    if _running_window(game.process_name) is not None:
+        bound = auto_bind_capture(game.id, game.process_name, "", min(wait, 10.0))
+        return {"game_id": game.id, "already_running": True, "launched": False, **bound}
+    if not game.launch_path:
+        raise ValueError(
+            f"游戏「{game.name}」没有配置启动程序路径，请用户在 GameSight WebUI 的游戏设置里填一下 EXE 路径。"
+        )
+    if _capture_backend() == "web":
+        launched = _web_json(
+            "POST",
+            f"/api/games/{quote(game.id, safe='')}/launch",
+            timeout=float(game.launch_wait_seconds) + _LAUNCH_HTTP_EXTRA_SECONDS,
+        )
+    else:
+        from gamesight.core.script_runner import launch_executable
+
+        pid = launch_executable(game.launch_path, args=game.launch_args, cwd=game.launch_cwd, auto_elevate=True)
+        launched = {"started": True, "pid": pid or 0, "capture_bound": False}
+    _audit("launch_game", game_id=game.id, pid=launched.get("pid"))
+    result: dict[str, object] = {"game_id": game.id, "already_running": False, "launched": True, **launched}
+    if not launched.get("capture_bound") and wait > 0:
+        # 大游戏窗口出来得慢，WebUI 只等档案里的几秒；这里接着等
+        try:
+            result.update(auto_bind_capture(game.id, game.process_name, "", wait))
+        except Exception as error:
+            result["capture_error"] = str(error)
+            result["next"] = "游戏已经在启动，窗口还没出来；过一会儿再调 auto_bind_capture(game_id=...) 绑定。"
+    return result
 
 
 def capture_snapshot(
@@ -1277,13 +1332,21 @@ def list_runnables() -> dict[str, object]:
         for item in profile_registry.tasks()
     ]
     games = [
-        {"id": item.id, "name": item.name, "process_name": item.process_name}
+        {
+            "id": item.id,
+            "name": item.name,
+            "process_name": item.process_name,
+            "can_launch": bool(getattr(item, "launch_path", "")),
+        }
         for item in profile_registry.games()
     ]
     return {
         "version": __version__,
         "workspace": str(profile_registry.paths.workspace_dir),
-        "note": "start_run 只接受 scripts[]/tasks[] 中出现的 id；game_id 仅表示脚本绑定的游戏，不能作为启动目标。",
+        "note": (
+            "start_run 只接受 scripts[]/tasks[] 中出现的 id；game_id 仅表示脚本绑定的游戏，不能作为 start_run 的目标。"
+            "游戏没开时用 launch_game(game_id) 启动。"
+        ),
         "games": games,
         "scripts": scripts,
         "tasks": tasks,
@@ -1809,6 +1872,17 @@ async def _mcp_test_template(
     if overview:
         content.append(_jpeg_content(overview))
     return CallToolResult(content=content)
+
+
+@mcp.tool(
+    name="launch_game",
+    description=(
+        "在游戏所在的电脑上启动游戏（用游戏档案里配置的程序路径），并等窗口出来后绑定为捕获源；"
+        "游戏已经开着就直接绑定。game_id 来自 list_runnables 的 games[]。截图、找图、跑脚本前游戏没开就先调它。"
+    ),
+)
+async def _mcp_launch_game(game_id: str, wait_seconds: float = _LAUNCH_BIND_WAIT_SECONDS) -> dict[str, object]:
+    return await anyio.to_thread.run_sync(lambda: launch_game(game_id, wait_seconds))
 
 
 @mcp.tool(name="list_capture_sources", description="列出显示器和可见窗口（捕获源）。一般不用，auto_bind_capture 会按游戏自动找窗口。")
