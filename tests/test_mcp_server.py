@@ -138,7 +138,58 @@ def test_only_execution_tools_are_registered() -> None:
         "get_capture_status",
         "auto_bind_capture",
         "capture_snapshot",
+        "step_reference",
+        "create_script",
+        "update_task",
+        "test_template",
     }
+
+
+def test_every_tool_has_a_description() -> None:
+    # 调用方只看得到说明；没有说明的工具 agent 不知道干什么用
+    missing = [name for name, tool in TOOLS.items() if not (tool.description or "").strip()]
+    assert missing == []
+
+
+def test_partial_run_is_not_reported_as_success(monkeypatch, tmp_path) -> None:
+    task = TaskProfile("daily", "demo", "每日", "", True, ("a", "b"))
+    _registry(monkeypatch, tasks=[task])
+    runner = FakeRunner()
+    monkeypatch.setattr(mcp_server, "script_runner", runner)
+    monkeypatch.setattr(mcp_server, "log_service", FakeLogService([
+        LogEntry(1, "08:15:23", "WARN", "SCRIPT", "⚠️ 在 5.0 秒内未匹配到素材「a.png」(最高相似度 0.412 < 0.85)，按失败策略【跳过本脚本】"),
+    ]))
+    monkeypatch.setattr(mcp_server, "_capture_error_snapshot", lambda manager: None)
+    monkeypatch.setattr(mcp_server, "mcp_artifacts", SimpleNamespace(
+        save_run_artifacts=lambda run_id, **kwargs: {"directory": str(tmp_path / run_id), "files": {"result": "r", "report": "l"}},
+        artifact_base_url=lambda: "http://127.0.0.1:9",
+    ))
+    run_id = _seed_run(monkeypatch, target="daily", kind="task")
+    runner.status = ExecutionStatus(
+        target_id="daily",
+        status="completed",
+        total_steps=2,
+        current_step_index=2,
+        script_outcomes=[
+            {"script_id": "a", "name": "领奖励", "outcome": "skipped", "step_index": 2, "reason": "找图超时"},
+            {"script_id": "b", "name": "关游戏", "outcome": "completed"},
+        ],
+    )
+
+    result = mcp_server.get_run_result(run_id)
+
+    assert result["state"] == "completed"
+    assert result["outcome"] == "partial"
+    assert result["success"] is False
+    assert "领奖励" in result["summary"]
+    assert any("0.412" in line for line in result["issues"])
+
+
+def test_skips_are_recovered_from_logs_of_older_webui() -> None:
+    skipped = mcp_server._skips_from_logs([
+        ("INFO", "⏩ 脚本「自动培养目标」在步骤 [2] 触发失败策略【跳过本脚本】: 找图超时「x.png」(5.0s)"),
+    ])
+    assert skipped == [{"name": "自动培养目标", "outcome": "skipped", "step_index": 2, "reason": "找图超时「x.png」(5.0s)"}]
 
 
 def test_start_run_schema_explains_exact_target_parameter() -> None:

@@ -99,18 +99,81 @@ def test_get_logs_filters_structured_entries(monkeypatch) -> None:
 
 
 def test_capture_crop_asset_registers_template(monkeypatch, tmp_path) -> None:
+    import numpy as np
+
     registry = _registry(tmp_path)
     monkeypatch.setattr(mcp_server, "profile_registry", registry)
-    frame_path = tmp_path / "frame.jpg"
-    Image.new("RGB", (30, 20), "white").save(frame_path)
-    monkeypatch.setattr(
-        mcp_server,
-        "capture_snapshot",
-        lambda: {"image_path": str(frame_path), "screenshot_url": "http://127.0.0.1/frame.jpg"},
-    )
+    frame = np.full((20, 30, 3), 255, dtype=np.uint8)
+    monkeypatch.setattr(mcp_server, "_current_frame", lambda: ({"selected": {"id": "w"}}, frame))
 
     result = mcp_server.capture_crop_asset("demo", 4, 5, 8, 6, "from-frame")
 
     assert result["asset"]["path"] == "asset://from-frame"
+    assert result["frame_size"] == {"width": 30, "height": 20}
     with Image.open(registry.paths.assets_dir("demo") / "files" / "from-frame.png") as image:
         assert image.size == (8, 6)
+
+
+def test_snapshot_view_keeps_frame_coordinates(monkeypatch, tmp_path) -> None:
+    import numpy as np
+
+    frame = np.zeros((1080, 2296, 3), dtype=np.uint8)
+    view, info = mcp_server._view_image(frame, x=100, y=200, width=250, height=100)
+
+    assert info["frame_size"] == {"width": 2296, "height": 1080}
+    assert info["region"] == {"x": 100, "y": 200, "width": 250, "height": 100}
+    assert info["display_scale"] == 4.0
+    assert view[:2] == b"\xff\xd8"
+    _whole, whole_info = mcp_server._view_image(frame)
+    assert whole_info["display_scale"] < 1.0
+
+
+def test_check_template_reports_score_without_clicking(monkeypatch, tmp_path) -> None:
+    import numpy as np
+
+    registry = _registry(tmp_path)
+    monkeypatch.setattr(mcp_server, "profile_registry", registry)
+    rng = np.random.default_rng(0)
+    frame = rng.integers(0, 255, (200, 300, 3), dtype=np.uint8)
+    monkeypatch.setattr(mcp_server, "_current_frame", lambda: ({"selected": {"id": "w"}}, frame))
+    created = mcp_server.capture_crop_asset("demo", 40, 50, 30, 20, "button")
+
+    result = mcp_server.check_template("demo", created["asset"]["path"], confidence=0.9)
+
+    assert result["matched"] is True
+    assert result["score"] > 0.99
+    assert result["best_rect"] == {"x": 40, "y": 50, "width": 30, "height": 20}
+    assert result["view_jpeg"][:2] == b"\xff\xd8"
+
+
+def test_create_script_and_update_task(monkeypatch, tmp_path) -> None:
+    registry = _registry(tmp_path)
+    monkeypatch.setattr(mcp_server, "profile_registry", registry)
+    monkeypatch.setattr(mcp_server, "_audit", lambda *args, **kwargs: None)
+    from gamesight.profiles import TaskProfile
+
+    registry.upsert_task(TaskProfile("demo_task", "demo", "Daily", "", True, ({"script_id": "demo_script", "enabled": True},)))
+    created = mcp_server.create_script("demo", "领邮件", ["sleep(seconds=1)"], description="新写的")
+    new_id = created["script"]["id"]
+
+    updated = mcp_server.update_task("demo_task", ["demo_script", new_id], disabled_ids=["demo_script"])
+
+    assert created["created"] is True
+    assert updated["task"]["scripts"] == [
+        {"script_id": "demo_script", "enabled": False},
+        {"script_id": new_id, "enabled": True},
+    ]
+    assert mcp_server.step_reference()["known_kinds"]
+
+
+def test_get_logs_drops_inline_screenshots(monkeypatch) -> None:
+    class FakeLogs:
+        def list(self, **_kwargs):
+            return [LogEntry(1, "09:10:00.000", "WARN", "SCRIPT", "未匹配", {"error_screenshot": "data:image/jpeg;base64," + "A" * 50000})]
+
+    monkeypatch.setattr(mcp_server, "_capture_backend", lambda: "local")
+    monkeypatch.setattr(mcp_server, "log_service", FakeLogs())
+
+    result = mcp_server.get_logs()
+
+    assert len(json.dumps(result, ensure_ascii=False)) < 2000

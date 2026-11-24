@@ -58,7 +58,7 @@ _INPUT_STEP_KINDS = {
 
 
 import threading
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, field
 
 
 class SkipScriptException(Exception):
@@ -89,6 +89,9 @@ class ExecutionStatus:
     captured_process: str = ""
     error_screenshot: str | None = None
     is_paused: bool = False
+    # 每个脚本的实际结局：completed / skipped / failed / stopped。
+    # 任务流水线里「跳过本脚本」不算失败，但也不算做成了，结果里要分开说。
+    script_outcomes: list[dict[str, Any]] = field(default_factory=list)
 
     def json(self) -> dict[str, Any]:
         return {
@@ -110,6 +113,7 @@ class ExecutionStatus:
             "captured_hwnd": self.captured_hwnd,
             "captured_process": self.captured_process,
             "error_screenshot": self.error_screenshot,
+            "script_outcomes": [dict(item) for item in self.script_outcomes],
         }
 
 
@@ -1231,12 +1235,16 @@ class ScriptRunner:
 
             last_match_point: tuple[int, int] | None = None
             stable_count = 0
+            best_score = 0.0
+            best_box: Rect | None = None
             while True:
                 if evt.is_set():
                     return False
                 frame, hwnd_target, frame_origin = self._latest_match_frame()
 
                 is_matched, score, box, _ = matcher.locate_detailed(frame, candidate_p, threshold=confidence)
+                if score >= best_score:
+                    best_score, best_box = score, box
                 if is_matched and box:
                     current_match_point = (box.x, box.y)
                     if (
@@ -1324,22 +1332,31 @@ class ScriptRunner:
                             "template_path": str(candidate_p),
                             "game_id": getattr(game, "id", "") if game else "",
                             "error_screenshot": snapshot_b64,
+                            "best_score": round(best_score, 4),
+                            "confidence": confidence,
+                            "best_rect": (
+                                {"x": best_box.x, "y": best_box.y, "width": best_box.width, "height": best_box.height}
+                                if best_box is not None
+                                else None
+                            ),
                         }
                         if on_failure in {"skip_script", "exit_script", "abort_script"}:
                             log_service.warn(
                                 "SCRIPT",
-                                f"⚠️ 在 {timeout:.1f} 秒内未匹配到素材「{candidate_p.name}」，按失败策略【跳过本脚本】，提前结束当前脚本。",
+                                f"⚠️ 在 {timeout:.1f} 秒内未匹配到素材「{candidate_p.name}」(最高相似度 {best_score:.3f} < {confidence:.2f})，按失败策略【跳过本脚本】，提前结束当前脚本。",
                                 warn_detail,
                             )
-                            raise SkipScriptException(f"找图超时「{candidate_p.name}」({timeout:.1f}s)")
+                            raise SkipScriptException(
+                                f"找图超时「{candidate_p.name}」({timeout:.1f}s，最高相似度 {best_score:.3f} < {confidence:.2f})"
+                            )
                         if on_failure in {"skip", "continue", "ignore"}:
                             log_service.warn(
                                 "SCRIPT",
-                                f"⚠️ 在 {timeout:.1f} 秒内未匹配到素材「{candidate_p.name}」，按失败策略【跳过本动作】继续执行后续步骤。",
+                                f"⚠️ 在 {timeout:.1f} 秒内未匹配到素材「{candidate_p.name}」(最高相似度 {best_score:.3f} < {confidence:.2f})，按失败策略【跳过本动作】继续执行后续步骤。",
                                 warn_detail,
                             )
                             return True
-                        raise TimeoutError(f"在 {timeout:.1f} 秒内未能在画面中匹配到素材「{candidate_p.name}」（最高相似度: {score:.3f} < {confidence:.2f}）")
+                        raise TimeoutError(f"在 {timeout:.1f} 秒内未能在画面中匹配到素材「{candidate_p.name}」（最高相似度: {best_score:.3f} < {confidence:.2f}）")
                     time.sleep(0.3)
                 else:
                     snapshot_b64 = self._capture_error_snapshot()
@@ -1348,22 +1365,24 @@ class ScriptRunner:
                         "template_path": str(candidate_p),
                         "game_id": getattr(game, "id", "") if game else "",
                         "error_screenshot": snapshot_b64,
+                        "best_score": round(best_score, 4),
+                        "confidence": confidence,
                     }
                     if on_failure in {"skip_script", "exit_script", "abort_script"}:
                         log_service.warn(
                             "SCRIPT",
-                            f"⚠️ 画面中未匹配到素材「{candidate_p.name}」，按失败策略【跳过本脚本】，提前结束当前脚本。",
+                            f"⚠️ 画面中未匹配到素材「{candidate_p.name}」(最高相似度 {best_score:.3f} < {confidence:.2f})，按失败策略【跳过本脚本】，提前结束当前脚本。",
                             warn_detail,
                         )
-                        raise SkipScriptException(f"未匹配到素材「{candidate_p.name}」")
+                        raise SkipScriptException(f"未匹配到素材「{candidate_p.name}」(最高相似度 {best_score:.3f} < {confidence:.2f})")
                     if on_failure in {"skip", "continue", "ignore"}:
                         log_service.warn(
                             "SCRIPT",
-                            f"⚠️ 画面中未匹配到素材「{candidate_p.name}」，按失败策略【跳过本动作】继续执行后续步骤。",
+                            f"⚠️ 画面中未匹配到素材「{candidate_p.name}」(最高相似度 {best_score:.3f} < {confidence:.2f})，按失败策略【跳过本动作】继续执行后续步骤。",
                             warn_detail,
                         )
                         return True
-                    raise RuntimeError(f"画面中未匹配到素材「{candidate_p.name}」（最高相似度: {score:.3f} < {confidence:.2f}）")
+                    raise RuntimeError(f"画面中未匹配到素材「{candidate_p.name}」（最高相似度: {best_score:.3f} < {confidence:.2f}）")
 
         elif kind == "input_key_up":
             sc = _resolve_scancode(params.get("scan_code", "0"))
@@ -1611,6 +1630,18 @@ class ScriptRunner:
             log_service.error("SCRIPT", f"单步运行失败: {err_text}", detail)
             raise e
 
+    def _record_outcome(self, script: ScriptProfile, outcome: str, *, step_index: int | None = None,
+                        step: str = "", reason: str = "") -> None:
+        entry: dict[str, Any] = {"script_id": script.id, "name": script.name, "outcome": outcome}
+        if step_index is not None:
+            entry["step_index"] = step_index
+        if step:
+            entry["step"] = step
+        if reason:
+            entry["reason"] = reason
+        with self._lock:
+            self._current_status.script_outcomes.append(entry)
+
     def run_script(
         self,
         script: ScriptProfile,
@@ -1638,6 +1669,7 @@ class ScriptRunner:
                     started_at=time.time(),
                 )
 
+        skipped: tuple[int, str, str] | None = None
         log_service.info("SCRIPT", f"====== 开始执行脚本「{script.name}」{game_desc}({len(script.steps)} 个动作) ======")
         if self._overlay:
             self._overlay.write(f"正在执行: {script.name}")
@@ -1653,6 +1685,7 @@ class ScriptRunner:
                     self._current_status.elapsed_seconds = round(time.time() - self._current_status.started_at, 1)
                 self._release_held_inputs()
                 log_service.warn("SCRIPT", f"脚本「{script.name}」已由用户中止。")
+                self._record_outcome(script, "stopped", step_index=idx, step=step_expr)
                 return False
 
             with self._lock:
@@ -1673,6 +1706,7 @@ class ScriptRunner:
                 log_service.info("SCRIPT", f"⏩ 脚本「{script.name}」在步骤 [{idx}] 触发失败策略【跳过本脚本】: {sse.reason}")
                 if self._overlay:
                     self._overlay.write(f"跳过脚本: {script.name}")
+                skipped = (idx, step_expr, sse.reason)
                 break
             except Exception as e:
                 self._release_held_inputs()
@@ -1695,6 +1729,7 @@ class ScriptRunner:
                 if screenshot:
                     detail["error_screenshot"] = screenshot
                 log_service.error("SCRIPT", f"步骤 [{idx}] 执行失败: {err_text}", detail)
+                self._record_outcome(script, "failed", step_index=idx, step=step_expr, reason=err_text)
                 if self._overlay:
                     self._overlay.write(f"执行中断: {script.name}")
                 return False
@@ -1706,9 +1741,14 @@ class ScriptRunner:
                 self._current_status.status = "completed"
                 self._current_status.elapsed_seconds = round(time.time() - self._current_status.started_at, 1)
 
-        log_service.info("SCRIPT", f"====== 脚本「{script.name}」全部动作执行完成 ======")
+        if skipped is not None:
+            self._record_outcome(script, "skipped", step_index=skipped[0], step=skipped[1], reason=skipped[2])
+            log_service.warn("SCRIPT", f"====== 脚本「{script.name}」在步骤 [{skipped[0]}] 提前结束（跳过），后面的动作没有执行 ======")
+        else:
+            self._record_outcome(script, "completed")
+            log_service.info("SCRIPT", f"====== 脚本「{script.name}」全部动作执行完成 ======")
         if self._overlay:
-            self._overlay.write(f"已完成: {script.name}")
+            self._overlay.write(f"{'已跳过' if skipped else '已完成'}: {script.name}")
         return True
 
     def run_task(
@@ -1787,7 +1827,15 @@ class ScriptRunner:
             self._current_status.status = "completed"
             self._current_status.elapsed_seconds = round(time.time() - self._current_status.started_at, 1)
 
-        log_service.info("TASK", f"====== 任务流水线「{task.name}」全部步骤执行成功 ======")
+        with self._lock:
+            skipped_names = [item["name"] for item in self._current_status.script_outcomes if item.get("outcome") == "skipped"]
+        if skipped_names:
+            log_service.warn(
+                "TASK",
+                f"====== 任务流水线「{task.name}」跑完了，但有 {len(skipped_names)} 个脚本中途跳过: {'、'.join(skipped_names)} ======",
+            )
+        else:
+            log_service.info("TASK", f"====== 任务流水线「{task.name}」全部步骤执行成功 ======")
         if self._overlay:
             self._overlay.write(f"任务完成: {task.name}")
         return True

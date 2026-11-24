@@ -88,24 +88,20 @@ gamesight-web
 运行 `gamesight-mcp` 可启动标准 MCP stdio Server。工具面提供工作区脚本编辑、脚本校验、执行观测和应用窗口捕获绑定能力，键鼠注入仍由 GameSight 执行器内部处理：
 
 - `list_runnables`：列出工作区中可执行的脚本与任务（id、名称、步骤数、启用状态）。
-- `inspect_script`：读取脚本步骤、内容版本和 agent 生成的备份列表。
-- `validate_script`：校验脚本步骤表达式、步骤类型、子脚本引用和素材引用。
-- `update_script`：在版本匹配并通过校验后更新脚本步骤，更新前自动生成备份。
-- `list_script_revisions`：列出当前版本和可回滚版本。
-- `rollback_script`：恢复指定的 agent 备份。
-- `start_run`：按 id 启动一个已启用的脚本或任务；已有执行在跑时拒绝重复启动。
-- `stop_run`：停止当前执行中的运行。
-- `get_run_result`：查询某次运行（默认最近一次）的结果，支持等待至多 120 秒。运行结束后返回成功/失败摘要，以及 `result.json`、`report.log` 与现场截图的访问 URL。
-- `get_logs`：按日期、日志等级、分类、关键词和 id 游标查询结构化日志，保留日期、时间、等级、分类、消息和 detail 字段。
-- `list_log_archives`：列出可查询的历史日志日期。
-- `list_capture_sources`：列出显示器和可见窗口捕获源。
-- `get_capture_status`：查询当前捕获源和捕获设置。
-- `auto_bind_capture`：按游戏档案、进程名或窗口标题等待并绑定应用窗口。
-- `capture_snapshot`：获取当前捕获源的现场截图 URL 和 MCP 图片内容。
-- `list_assets`：列出游戏模板图片、`asset://` 引用和预览地址。
-- `get_asset_image`：读取模板图片元数据并直接返回 MCP 图片内容。
-- `crop_asset`：裁剪已有模板并注册为新的游戏素材。
-- `capture_crop_asset`：裁剪当前游戏截图并注册为新的游戏素材。
+- `step_reference`：步骤表达式写法、参数、失败策略和示例，agent 写脚本前先看。
+- `inspect_script` / `validate_script`：读取脚本步骤和 revision；校验已存脚本或草稿。
+- `update_script` / `create_script`：校验通过后改写或新建脚本，改写前自动备份。
+- `update_task`：整体替换任务里按顺序执行的脚本（可保留但禁用），改前备份。
+- `list_script_revisions` / `rollback_script`：列出和恢复 agent 留下的备份。
+- `start_run` / `stop_run`：按 id 启动或停止脚本、任务；已有执行在跑时拒绝重复启动。
+- `get_run_result`：查询运行进度或结果，最多等 40 秒。结束后 `outcome` 区分 succeeded / partial（有脚本中途跳过）/ failed / cancelled，`scripts[]` 是每个脚本的结局和原因，`issues[]` 是警告和错误原文，失败现场截图作为 MCP 图片附上。
+- `get_logs` / `list_log_archives`：按日期、等级、分类、关键词查结构化日志；内嵌截图会省略，长文本截断。
+- `list_capture_sources` / `get_capture_status` / `auto_bind_capture`：查看和绑定游戏窗口捕获源。
+- `capture_snapshot`：返回当前画面（原始分辨率帧，叠加原始像素坐标网格）；可传区域只看并放大一块。
+- `test_template`：用当前画面测试模板匹配（只识别不点击），返回相似度、命中框、结论和标注图。
+- `list_assets` / `get_asset_image` / `crop_asset` / `capture_crop_asset`：查看模板，从模板或当前原始帧裁出新素材。
+
+agent 修脚本的循环：`get_run_result` 找到跳过/失败的步骤和最高相似度 → `capture_snapshot` 看画面 → `capture_crop_asset` 重裁模板 → `test_template` 验证 → `update_script` 写回 → `start_run` 单跑这个脚本验证。键鼠只通过脚本执行，MCP 不提供直接点击/按键的工具。
 
 启动/停止动作会写入 `var/logs/mcp-input.jsonl` 审计日志。结果产物保存在 `var/runs/<run_id>/`，由 MCP 进程内嵌的 HTTP 服务对外提供，该服务**只绑定本机回环地址 `127.0.0.1` 并使用随机端口**，且仅允许访问白名单文件名，无法遍历其他路径，也不会暴露到局域网或公网。
 
