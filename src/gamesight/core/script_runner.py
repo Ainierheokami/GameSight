@@ -54,6 +54,8 @@ _INPUT_STEP_KINDS = {
     "input_key_down",
     "input_key_up",
     "find_template",
+    "find_text",
+    "wait_ocr",
 }
 
 
@@ -172,6 +174,9 @@ def _get_step_hint(step_expr: str) -> str:
         "input_scroll": "🔄 鼠标滚轮滚动",
         "find_template": "🖼️ 图像素材匹配",
         "wait_ocr": "🔤 OCR 文字等待",
+        "find_text": "🔤 找文字",
+        "if_text": "🔀 文字条件分支",
+        "if_not_text": "🔀 文字非条件分支",
         "sleep": "⏱ 延时等待",
         "attach_hud": "🪟 附着 HUD 叠加层",
         "detach_hud": "🚫 关闭 HUD 叠加层",
@@ -859,6 +864,100 @@ class ScriptRunner:
             except Exception as e:
                 log_service.debug("HUD", f"自动附着 HUD 略过: {e}")
 
+    def _act_on_box(
+        self,
+        controller: Any,
+        action: str,
+        box: Rect,
+        anchor: str,
+        offset_x: int,
+        offset_y: int,
+        frame: Any,
+        hwnd_target: int | None,
+        frame_origin: tuple[int, int],
+        success_message: str,
+        detail: dict[str, Any] | None = None,
+    ) -> tuple[int, int]:
+        """Map a hit box in the captured frame to the screen and perform ``action`` there."""
+
+        local_x, local_y = _calculate_anchor_point(box, anchor, offset_x, offset_y)
+        screen_x, screen_y = local_x + frame_origin[0], local_y + frame_origin[1]
+        frame_height, frame_width = frame.shape[:2]
+        client_size = (frame_width, frame_height)
+        if hwnd_target and sys.platform == "win32":
+            try:
+                screen_x, screen_y, client_size = _capture_point_to_screen(
+                    hwnd_target,
+                    local_x,
+                    local_y,
+                    frame_width,
+                    frame_height,
+                )
+            except Exception as e:
+                log_service.debug("SCRIPT", f"窗口坐标转换失败: {e}")
+
+        log_service.info(
+            "SCRIPT",
+            f"{success_message}: 命中区域 [{box.x},{box.y} {box.width}x{box.height}] "
+            f"-> 联动目标点: ({screen_x}, {screen_y}) (捕获: {frame_width}x{frame_height}, 客户区: {client_size[0]}x{client_size[1]})",
+            detail,
+        )
+
+        if hwnd_target and sys.platform == "win32":
+            _bring_to_foreground(hwnd_target)
+            time.sleep(0.06)
+
+        if controller and action != "none":
+            if action in {"click", "click_left"}:
+                controller.move_to(screen_x, screen_y)
+                time.sleep(0.08)
+                controller.mouse_down("left")
+                time.sleep(0.08)
+                controller.mouse_up("left")
+                time.sleep(0.04)
+            elif action == "double_click":
+                controller.move_to(screen_x, screen_y)
+                time.sleep(0.08)
+                controller.mouse_down("left")
+                time.sleep(0.06)
+                controller.mouse_up("left")
+                time.sleep(0.08)
+                controller.mouse_down("left")
+                time.sleep(0.06)
+                controller.mouse_up("left")
+                time.sleep(0.04)
+            elif action in {"right_click", "click_right"}:
+                controller.move_to(screen_x, screen_y)
+                time.sleep(0.08)
+                controller.mouse_down("right")
+                time.sleep(0.08)
+                controller.mouse_up("right")
+                time.sleep(0.04)
+            elif action == "move":
+                controller.move_to(screen_x, screen_y)
+        return screen_x, screen_y
+
+    def _read_text_step(self, params: dict[str, str], game: Any | None):
+        """Shared parsing for find_text / if_text: returns a function frame -> (hit, lines, region)."""
+        from gamesight.vision.ocr import parse_region, text_reader
+
+        wanted = params.get("text", "").strip()
+        if not wanted:
+            raise ValueError("找字步骤缺少 text 参数（要找的文字，多个候选用 | 分隔）")
+        match = params.get("match", "contains").strip().lower() or "contains"
+        lang = params.get("lang", "").strip() or str(getattr(game, "ocr_lang", "") or "")
+        min_score = float(params.get("min_score", "0.5") or 0.5)
+        nth = max(1, int(params.get("nth", "1") or 1))
+        raw_region = params.get("region", "")
+
+        def look(frame):
+            height, width = frame.shape[:2]
+            region = parse_region(raw_region, (width, height))
+            hit, lines = text_reader.find(frame, wanted, match=match, region=region, lang=lang, min_score=min_score, nth=nth)
+            return hit, lines, region
+
+        return wanted, look
+
     def _get_controller(self) -> InputController:
         if self._controller is None:
             self._controller = SendInputController() if sys.platform == "win32" else None
@@ -1291,61 +1390,19 @@ class ScriptRunner:
                         time.sleep(0.08)
                         continue
 
-                    local_x, local_y = _calculate_anchor_point(box, anchor, offset_x, offset_y)
-                    screen_x, screen_y = local_x + frame_origin[0], local_y + frame_origin[1]
-                    frame_height, frame_width = frame.shape[:2]
-                    client_size = (frame_width, frame_height)
-                    if hwnd_target and sys.platform == "win32":
-                        try:
-                            screen_x, screen_y, client_size = _capture_point_to_screen(
-                                hwnd_target,
-                                local_x,
-                                local_y,
-                                frame_width,
-                                frame_height,
-                            )
-                        except Exception as e:
-                            log_service.debug("SCRIPT", f"窗口坐标转换失败: {e}")
-
-                    log_service.info(
-                        "SCRIPT",
-                        f"✅ 图像匹配成功 (相似度: {score:.3f}{_scale_note(found.scale, found.method)}): 命中区域 [{box.x},{box.y} {box.width}x{box.height}] "
-                        f"-> 联动目标点: ({screen_x}, {screen_y}) (捕获: {frame_width}x{frame_height}, 客户区: {client_size[0]}x{client_size[1]})",
+                    self._act_on_box(
+                        controller,
+                        action,
+                        box,
+                        anchor,
+                        offset_x,
+                        offset_y,
+                        frame,
+                        hwnd_target,
+                        frame_origin,
+                        f"✅ 图像匹配成功 (相似度: {score:.3f}{_scale_note(found.scale, found.method)})",
                         tmpl_detail,
                     )
-
-                    if hwnd_target and sys.platform == "win32":
-                        _bring_to_foreground(hwnd_target)
-                        time.sleep(0.06)
-
-                    if controller and action != "none":
-                        if action in {"click", "click_left"}:
-                            controller.move_to(screen_x, screen_y)
-                            time.sleep(0.08)
-                            controller.mouse_down("left")
-                            time.sleep(0.08)
-                            controller.mouse_up("left")
-                            time.sleep(0.04)
-                        elif action == "double_click":
-                            controller.move_to(screen_x, screen_y)
-                            time.sleep(0.08)
-                            controller.mouse_down("left")
-                            time.sleep(0.06)
-                            controller.mouse_up("left")
-                            time.sleep(0.08)
-                            controller.mouse_down("left")
-                            time.sleep(0.06)
-                            controller.mouse_up("left")
-                            time.sleep(0.04)
-                        elif action in {"right_click", "click_right"}:
-                            controller.move_to(screen_x, screen_y)
-                            time.sleep(0.08)
-                            controller.mouse_down("right")
-                            time.sleep(0.08)
-                            controller.mouse_up("right")
-                            time.sleep(0.04)
-                        elif action == "move":
-                            controller.move_to(screen_x, screen_y)
                     return True
                 else:
                     last_match_point = None
@@ -1412,6 +1469,107 @@ class ScriptRunner:
                         )
                         return True
                     raise RuntimeError(f"画面中未匹配到素材「{candidate_p.name}」（最高相似度: {best_score:.3f} < {confidence:.2f}）")
+
+        elif kind in {"find_text", "wait_ocr"}:
+            # wait_ocr is the WebUI's older name for the same step: wait for the text, no click.
+            action = params.get("action", "none" if kind == "wait_ocr" else "click").strip().lower()
+            anchor = params.get("anchor", "center").strip().lower()
+            offset_x = int(params.get("offset_x", "0") or 0)
+            offset_y = int(params.get("offset_y", "0") or 0)
+            on_failure = params.get("on_failure", "abort").strip().lower()
+            raw_timeout = params.get("timeout_seconds", "10" if kind == "wait_ocr" else "").strip()
+            timeout = float(raw_timeout) if (raw_timeout and float(raw_timeout) > 0) else 0.0
+            wanted, look = self._read_text_step(params, game)
+            text_detail = {"text": wanted, "game_id": getattr(game, "id", "") if game else ""}
+            log_service.info(
+                "SCRIPT",
+                f"文字识别查找「{wanted}」(动作: {action}, 区域: {params.get('region') or '整个画面'}, 超时: {timeout:.1f}s, 失败策略: {on_failure})",
+                text_detail,
+            )
+            start_t = time.monotonic()
+            seen: list[str] = []
+            while True:
+                if evt.is_set():
+                    return False
+                frame, hwnd_target, frame_origin = self._latest_match_frame()
+                hit, lines, _region = look(frame)
+                seen = [line.text for line in lines]
+                if hit is not None:
+                    self._act_on_box(
+                        controller,
+                        action,
+                        hit.box,
+                        anchor,
+                        offset_x,
+                        offset_y,
+                        frame,
+                        hwnd_target,
+                        frame_origin,
+                        f"✅ 找到文字「{hit.line.text}」(置信度: {hit.line.score:.2f})",
+                        text_detail,
+                    )
+                    return True
+                if timeout <= 0 or time.monotonic() - start_t >= timeout:
+                    break
+                time.sleep(0.3)
+
+            preview = "、".join(f"「{item}」" for item in seen[:12]) or "（没认出任何文字）"
+            reason = f"画面中没找到文字「{wanted}」" + (f"（等了 {timeout:.1f} 秒）" if timeout > 0 else "")
+            warn_detail = {
+                **text_detail,
+                "error_screenshot": self._capture_error_snapshot(),
+                "seen_text": seen[:40],
+            }
+            if on_failure in {"skip_script", "exit_script", "abort_script"}:
+                log_service.warn("SCRIPT", f"⚠️ {reason}，画面上认出的: {preview}；按失败策略【跳过本脚本】。", warn_detail)
+                raise SkipScriptException(reason)
+            if on_failure in {"skip", "continue", "ignore"}:
+                log_service.warn("SCRIPT", f"⚠️ {reason}，画面上认出的: {preview}；按失败策略【跳过本动作】继续。", warn_detail)
+                return True
+            log_service.warn("SCRIPT", f"⚠️ {reason}，画面上认出的: {preview}", warn_detail)
+            raise TimeoutError(reason) if timeout > 0 else RuntimeError(reason)
+
+        elif kind in {"if_text", "if_not_text"}:
+            timeout = max(0.0, float(params.get("timeout", "0") or 0))
+            then_script_id = params.get("then_script", "").strip()
+            else_script_id = params.get("else_script", "").strip()
+            wanted, look = self._read_text_step(params, game)
+            start_t = time.monotonic()
+            present = False
+            while True:
+                if evt.is_set():
+                    return False
+                frame, _hwnd_target, _frame_origin = self._latest_match_frame()
+                hit, _lines, _region = look(frame)
+                present = hit is not None
+                if (kind == "if_text") == present:
+                    break
+                if timeout <= 0.0 or (time.monotonic() - start_t) >= timeout:
+                    break
+                time.sleep(0.3)
+            condition_met = present if kind == "if_text" else not present
+            log_service.info(
+                "SCRIPT",
+                f"🔀 条件判断 [{kind}] 文字「{wanted}」{'出现' if present else '没出现'} -> 判断结果: {'【成立】' if condition_met else '【不成立】'}",
+            )
+            on_failure = params.get("on_failure", "continue").strip().lower()
+            if not condition_met and on_failure in {"skip_script", "exit_script", "abort_script"}:
+                log_service.warn("SCRIPT", f"🔀 条件判断 [{kind}] 未成立，按失败策略【跳过本脚本】，提前结束当前脚本。")
+                raise SkipScriptException(f"条件分支未成立 [{kind}]")
+            chosen_script_id = then_script_id if condition_met else else_script_id
+            if chosen_script_id:
+                if not self._profile_registry:
+                    raise RuntimeError("未配置 profile_registry，无法执行分支脚本")
+                chosen_script = next((s for s in self._profile_registry.scripts() if s.id == chosen_script_id), None)
+                if not chosen_script:
+                    raise FileNotFoundError(f"未找到分支脚本: {chosen_script_id}")
+                log_service.info("SCRIPT", f"🔀 执行 {'Then' if condition_met else 'Else'} 分支脚本「{chosen_script.name}」")
+                for sub_expr in chosen_script.steps:
+                    if evt.is_set():
+                        return False
+                    if not self.execute_step(sub_expr, game=game, stop_event=evt, depth=depth + 1, max_depth=max_depth):
+                        return False
+            return True
 
         elif kind == "input_key_up":
             sc = _resolve_scancode(params.get("scan_code", "0"))

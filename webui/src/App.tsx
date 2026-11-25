@@ -26,6 +26,7 @@ type Game = {
   launch_wait_seconds: number;
   reference_resolution: string;
   window_size: string;
+  ocr_lang: string;
 };
 type ApiScript = {
   id: string;
@@ -164,6 +165,7 @@ const blankGame = (): Game => ({
   launch_wait_seconds: 8,
   reference_resolution: "",
   window_size: "",
+  ocr_lang: "",
 });
 
 const blankScript = (): Script => ({
@@ -351,10 +353,29 @@ const stepTemplates = [
     ],
   },
   {
+    id: "find_text",
+    category: "图像与识别",
+    hint: "🔤 找文字 (OCR)",
+    fields: [
+      ["text", "目标文字", "例如 领取；多个候选用 | 分隔，如 领取|Claim"],
+      ["match", "匹配方式", "contains (包含) / exact (完全一致) / regex"],
+      ["region", "识别区域(比例)", "留空=整个画面；x y 宽 高，如 0.6 0.75 0.4 0.25 是右下角"],
+      ["action", "命中子动作", "click"],
+      ["anchor", "目标对齐锚点", "center"],
+      ["offset_x", "X偏移(px)", "0 (留空默认无偏移)"],
+      ["offset_y", "Y偏移(px)", "0 (留空默认无偏移)"],
+      ["timeout_seconds", "等待超时(秒)", "0 (留空为单次即时检查)"],
+      ["nth", "第几个匹配", "1 (从上到下、从左到右数)"],
+      ["min_score", "最低置信度", "0.5"],
+      ["lang", "OCR 语言", "留空=游戏档案设置；auto/korean/latin/cyrillic…"],
+      ["on_failure", "失败处理策略", "abort"],
+    ],
+  },
+  {
     id: "wait_ocr",
     category: "图像与识别",
-    hint: "🔤 OCR 文字识别等待",
-    fields: [["text", "目标文字", "例如 领取奖励"], ["timeout_seconds", "超时秒数", "10 (留空默认10秒)"], ["on_failure", "失败处理策略", "abort"]],
+    hint: "🔤 等待文字出现 (OCR)",
+    fields: [["text", "目标文字", "例如 领取奖励"], ["region", "识别区域(比例)", "留空=整个画面"], ["timeout_seconds", "超时秒数", "10 (留空默认10秒)"], ["on_failure", "失败处理策略", "abort"]],
   },
 
   // 流程控制与子脚本
@@ -399,6 +420,32 @@ const stepTemplates = [
       ["on_failure", "未满足失败策略", "continue"],
       ["then_script", "未命中执行脚本", "选择素材不存在时执行的脚本"],
       ["else_script", "命中执行(可选)", "留空则不执行额外动作"],
+    ],
+  },
+  {
+    id: "if_text",
+    category: "流程控制",
+    hint: "🔀 文字条件分支 (出现则执行)",
+    fields: [
+      ["text", "目标文字", "例如 领取；多个候选用 | 分隔"],
+      ["region", "识别区域(比例)", "留空=整个画面"],
+      ["timeout", "等待超时(秒)", "0 (留空为单帧即时检查)"],
+      ["on_failure", "未满足失败策略", "continue"],
+      ["then_script", "出现时执行脚本", "选择文字出现时执行的脚本"],
+      ["else_script", "没出现执行(可选)", "留空则不执行额外动作"],
+    ],
+  },
+  {
+    id: "if_not_text",
+    category: "流程控制",
+    hint: "🔀 文字反向分支 (没出现则执行)",
+    fields: [
+      ["text", "目标文字", "例如 领取"],
+      ["region", "识别区域(比例)", "留空=整个画面"],
+      ["timeout", "等待超时(秒)", "0 (留空为单帧即时检查)"],
+      ["on_failure", "未满足失败策略", "continue"],
+      ["then_script", "没出现时执行脚本", "选择文字不存在时执行的脚本"],
+      ["else_script", "出现时执行(可选)", "留空则不执行额外动作"],
     ],
   },
   {
@@ -459,7 +506,10 @@ const defaultStepParamValues: Record<string, Record<string, string>> = {
   launch_process: { skip_if_running: "true" },
   kill_process: { force: "true", tree: "true", wait_seconds: "2.0" },
   find_template: { confidence: "0.85", action: "click", anchor: "center", offset_x: "0", offset_y: "0", timeout_seconds: "0", stable_frames: "2", stable_tolerance_px: "8", on_failure: "abort" },
+  find_text: { match: "contains", action: "click", anchor: "center", offset_x: "0", offset_y: "0", timeout_seconds: "0", nth: "1", min_score: "0.5", on_failure: "abort" },
   wait_ocr: { timeout_seconds: "10", on_failure: "abort" },
+  if_text: { timeout: "0", on_failure: "continue" },
+  if_not_text: { timeout: "0", on_failure: "continue" },
   run_script: { on_failure: "abort" },
   loop: { count: "3", interval_seconds: "0.5", on_failure: "abort" },
   if_template: { confidence: "0.85", timeout: "0", on_failure: "continue" },
@@ -2494,6 +2544,26 @@ export default function App() {
                     placeholder="例如 1280x720；没记录来源分辨率的旧素材按这个尺寸换算缩放，留空则自动多尺度搜索"
                   />
                 </label>
+                <label>
+                  OCR 语言
+                  <select
+                    value={game.ocr_lang ?? ""}
+                    onChange={(e) => setGame({ ...game, ocr_lang: e.target.value })}
+                  >
+                    <option value="">中文 / 英文 / 日文 (默认)</option>
+                    <option value="korean">韩文</option>
+                    <option value="latin">拉丁字母 (法德西葡意越等)</option>
+                    <option value="cyrillic">西里尔字母 (俄文等)</option>
+                    <option value="eslav">东斯拉夫 (俄/乌/白俄)</option>
+                    <option value="arabic">阿拉伯文</option>
+                    <option value="th">泰文</option>
+                    <option value="el">希腊文</option>
+                    <option value="devanagari">天城文 (印地文等)</option>
+                    <option value="ta">泰米尔文</option>
+                    <option value="te">泰卢固文</option>
+                    <option value="ka">卡纳达文</option>
+                  </select>
+                </label>
               </div>
               <footer>
                 <span>{note}</span>
@@ -2687,6 +2757,7 @@ export default function App() {
                     "click",
                     "sleep",
                     "find_template",
+                    "find_text",
                     "wait_window",
                   ].map((tplId) => {
                     const tpl = stepTemplates.find((t) => t.id === tplId);
@@ -3080,7 +3151,7 @@ export default function App() {
                                   </label>
                                 );
                               }
-                              if (step.kind === "find_template" && key === "action") {
+                              if (["find_template", "find_text"].includes(step.kind) && key === "action") {
                                 return (
                                   <label key={key}>
                                     <span>{label}</span>
@@ -3104,7 +3175,7 @@ export default function App() {
                                   </label>
                                 );
                               }
-                              if (step.kind === "find_template" && key === "anchor") {
+                              if (["find_template", "find_text"].includes(step.kind) && key === "anchor") {
                                 return (
                                   <label key={key}>
                                     <span>{label}</span>
@@ -3510,6 +3581,13 @@ export default function App() {
                       onClick={() => addStep("find_template")}
                     >
                       + 找图
+                    </button>
+                    <button
+                      type="button"
+                      className="floating-btn secondary"
+                      onClick={() => addStep("find_text")}
+                    >
+                      + 找字
                     </button>
                     <button
                       type="button"

@@ -142,6 +142,7 @@ def test_only_execution_tools_are_registered() -> None:
         "create_script",
         "update_task",
         "test_template",
+        "read_screen_text",
         "launch_game",
     }
 
@@ -283,6 +284,7 @@ def test_list_runnables_reports_scripts_tasks_and_games(monkeypatch) -> None:
             "can_launch": False,
             "reference_resolution": None,
             "window_size_lock": None,
+            "ocr_lang": "auto",
         }
     ]
     assert result["workspace"] == "<workspace>"

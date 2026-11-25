@@ -50,6 +50,7 @@ mcp = FastMCP(
         "修脚本 / 写新脚本的循环：\n"
         "1. get_run_result 或 get_logs(level=WARN) 找到失败的步骤和相似度（最高相似度远低于阈值=模板过时，略低=调阈值）；\n"
         "2. capture_snapshot 看当前画面（带坐标网格，坐标就是原图像素）；需要细看就传 x/y/width/height 放大局部；\n"
+        "按钮上有字时优先写 find_text（OCR 找字，不用素材、不怕分辨率），read_screen_text 看画面上认得出哪些字；\n"
         "3. 模板过时就 capture_crop_asset 从当前画面裁新模板，再用 test_template 验证能匹配（score 高于阈值）；"
         "只是分辨率/窗口大小变了不用重裁：找图会按裁剪时的分辨率自动缩放（test_template 的 scale 就是用到的缩放），"
         "scale 明显不是 1 而 score 仍低，才是界面真变了；\n"
@@ -379,6 +380,10 @@ _KNOWN_STEP_KINDS = {
     "input_key_down",
     "input_key_up",
     "find_template",
+    "find_text",
+    "if_text",
+    "if_not_text",
+    "wait_ocr",
     "run_script",
     "loop",
     "if_template",
@@ -408,6 +413,17 @@ _STEP_REFERENCE: dict[str, object] = {
             "scale 默认 auto：窗口分辨率和裁模板时不一样会自动按比例缩放找；off 只按原尺寸找；"
             "wide 每次都做全尺度搜索（慢，模板来源分辨率不明时用）。if_/while_template 同样支持 scale。",
         },
+        "find_text": {
+            "params": "text=\"领取|Claim\"（| 分隔候选）, match=contains|exact|regex, region=\"x y 宽 高\"（画面比例 0~1，空格分隔，"
+            "例如 \"0.6 0.75 0.4 0.25\" 是右下角）, action=click|double_click|right_click|move|none, anchor=center, offset_x=0, offset_y=0, "
+            "timeout_seconds=0, min_score=0.5, nth=1（第几个匹配，从上到下从左到右）, lang=（空=游戏档案的 OCR 语言）, on_failure=abort",
+            "use": "用 OCR 在画面里找文字并点它（只点匹配到的那几个字）。不怕分辨率、背景和颜色变化，也不用裁素材；"
+            "按钮上有字时优先用它，图标再用 find_template。给 region 只认一块会快很多。",
+        },
+        "if_text / if_not_text": {
+            "params": "text, match, region, lang, min_score, timeout=0, then_script, else_script, on_failure=continue",
+            "use": "按画面里有没有某段文字分支执行子脚本。",
+        },
         "if_template / if_not_template": {
             "params": "path, confidence, timeout=0, then_script=<脚本id>, else_script=<脚本id>, on_failure=continue",
             "use": "按画面里有没有模板分支执行子脚本。",
@@ -424,7 +440,7 @@ _STEP_REFERENCE: dict[str, object] = {
         "input_key_down / input_key_up": {"params": "scan_code=Alt", "use": "按住 / 松开键，配对使用"},
         "press_chord": {"params": "keys=\"ctrl+shift+a\"", "use": "组合键"},
         "type_text": {"params": "text=\"...\"", "use": "输入文字"},
-        "click / input_click": {"params": "x, y, button=left", "use": "按坐标点击（界面会变时优先用 find_template）"},
+        "click / input_click": {"params": "x, y, button=left", "use": "按坐标点击（界面会变时优先用 find_text / find_template）"},
         "input_move": {"params": "x, y", "use": "移动鼠标"},
         "input_mouse_down / input_mouse_up": {"params": "button=left", "use": "按下 / 松开鼠标"},
         "input_scroll": {"params": "dx=0, dy=-3", "use": "滚轮"},
@@ -441,11 +457,13 @@ _STEP_REFERENCE: dict[str, object] = {
     "examples": [
         "foreground_window",
         "find_template(path=\"asset://crop_046836\", confidence=0.85, action=\"click\", timeout_seconds=15, on_failure=\"abort\")",
+        "find_text(text=\"领取\", region=\"0.55 0.7 0.45 0.3\", timeout_seconds=10, on_failure=\"skip_script\")",
         "sleep(seconds=1)",
         "press_scan_codes(scan_code=Esc)",
         "while_template(path=\"asset://crop_388259\", script_id=\"starrail_script_05\", max_iterations=10)",
     ],
     "tips": [
+        "按钮上有字就用 find_text，不用裁模板；read_screen_text 能列出画面上认得出的所有文字和位置。",
         "模板要裁界面上稳定不变的部分（按钮文字、图标），别带会变的数字和背景。",
         "相似度一般在 0.9 以上才稳；最高相似度只有 0.3~0.6 说明模板和画面对不上，要重裁，不是调阈值。",
         "界面切换后先 sleep 或给 find_template 一个 timeout_seconds，别在动画中途找图。",
@@ -522,6 +540,15 @@ def _validate_step_list(steps: list[str], game_id: str = "") -> dict[str, object
                 errors.append({"index": index, "step": step, "message": "Template step requires path"})
             elif _resolve_template_path(path, game=game, profile_registry=profile_registry) is None:
                 warnings.append({"index": index, "step": step, "message": f"Template asset not found: {path}"})
+        if kind in {"find_text", "if_text", "if_not_text"} and not params.get("text", "").strip():
+            errors.append({"index": index, "step": step, "message": f"{kind} requires text"})
+        if kind in {"find_text", "if_text", "if_not_text", "wait_ocr"} and params.get("region", "").strip():
+            from gamesight.vision.ocr import parse_region
+
+            try:
+                parse_region(params["region"], (1920, 1080))
+            except ValueError as error:
+                errors.append({"index": index, "step": step, "message": str(error)})
         if kind == "run_script":
             child_id = params.get("script_id", "").strip()
             if not child_id:
@@ -1364,6 +1391,61 @@ def check_template(
     }
 
 
+def read_screen_text(
+    game_id: str = "",
+    text: str = "",
+    region: str = "",
+    lang: str = "",
+    match: str = "contains",
+) -> dict[str, object]:
+    """OCR the current frame: every text line with its box, or whether ``text`` is there."""
+
+    import cv2
+    from gamesight.vision.ocr import find_in_lines, parse_region, text_reader
+    from gamesight.vision.template import annotate_match_on_image
+
+    game = _game_for_id(game_id) if game_id else None
+    use_lang = lang.strip() or str(getattr(game, "ocr_lang", "") or "")
+    status, frame = _current_frame()
+    height, width = frame.shape[:2]
+    area = parse_region(region, (width, height))
+    started = time.monotonic()
+    lines = text_reader.read(frame, region=area, lang=use_lang)
+    elapsed_ms = round((time.monotonic() - started) * 1000)
+    hits = find_in_lines(lines, text, match=match, min_score=0.0) if text.strip() else []
+    annotated = frame.copy()
+    if area is not None:
+        cv2.rectangle(annotated, (area.x, area.y), (area.x + area.width, area.y + area.height), (255, 160, 0), 2)
+    for line in lines:
+        cv2.rectangle(annotated, (line.box.x, line.box.y), (line.box.x + line.box.width, line.box.y + line.box.height), (0, 200, 255), 1)
+    for hit in hits:
+        annotated = annotate_match_on_image(annotated, hit.box, hit.line.score, target_point=hit.center, matched=True)
+    view_bytes, info = _view_image(annotated, grid=True)
+    result: dict[str, object] = {
+        "frame_size": {"width": width, "height": height},
+        "region": {"x": area.x, "y": area.y, "width": area.width, "height": area.height} if area else None,
+        "lang": use_lang or "auto",
+        "elapsed_ms": elapsed_ms,
+        "lines": [line.json() for line in lines],
+        "selected": status.get("selected"),
+        **info,
+        "view_jpeg": view_bytes,
+    }
+    if text.strip():
+        result["query"] = text
+        result["found"] = bool(hits)
+        result["hits"] = [
+            {
+                "line": hit.line.text,
+                "score": round(hit.line.score, 3),
+                "box": {"x": hit.box.x, "y": hit.box.y, "width": hit.box.width, "height": hit.box.height},
+                "click_point": {"x": hit.center[0], "y": hit.center[1]},
+            }
+            for hit in hits
+        ]
+    return result
+
+
 def list_runnables() -> dict[str, object]:
     """List runnable scripts and tasks with ids, names, enabled flags, and step counts."""
     profile_registry.ensure_defaults()
@@ -1401,6 +1483,7 @@ def list_runnables() -> dict[str, object]:
             "can_launch": bool(getattr(item, "launch_path", "")),
             "reference_resolution": getattr(item, "reference_resolution", "") or None,
             "window_size_lock": getattr(item, "window_size", "") or None,
+            "ocr_lang": getattr(item, "ocr_lang", "") or "auto",
         }
         for item in profile_registry.games()
     ]
@@ -1937,6 +2020,29 @@ async def _mcp_test_template(
         content.append(_jpeg_content(view))
     if overview:
         content.append(_jpeg_content(overview))
+    return CallToolResult(content=content)
+
+
+@mcp.tool(
+    name="read_screen_text",
+    description=(
+        "用 OCR 读当前游戏画面上的文字（只识别，不点击）：返回每行文字、置信度和位置，附标注图。"
+        "传 text 就顺带告诉你能不能找到、find_text 会点在哪。region 是画面比例「x y 宽 高」（0~1，空格分隔），"
+        "只看一块更快。写 find_text 步骤前先用它确认认得出这个字。"
+    ),
+)
+async def _mcp_read_screen_text(
+    game_id: str = "",
+    text: str = "",
+    region: str = "",
+    lang: str = "",
+    match: str = "contains",
+) -> CallToolResult:
+    result = await anyio.to_thread.run_sync(lambda: read_screen_text(game_id, text, region, lang, match))
+    view = result.pop("view_jpeg", b"")
+    content: list[object] = [_json_text(result)]
+    if view:
+        content.append(_jpeg_content(view))
     return CallToolResult(content=content)
 
 

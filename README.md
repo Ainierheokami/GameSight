@@ -51,6 +51,23 @@ pytest
 - 步骤参数 `scale=auto|off|wide`（`find_template` / `if_template` / `while_template`）：默认 `auto`；`off` 只按原尺寸找；`wide` 每次都允许全尺度搜索。
 - 相似度始终是原图彩色 `TM_CCOEFF_NORMED`，阈值含义不变；放大的画面是缩小帧去匹配原模板，不会把模板放大糊掉。
 
+## 找文字（OCR）
+
+按钮上有字时，用 `find_text` 比找图更稳：不需要素材，也不受分辨率、背景和配色变化影响。引擎是 RapidOCR（PaddleOCR 模型，onnxruntime 推理），第一次用到时才加载，之后在进程里共享。
+
+```text
+find_text(text="领取|Claim", region="0.55 0.7 0.45 0.3", timeout_seconds=10, on_failure="skip_script")
+if_text(text="今日已领取", then_script="starrail_script_06")
+```
+
+- `text`：要找的字，`|` 分隔多个候选；`match=contains|exact|regex`，比较时忽略空格、全半角和大小写。
+- 只点匹配到的那几个字：「每日任务 领取奖励」里找「领取」，点的是「领取」两个字，不是整行中间。
+- `region`：画面比例 `x y 宽 高`（0~1，空格分隔），只认这一块，快很多，也不随分辨率变化。
+- `nth`：同一段字出现多次时取第几个（从上到下、从左到右）。
+- 语言：默认模型一次认中文（简繁）、英文、日文；游戏档案的「OCR 语言」可切到韩文、拉丁字母、西里尔、阿拉伯、泰文等，对应模型第一次使用时自动下载。
+- MCP `read_screen_text` 列出画面上认出的所有文字和位置（可传 `text` 看能不能找到、会点在哪）。
+- 找不到时日志会列出画面上实际认出的文字，方便判断是没到这个界面还是字写错了。
+
 ## 游戏窗口 HUD
 
 HUD 以窗口句柄（HWND）为目标，随游戏窗口移动和缩放，不会拦截鼠标或抢走游戏焦点。先从 Web API 的 `/api/capture/sources` 或 MCP 的 `list_capture_sources` 取得游戏窗口的 `hwnd`，然后启动：

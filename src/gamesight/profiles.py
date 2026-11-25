@@ -53,6 +53,8 @@ class GameProfile:
     reference_resolution: str = ""
     # Client size to hold the game window at on this machine ("" = leave it alone).
     window_size: str = ""
+    # OCR language of this game client ("" / "auto" = Chinese, English, Japanese).
+    ocr_lang: str = ""
 
     def json(self) -> dict[str, object]:
         return asdict(self)
@@ -152,6 +154,7 @@ class ProfileRegistry:
                     int(local.get("launch_wait_seconds", 8)),
                     str(item.get("reference_resolution", "") or ""),
                     str(local.get("window_size", "") or ""),
+                    str(item.get("ocr_lang", "") or ""),
                 )
             )
         return result
@@ -322,6 +325,12 @@ class ProfileRegistry:
         wait_seconds = max(0, min(120, int(profile.launch_wait_seconds)))
         reference_resolution = _normalize_size(profile.reference_resolution, "参考分辨率")
         window_size = _normalize_size(profile.window_size, "锁定窗口大小")
+        ocr_lang = (profile.ocr_lang or "").strip().lower()
+        if ocr_lang:
+            from gamesight.vision.ocr import normalize_lang
+
+            ocr_lang = normalize_lang(ocr_lang)
+            ocr_lang = "" if ocr_lang == "auto" else ocr_lang
         normalized = GameProfile(
             normalized_id,
             name,
@@ -333,6 +342,7 @@ class ProfileRegistry:
             wait_seconds,
             reference_resolution,
             window_size,
+            ocr_lang,
         )
         if not self._legacy_mode:
             write_json(
@@ -343,6 +353,7 @@ class ProfileRegistry:
                     "name": normalized.name,
                     "process_name": normalized.process_name,
                     "reference_resolution": normalized.reference_resolution,
+                    "ocr_lang": normalized.ocr_lang,
                     "archived": False,
                 },
             )
@@ -358,6 +369,7 @@ class ProfileRegistry:
                 normalized.launch_wait_seconds,
                 normalized.reference_resolution,
                 normalized.window_size,
+                normalized.ocr_lang,
             )
         games = {item.id: item for item in self.games()}
         games[normalized.id] = normalized

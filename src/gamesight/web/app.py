@@ -161,6 +161,7 @@ class GameProfileRequest(BaseModel):
     launch_wait_seconds: int = 8
     reference_resolution: str = ""
     window_size: str = ""
+    ocr_lang: str = ""
 
 
 class ScriptProfileRequest(BaseModel):
