@@ -12,7 +12,7 @@ from urllib.parse import quote
 
 import numpy as np
 import uvicorn
-from fastapi import FastAPI, File, HTTPException, UploadFile
+from fastapi import FastAPI, File, Form, HTTPException, UploadFile
 from pydantic import BaseModel, Field
 from fastapi.responses import FileResponse, Response
 from fastapi.staticfiles import StaticFiles
@@ -159,6 +159,8 @@ class GameProfileRequest(BaseModel):
     launch_args: str = ""
     launch_cwd: str = ""
     launch_wait_seconds: int = 8
+    reference_resolution: str = ""
+    window_size: str = ""
 
 
 class ScriptProfileRequest(BaseModel):
@@ -304,15 +306,19 @@ def _asset_file(game: GameProfile, asset_path: str) -> tuple[Path, Path]:
     return root, candidate
 
 
-def _asset_json(game: GameProfile, record: dict[str, str]) -> dict[str, str]:
+def _asset_json(game: GameProfile, record: dict[str, Any]) -> dict[str, Any]:
     relative_path = record["file"]
-    return {
+    result: dict[str, Any] = {
         "id": record["id"],
         "name": record.get("name", record["id"]),
         "path": f"asset://{record['id']}",
         "relative_path": relative_path,
         "url": f"/api/games/{quote(game.id, safe='')}/assets/{quote(relative_path, safe='/')}",
     }
+    size = record.get("source_size")
+    if isinstance(size, dict) and size.get("width") and size.get("height"):
+        result["source_size"] = f"{size['width']}x{size['height']}"
+    return result
 
 
 @app.get("/api/games/{game_id}/assets")
@@ -323,7 +329,14 @@ def game_assets(game_id: str) -> dict[str, object]:
 
 
 @app.post("/api/games/{game_id}/assets")
-async def upload_game_asset(game_id: str, file: UploadFile = File(...)) -> dict[str, object]:
+async def upload_game_asset(
+    game_id: str,
+    file: UploadFile = File(...),
+    source_width: int = Form(0),
+    source_height: int = Form(0),
+    source_x: int = Form(-1),
+    source_y: int = Form(-1),
+) -> dict[str, object]:
     game = _game_profile(game_id)
     raw_name = Path(file.filename or "upload.png").name
     stem = Path(raw_name).stem or "image"
@@ -335,7 +348,27 @@ async def upload_game_asset(game_id: str, file: UploadFile = File(...)) -> dict[
         raise HTTPException(422, "Uploaded asset is empty")
     if len(contents) > MAX_ASSET_BYTES:
         raise HTTPException(413, "Uploaded asset exceeds the 20 MB limit")
-    record = register_asset(profile_registry.paths, game.id, f"{stem}{suffix}", contents)
+    # Crops cut from a capture frame say which resolution they came from, so the
+    # matcher can rescale them when the game window later has another size.
+    source_size = (source_width, source_height) if source_width > 0 and source_height > 0 else None
+    source_rect = None
+    if source_size and source_x >= 0 and source_y >= 0:
+        try:
+            from PIL import Image as PILImage
+            from io import BytesIO
+
+            with PILImage.open(BytesIO(contents)) as picture:
+                source_rect = (source_x, source_y, picture.width, picture.height)
+        except Exception:
+            source_rect = None
+    record = register_asset(
+        profile_registry.paths,
+        game.id,
+        f"{stem}{suffix}",
+        contents,
+        source_size=source_size,
+        source_rect=source_rect,
+    )
     return {"asset": _asset_json(game, record)}
 
 
@@ -433,6 +466,18 @@ def processes() -> dict[str, list[dict[str, object]]]:
     return {"processes": [source.json() for source in capture_manager.sources() if source.kind == "window"]}
 
 
+def _hold_window_size(game: GameProfile, hwnd: int | None) -> dict[str, object] | None:
+    """Apply the profile's window size lock, logging what happened."""
+    from gamesight.windowing import hold_game_window
+
+    held = hold_game_window(game, hwnd)
+    if held and held.get("changed") and held.get("ok"):
+        log_service.info("CAPTURE", f"🪟 已把「{game.name}」窗口从 {held.get('previous_client_size')} 调到锁定大小 {held.get('client_size')}")
+    elif held and not held.get("ok"):
+        log_service.warn("CAPTURE", f"🪟 锁定窗口大小没生效: {held.get('note', '')}")
+    return held
+
+
 @app.post("/api/games/{game_id}/launch")
 def launch_game(game_id: str) -> dict[str, object]:
     game = _game_profile(game_id)
@@ -456,6 +501,7 @@ def launch_game(game_id: str) -> dict[str, object]:
                     window_title=window_title if not process_name else "",
                     timeout=max(0.0, float(game.launch_wait_seconds)),
                 )
+                held = _hold_window_size(game, source.hwnd)
                 if source.hwnd:
                     _bring_to_foreground(source.hwnd)
                     try:
@@ -463,6 +509,8 @@ def launch_game(game_id: str) -> dict[str, object]:
                     except Exception as error:
                         log_service.debug("HUD", f"自动附着 HUD 略过: {error}")
                 bound = {"capture_bound": True, "selected": source.json()}
+                if held:
+                    bound["window_size_lock"] = held
             except (LookupError, ValueError) as error:
                 log_service.warn("CAPTURE", f"程序已启动，但自动绑定窗口失败: {error}")
                 bound = {"capture_bound": False, "capture_error": str(error)}
@@ -653,6 +701,15 @@ class TemplateTestRequest(BaseModel):
     anchor: str = "center"
     offset_x: int = 0
     offset_y: int = 0
+    scale: str = "auto"
+
+
+def _template_warning(path: Path) -> str | None:
+    import cv2
+    from gamesight.vision.template import template_quality_warning
+
+    image = cv2.imread(str(path), cv2.IMREAD_COLOR)
+    return template_quality_warning(image) if image is not None else None
 
 
 @app.post("/api/vision/test-template")
@@ -698,7 +755,8 @@ def test_template_match_api(request: TemplateTestRequest) -> dict[str, object]:
         frame = capture_screen()
 
     matcher = TemplateMatcher()
-    is_matched, score, box, _ = matcher.locate_detailed(frame, candidate_p, threshold=request.confidence)
+    found = matcher.locate_best(frame, candidate_p, threshold=request.confidence, scale_mode=request.scale)
+    is_matched, score, box = found.matched, found.score, found.box
     target_point = None
     if box:
         target_point = _calculate_anchor_point(box, request.anchor, request.offset_x, request.offset_y)
@@ -710,6 +768,9 @@ def test_template_match_api(request: TemplateTestRequest) -> dict[str, object]:
     return {
         "matched": is_matched,
         "score": round(score, 4),
+        "scale": found.scale,
+        "scale_method": found.method,
+        "template_warning": _template_warning(candidate_p),
         "threshold": request.confidence,
         "rect": {
             "x": box.x,
@@ -852,13 +913,17 @@ def auto_bind_capture(request: CaptureAutoBindRequest) -> dict[str, object]:
         raise HTTPException(422, str(error)) from error
     except LookupError as error:
         raise HTTPException(404, str(error)) from error
+    held = _hold_window_size(game, source.hwnd) if request.game_id else None
     if source.hwnd:
         _bring_to_foreground(source.hwnd)
         try:
             overlay.attach_to_window(source.hwnd)
         except Exception as error:
             log_service.debug("HUD", f"自动附着 HUD 略过: {error}")
-    return {"selected": source.json(), "capture_bound": True}
+    result: dict[str, object] = {"selected": source.json(), "capture_bound": True}
+    if held:
+        result["window_size_lock"] = held
+    return result
 
 @app.post("/api/capture/source/{source_id:path}")
 def select_capture_source(source_id: str) -> dict[str, object]:

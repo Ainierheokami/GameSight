@@ -174,7 +174,21 @@ def resolve_asset_reference(paths: AppPaths, game_id: str, reference: str) -> Pa
     return candidate if root in candidate.parents and candidate.is_file() else None
 
 
-def register_asset(paths: AppPaths, game_id: str, filename: str, contents: bytes) -> dict[str, str]:
+def register_asset(
+    paths: AppPaths,
+    game_id: str,
+    filename: str,
+    contents: bytes,
+    *,
+    source_size: tuple[int, int] | None = None,
+    source_rect: tuple[int, int, int, int] | None = None,
+) -> dict[str, Any]:
+    """Store an image asset; optionally remember the frame it was cut from.
+
+    ``source_size`` is the capture resolution (width, height) the crop was taken
+    at and ``source_rect`` its (x, y, width, height) in that frame. The matcher
+    uses them to rescale the template when the game later runs at another size.
+    """
     root = paths.assets_dir(game_id)
     suffix = Path(filename).suffix.lower() or ".png"
     asset_id = safe_id(Path(filename).stem, "asset")
@@ -188,10 +202,99 @@ def register_asset(paths: AppPaths, game_id: str, filename: str, contents: bytes
     target = root / "files" / f"{asset_id}{suffix}"
     target.parent.mkdir(parents=True, exist_ok=True)
     target.write_bytes(contents)
-    record = {"id": asset_id, "name": Path(filename).stem or asset_id, "file": target.relative_to(root).as_posix()}
+    record: dict[str, Any] = {"id": asset_id, "name": Path(filename).stem or asset_id, "file": target.relative_to(root).as_posix()}
+    if source_size and source_size[0] > 0 and source_size[1] > 0:
+        record["source_size"] = {"width": int(source_size[0]), "height": int(source_size[1])}
+    if source_rect and source_rect[2] > 0 and source_rect[3] > 0:
+        x, y, w, h = (int(value) for value in source_rect)
+        record["source_rect"] = {"x": x, "y": y, "width": w, "height": h}
     records.append(record)
     write_json(root / "index.json", {"schema_version": SCHEMA_VERSION, "assets": records})
     return record
+
+
+def parse_resolution(value: Any) -> tuple[int, int] | None:
+    """Accept ``"1280x720"`` or ``{"width": 1280, "height": 720}``; anything else is None."""
+
+    if isinstance(value, dict):
+        try:
+            width, height = int(value.get("width", 0)), int(value.get("height", 0))
+        except (TypeError, ValueError):
+            return None
+    elif isinstance(value, str) and value.strip():
+        parts = re.split(r"\s*[x×*,]\s*", value.strip().lower(), maxsplit=1)
+        try:
+            width, height = int(parts[0]), int(parts[1])
+        except (IndexError, ValueError):
+            return None
+    else:
+        return None
+    return (width, height) if 16 <= width <= 16_384 and 16 <= height <= 16_384 else None
+
+
+_TEMPLATE_META_CACHE: dict[str, tuple[tuple[int, int], dict[str, dict[str, Any]], tuple[int, int] | None]] = {}
+
+
+def template_metadata(path: Path) -> dict[str, Any]:
+    """Resolution facts for a template file, read from the asset index it lives in.
+
+    Returns ``source_size`` (where the crop was cut, if recorded),
+    ``source_rect`` and the game's ``reference_resolution`` (the size the
+    game's assets were made at, from ``game.json``). Files outside the
+    workspace layout simply return an empty dict.
+    """
+
+    try:
+        resolved = path.resolve()
+    except OSError:
+        return {}
+    assets_root = None
+    for parent in resolved.parents:
+        if (parent / "index.json").is_file() and parent.name == "assets":
+            assets_root = parent
+            break
+    if assets_root is None:
+        return {}
+    index = assets_root / "index.json"
+    game_file = assets_root.parent / "game.json"
+    try:
+        signature = (
+            index.stat().st_mtime_ns,
+            game_file.stat().st_mtime_ns if game_file.is_file() else 0,
+        )
+    except OSError:
+        return {}
+    key = str(assets_root)
+    cached = _TEMPLATE_META_CACHE.get(key)
+    if cached is None or cached[0] != signature:
+        document = read_json(index, {})
+        by_file = {
+            str(item.get("file", "")).replace("\\", "/"): item
+            for item in document.get("assets", [])
+            if isinstance(item, dict) and item.get("file")
+        }
+        reference = parse_resolution(read_json(game_file, {}).get("reference_resolution")) if game_file.is_file() else None
+        cached = (signature, by_file, reference)
+        _TEMPLATE_META_CACHE[key] = cached
+    _signature, by_file, reference = cached
+    try:
+        relative = resolved.relative_to(assets_root).as_posix()
+    except ValueError:
+        relative = ""
+    record = by_file.get(relative, {})
+    meta: dict[str, Any] = {}
+    source_size = parse_resolution(record.get("source_size"))
+    if source_size:
+        meta["source_size"] = source_size
+    rect = record.get("source_rect")
+    if isinstance(rect, dict):
+        try:
+            meta["source_rect"] = (int(rect["x"]), int(rect["y"]), int(rect["width"]), int(rect["height"]))
+        except (KeyError, TypeError, ValueError):
+            pass
+    if reference:
+        meta["reference_resolution"] = reference
+    return meta
 
 
 def archive_asset(paths: AppPaths, game_id: str, relative_path: str) -> bool:

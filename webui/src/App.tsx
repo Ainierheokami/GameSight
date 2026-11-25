@@ -24,6 +24,8 @@ type Game = {
   launch_args: string;
   launch_cwd: string;
   launch_wait_seconds: number;
+  reference_resolution: string;
+  window_size: string;
 };
 type ApiScript = {
   id: string;
@@ -160,6 +162,8 @@ const blankGame = (): Game => ({
   launch_args: "",
   launch_cwd: "",
   launch_wait_seconds: 8,
+  reference_resolution: "",
+  window_size: "",
 });
 
 const blankScript = (): Script => ({
@@ -1762,7 +1766,12 @@ export default function App() {
     setNote(`已选择素材「${asset.relative_path}」。`);
   };
 
-  const uploadAssetAndSelect = async (file: File | undefined, targetGameId?: string, autoSelectToStep?: number | null) => {
+  const uploadAssetAndSelect = async (
+    file: File | undefined,
+    targetGameId?: string,
+    autoSelectToStep?: number | null,
+    source?: { width: number; height: number; x: number; y: number },
+  ) => {
     const gid = targetGameId || assetGameId || (script.scope === "game" ? script.game_id : games[0]?.id);
     if (!file || !gid) {
       setNote("请先选择目标游戏。");
@@ -1770,6 +1779,13 @@ export default function App() {
     }
     const form = new FormData();
     form.append("file", file);
+    if (source) {
+      // 记下裁剪时的画面分辨率和位置，窗口大小变了以后找图会按比例缩放
+      form.append("source_width", String(source.width));
+      form.append("source_height", String(source.height));
+      form.append("source_x", String(source.x));
+      form.append("source_y", String(source.y));
+    }
     try {
       setNote(`正在上传素材「${file.name}」...`);
       const res = await api<{ asset: Asset }>(`/api/games/${encodeURIComponent(gid)}/assets`, { method: "POST", body: form });
@@ -1857,7 +1873,12 @@ export default function App() {
       const cleanName = cropFilename.trim() ? (cropFilename.endsWith(".png") ? cropFilename : `${cropFilename}.png`) : `crop_${Date.now().toString().slice(-6)}.png`;
       const file = new File([blob], cleanName, { type: "image/png" });
       setCropModalOpen(false);
-      await uploadAssetAndSelect(file, cropTargetGameId, cropStepIndex);
+      await uploadAssetAndSelect(file, cropTargetGameId, cropStepIndex, {
+        width: img.naturalWidth,
+        height: img.naturalHeight,
+        x: realX,
+        y: realY,
+      });
     }, "image/png");
   };
 
@@ -2451,6 +2472,26 @@ export default function App() {
                         launch_wait_seconds: Number(e.target.value),
                       })
                     }
+                  />
+                </label>
+                <label>
+                  锁定窗口大小
+                  <input
+                    value={game.window_size ?? ""}
+                    onChange={(e) =>
+                      setGame({ ...game, window_size: e.target.value })
+                    }
+                    placeholder="例如 1920x1080；启动、绑定和每次跑脚本前把窗口内容区调到这个大小，留空不管"
+                  />
+                </label>
+                <label>
+                  素材参考分辨率
+                  <input
+                    value={game.reference_resolution ?? ""}
+                    onChange={(e) =>
+                      setGame({ ...game, reference_resolution: e.target.value })
+                    }
+                    placeholder="例如 1280x720；没记录来源分辨率的旧素材按这个尺寸换算缩放，留空则自动多尺度搜索"
                   />
                 </label>
               </div>

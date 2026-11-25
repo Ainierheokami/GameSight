@@ -50,7 +50,9 @@ mcp = FastMCP(
         "修脚本 / 写新脚本的循环：\n"
         "1. get_run_result 或 get_logs(level=WARN) 找到失败的步骤和相似度（最高相似度远低于阈值=模板过时，略低=调阈值）；\n"
         "2. capture_snapshot 看当前画面（带坐标网格，坐标就是原图像素）；需要细看就传 x/y/width/height 放大局部；\n"
-        "3. 模板过时就 capture_crop_asset 从当前画面裁新模板，再用 test_template 验证能匹配（score 高于阈值）；\n"
+        "3. 模板过时就 capture_crop_asset 从当前画面裁新模板，再用 test_template 验证能匹配（score 高于阈值）；"
+        "只是分辨率/窗口大小变了不用重裁：找图会按裁剪时的分辨率自动缩放（test_template 的 scale 就是用到的缩放），"
+        "scale 明显不是 1 而 score 仍低，才是界面真变了；\n"
         "4. step_reference 查步骤写法，validate_script 校验草稿，update_script 写回（自动备份）或 create_script 新建；"
         "update_task 调整任务里的脚本顺序；\n"
         "5. start_run 只跑改过的那个脚本验证，看 outcome 和截图，不行再回到 1；改坏了用 rollback_script 回滚。\n"
@@ -400,8 +402,11 @@ _STEP_REFERENCE: dict[str, object] = {
         "find_template": {
             "params": "path=\"asset://<素材id>\", confidence=0.85, action=click|double_click|right_click|move|none, "
             "anchor=center|top_left|top_right|bottom_left|bottom_right, offset_x=0, offset_y=0, "
-            "timeout_seconds=0（0 只看一帧，>0 持续等待）, stable_frames=2, stable_tolerance_px=8, on_failure=abort",
-            "use": "在画面里找模板图，找到后按 action 点击。等界面出现时给 timeout_seconds。",
+            "timeout_seconds=0（0 只看一帧，>0 持续等待）, stable_frames=2, stable_tolerance_px=8, on_failure=abort, "
+            "scale=auto|off|wide",
+            "use": "在画面里找模板图，找到后按 action 点击。等界面出现时给 timeout_seconds。"
+            "scale 默认 auto：窗口分辨率和裁模板时不一样会自动按比例缩放找；off 只按原尺寸找；"
+            "wide 每次都做全尺度搜索（慢，模板来源分辨率不明时用）。if_/while_template 同样支持 scale。",
         },
         "if_template / if_not_template": {
             "params": "path, confidence, timeout=0, then_script=<脚本id>, else_script=<脚本id>, on_failure=continue",
@@ -943,6 +948,10 @@ def crop_asset(
     from io import BytesIO
     from gamesight.storage import register_asset
 
+    from gamesight.storage import template_metadata
+
+    parent_meta = template_metadata(source)
+    parent_rect = parent_meta.get("source_rect")
     with PILImage.open(source) as image:
         right, bottom = x + width, y + height
         if right > image.width or bottom > image.height:
@@ -950,7 +959,15 @@ def crop_asset(
         cropped = image.crop((x, y, right, bottom)).convert("RGBA")
         buffer = BytesIO()
         cropped.save(buffer, format="PNG")
-    record = register_asset(profile_registry.paths, game.id, output_name, buffer.getvalue())
+    record = register_asset(
+        profile_registry.paths,
+        game.id,
+        output_name,
+        buffer.getvalue(),
+        # A crop of a crop keeps the frame size it was originally cut at.
+        source_size=parent_meta.get("source_size"),
+        source_rect=(parent_rect[0] + x, parent_rect[1] + y, width, height) if parent_rect else None,
+    )
     _audit(
         "crop_asset",
         game_id=game.id,
@@ -987,16 +1004,27 @@ def capture_crop_asset(
     success, encoded = cv2.imencode(".png", frame[y:bottom, x:right])
     if not success:
         raise RuntimeError("Unable to encode the cropped template")
-    record = register_asset(profile_registry.paths, game.id, output_name, encoded.tobytes())
+    record = register_asset(
+        profile_registry.paths,
+        game.id,
+        output_name,
+        encoded.tobytes(),
+        source_size=(frame_w, frame_h),
+        source_rect=(x, y, width, height),
+    )
     _audit(
         "capture_crop_asset",
         game_id=game.id,
         output=record["id"],
         rectangle={"x": x, "y": y, "width": width, "height": height},
     )
+    from gamesight.vision.template import template_quality_warning
+
+    warning = template_quality_warning(frame[y:bottom, x:right])
     return {
         "asset": {**record, "path": f"asset://{record['id']}"},
         "frame_size": {"width": frame_w, "height": frame_h},
+        **({"template_warning": warning} if warning else {}),
         "next": "用 test_template 验证这个素材在当前画面能匹配，再写进脚本。",
     }
 
@@ -1058,7 +1086,13 @@ def auto_bind_capture(
         window_title=payload["window_title"] or (getattr(game, "name", "") if game else ""),
         timeout=payload["wait_seconds"],
     )
-    return {"selected": source.json(), "capture_bound": True}
+    result: dict[str, object] = {"selected": source.json(), "capture_bound": True}
+    from gamesight.windowing import hold_game_window
+
+    held = hold_game_window(game, source.hwnd)
+    if held:
+        result["window_size_lock"] = held
+    return result
 
 
 _SNAPSHOT_MAX_SIDE = 1600
@@ -1248,6 +1282,28 @@ def capture_snapshot(
     }
 
 
+def _template_resolution_facts(path: Path) -> dict[str, object]:
+    from gamesight.storage import template_metadata
+
+    meta = template_metadata(path)
+    facts: dict[str, object] = {}
+    try:
+        import cv2
+        from gamesight.vision.template import template_quality_warning
+
+        image = cv2.imread(str(path), cv2.IMREAD_COLOR)
+        warning = template_quality_warning(image) if image is not None else None
+        if warning:
+            facts["template_warning"] = warning
+    except Exception:
+        pass
+    if meta.get("source_size"):
+        facts["cut_at"] = "{}x{}".format(*meta["source_size"])
+    if meta.get("reference_resolution"):
+        facts["game_reference_resolution"] = "{}x{}".format(*meta["reference_resolution"])
+    return facts
+
+
 def check_template(
     game_id: str,
     asset_ref: str,
@@ -1255,6 +1311,7 @@ def check_template(
     anchor: str = "center",
     offset_x: int = 0,
     offset_y: int = 0,
+    scale: str = "auto",
 ) -> dict[str, object]:
     """Match one template against the current frame without clicking anything."""
 
@@ -1264,7 +1321,8 @@ def check_template(
 
     _game, path = _resolve_asset(game_id, asset_ref)
     status, frame = _current_frame()
-    matched, score, box, _center = TemplateMatcher().locate_detailed(frame, path, threshold=float(confidence))
+    found = TemplateMatcher().locate_best(frame, path, threshold=float(confidence), scale_mode=scale)
+    matched, score, box = found.matched, found.score, found.box
     target_point = _calculate_anchor_point(box, anchor, int(offset_x), int(offset_y)) if box else None
     annotated = annotate_match_on_image(frame, box, score, target_point=target_point, matched=matched)
     if box is not None:
@@ -1293,6 +1351,10 @@ def check_template(
         "score": round(score, 4),
         "threshold": confidence,
         "verdict": verdict,
+        "scale": found.scale,
+        "scale_method": found.method,
+        "frame_size": {"width": int(frame.shape[1]), "height": int(frame.shape[0])},
+        **_template_resolution_facts(path),
         "best_rect": {"x": box.x, "y": box.y, "width": box.width, "height": box.height} if box else None,
         "target_point": {"x": target_point[0], "y": target_point[1]} if target_point else None,
         "selected": status.get("selected"),
@@ -1337,6 +1399,8 @@ def list_runnables() -> dict[str, object]:
             "name": item.name,
             "process_name": item.process_name,
             "can_launch": bool(getattr(item, "launch_path", "")),
+            "reference_resolution": getattr(item, "reference_resolution", "") or None,
+            "window_size_lock": getattr(item, "window_size", "") or None,
         }
         for item in profile_registry.games()
     ]
@@ -1851,6 +1915,7 @@ async def _mcp_capture_crop_asset(
     description=(
         "用当前游戏画面测试一个模板能不能匹配（只识别，不点击）：返回相似度、命中位置、结论，"
         "以及标出命中框的局部放大图和整帧图。改阈值或换模板之后先用它验证。"
+        "scale 是找到时用的缩放（窗口分辨率和裁模板时不同会自动缩放），cut_at 是模板裁剪时的画面分辨率。"
     ),
 )
 async def _mcp_test_template(
@@ -1860,9 +1925,10 @@ async def _mcp_test_template(
     anchor: str = "center",
     offset_x: int = 0,
     offset_y: int = 0,
+    scale: str = "auto",
 ) -> CallToolResult:
     result = await anyio.to_thread.run_sync(
-        lambda: check_template(game_id, asset_ref, confidence, anchor, offset_x, offset_y)
+        lambda: check_template(game_id, asset_ref, confidence, anchor, offset_x, offset_y, scale)
     )
     view = result.pop("view_jpeg", b"")
     overview = result.pop("overview_jpeg", b"")

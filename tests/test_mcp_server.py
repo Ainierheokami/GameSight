@@ -275,7 +275,16 @@ def test_list_runnables_reports_scripts_tasks_and_games(monkeypatch) -> None:
             "script_ids": ["demo-script"],
         }
     ]
-    assert result["games"] == [{"id": "demo", "name": "演示游戏", "process_name": "demo.exe", "can_launch": False}]
+    assert result["games"] == [
+        {
+            "id": "demo",
+            "name": "演示游戏",
+            "process_name": "demo.exe",
+            "can_launch": False,
+            "reference_resolution": None,
+            "window_size_lock": None,
+        }
+    ]
     assert result["workspace"] == "<workspace>"
     assert "start_run" in result["note"]
 

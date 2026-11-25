@@ -149,10 +149,11 @@ def test_find_template_does_not_map_desktop_fallback_through_window(monkeypatch,
 
     # Patch the imported matcher class at its module boundary.
     from gamesight.vision.template import TemplateMatcher
+    from gamesight.vision.template import MatchResult
     monkeypatch.setattr(
         TemplateMatcher,
-        "locate_detailed",
-        lambda *_args, **_kwargs: (True, 0.99, Rect(10, 20, 20, 10), (20, 25)),
+        "locate_best",
+        lambda *_args, **_kwargs: MatchResult(True, 0.99, Rect(10, 20, 20, 10), (20, 25)),
     )
     monkeypatch.setattr(
         script_runner,
@@ -196,11 +197,11 @@ def test_find_template_clicks_only_after_position_stabilizes(monkeypatch, tmp_pa
         Rect(30, 40, 20, 10),
         Rect(31, 41, 20, 10),
     ])
-    from gamesight.vision.template import TemplateMatcher
+    from gamesight.vision.template import MatchResult, TemplateMatcher
     monkeypatch.setattr(
         TemplateMatcher,
-        "locate_detailed",
-        lambda *_args, **_kwargs: (True, 0.95, next(positions), (0, 0)),
+        "locate_best",
+        lambda *_args, **_kwargs: MatchResult(True, 0.95, next(positions), (0, 0)),
     )
 
     controller = FakeController()

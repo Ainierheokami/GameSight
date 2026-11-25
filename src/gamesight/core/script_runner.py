@@ -236,6 +236,14 @@ def _parse_step_expression(expr: str) -> tuple[str, dict[str, str]]:
     return kind, params
 
 
+def _scale_note(scale: float, method: str) -> str:
+    """Log suffix when a template was found at another size than it was cut."""
+    if abs(scale - 1.0) < 0.01:
+        return ""
+    how = "按分辨率换算" if method == "predicted" else "多尺度搜索"
+    return f", 缩放: {scale:.2f}x {how}"
+
+
 def _calculate_anchor_point(box: Rect, anchor: str = "center", offset_x: int = 0, offset_y: int = 0) -> tuple[int, int]:
     a = (anchor or "center").strip().lower()
     x, y, w, h = box.x, box.y, box.width, box.height
@@ -815,10 +823,26 @@ class ScriptRunner:
         """捕获当前画面的 JPEG Base64 快照。"""
         return _capture_error_snapshot(self._capture_manager)
 
-    def _sync_capture_and_overlay(self, hwnd: int, proc_name: str = "") -> None:
+    def _hold_window_size(self, game: Any | None, hwnd: int | None) -> None:
+        """游戏档案设了「锁定窗口大小」时，把窗口客户区调回那个尺寸。"""
+        from gamesight.windowing import hold_game_window
+
+        result = hold_game_window(game, hwnd)
+        if not result or (not result.get("changed") and result.get("ok")):
+            return
+        if result.get("ok"):
+            log_service.info(
+                "CAPTURE",
+                f"🪟 已把游戏窗口从 {result.get('previous_client_size')} 调回锁定大小 {result.get('client_size')}",
+            )
+        else:
+            log_service.warn("CAPTURE", f"🪟 锁定窗口大小没生效: {result.get('note', '')}")
+
+    def _sync_capture_and_overlay(self, hwnd: int, proc_name: str = "", game: Any | None = None) -> None:
         """自动将捕获源和 HUD 叠加层绑定到已发现的游戏窗口句柄。"""
         if not hwnd or sys.platform != "win32":
             return
+        self._hold_window_size(game, hwnd)
         with self._lock:
             self._current_status.captured_hwnd = hwnd
             self._current_status.captured_process = proc_name
@@ -875,7 +899,7 @@ class ScriptRunner:
                 hwnd = _find_window_by_process(proc_name, game_title)
                 if hwnd:
                     _bring_to_foreground(hwnd)
-                    self._sync_capture_and_overlay(hwnd, proc_name)
+                    self._sync_capture_and_overlay(hwnd, proc_name, game)
                     log_service.info("SCRIPT", f"已定位并聚焦所属游戏窗口: [{hwnd}] (进程: {proc_name})")
                     return True
                 else:
@@ -912,7 +936,7 @@ class ScriptRunner:
                     hwnd = _find_window_by_process(proc_name, game_title)
                     if hwnd:
                         _bring_to_foreground(hwnd)
-                        self._sync_capture_and_overlay(hwnd, proc_name)
+                        self._sync_capture_and_overlay(hwnd, proc_name, game)
                         log_service.info("SCRIPT", f"窗口已就绪并置顶: [{hwnd}] (进程: {proc_name})")
                         return True
                 if timeout > 0 and (time.monotonic() - start_t >= timeout):
@@ -964,7 +988,7 @@ class ScriptRunner:
                 if hwnd:
                     log_service.info("SCRIPT", f"💡 检测到游戏「{game_title or proc_name}」已在运行中 (窗口: [{hwnd}])，自动跳过启动并聚焦窗口。")
                     _bring_to_foreground(hwnd)
-                    self._sync_capture_and_overlay(hwnd, proc_name)
+                    self._sync_capture_and_overlay(hwnd, proc_name, game)
                     return True
 
             executable = params.get("executable", "").strip()
@@ -992,7 +1016,7 @@ class ScriptRunner:
                     hwnd = _find_window_by_process(proc_name, game_title)
                     if hwnd:
                         _bring_to_foreground(hwnd)
-                        self._sync_capture_and_overlay(hwnd, proc_name)
+                        self._sync_capture_and_overlay(hwnd, proc_name, game)
                         log_service.info("SCRIPT", f"程序启动后已自动绑定窗口与捕获源: [{hwnd}]")
                         break
                     if time.monotonic() >= deadline:
@@ -1010,7 +1034,7 @@ class ScriptRunner:
             if hwnd:
                 log_service.info("SCRIPT", f"✅ 进程状态检测: 目标「{game_title or proc_name}」正在运行 (窗口: [{hwnd}])")
                 _bring_to_foreground(hwnd)
-                self._sync_capture_and_overlay(hwnd, proc_name)
+                self._sync_capture_and_overlay(hwnd, proc_name, game)
             else:
                 log_service.warn("SCRIPT", f"⚠️ 进程状态检测: 目标「{game_title or proc_name}」当前未在运行。")
             return True
@@ -1209,6 +1233,7 @@ class ScriptRunner:
             timeout = float(raw_timeout) if (raw_timeout and float(raw_timeout) > 0) else 0.0
             stable_frames = max(1, int(params.get("stable_frames", "2")))
             stable_tolerance = max(0, int(float(params.get("stable_tolerance_px", "8"))))
+            scale_mode = params.get("scale", "auto").strip().lower()
 
             candidate_p = _resolve_template_path(raw_path, game=game, profile_registry=self._profile_registry)
             if not candidate_p or not candidate_p.is_file():
@@ -1237,14 +1262,16 @@ class ScriptRunner:
             stable_count = 0
             best_score = 0.0
             best_box: Rect | None = None
+            best_scale = 1.0
             while True:
                 if evt.is_set():
                     return False
                 frame, hwnd_target, frame_origin = self._latest_match_frame()
 
-                is_matched, score, box, _ = matcher.locate_detailed(frame, candidate_p, threshold=confidence)
+                found = matcher.locate_best(frame, candidate_p, threshold=confidence, scale_mode=scale_mode)
+                is_matched, score, box = found.matched, found.score, found.box
                 if score >= best_score:
-                    best_score, best_box = score, box
+                    best_score, best_box, best_scale = score, box, found.scale
                 if is_matched and box:
                     current_match_point = (box.x, box.y)
                     if (
@@ -1282,7 +1309,7 @@ class ScriptRunner:
 
                     log_service.info(
                         "SCRIPT",
-                        f"✅ 图像匹配成功 (相似度: {score:.3f}): 命中区域 [{box.x},{box.y} {box.width}x{box.height}] "
+                        f"✅ 图像匹配成功 (相似度: {score:.3f}{_scale_note(found.scale, found.method)}): 命中区域 [{box.x},{box.y} {box.width}x{box.height}] "
                         f"-> 联动目标点: ({screen_x}, {screen_y}) (捕获: {frame_width}x{frame_height}, 客户区: {client_size[0]}x{client_size[1]})",
                         tmpl_detail,
                     )
@@ -1333,6 +1360,7 @@ class ScriptRunner:
                             "game_id": getattr(game, "id", "") if game else "",
                             "error_screenshot": snapshot_b64,
                             "best_score": round(best_score, 4),
+                            "best_scale": best_scale,
                             "confidence": confidence,
                             "best_rect": (
                                 {"x": best_box.x, "y": best_box.y, "width": best_box.width, "height": best_box.height}
@@ -1366,6 +1394,7 @@ class ScriptRunner:
                         "game_id": getattr(game, "id", "") if game else "",
                         "error_screenshot": snapshot_b64,
                         "best_score": round(best_score, 4),
+                        "best_scale": best_scale,
                         "confidence": confidence,
                     }
                     if on_failure in {"skip_script", "exit_script", "abort_script"}:
@@ -1462,7 +1491,7 @@ class ScriptRunner:
                     return False
                 frame, _hwnd_target, _frame_origin = self._latest_match_frame()
 
-                is_matched, score, _, _ = matcher.locate_detailed(frame, candidate_p, threshold=confidence)
+                is_matched, score, _, _ = matcher.locate_detailed(frame, candidate_p, threshold=confidence, scale_mode=params.get("scale", "auto"))
                 if kind == "if_template" and is_matched:
                     break
                 if kind == "if_not_template" and not is_matched:
@@ -1563,7 +1592,7 @@ class ScriptRunner:
                             return False
                         frame, _hwnd_target, _frame_origin = self._latest_match_frame()
 
-                        is_matched, score, _, _ = matcher.locate_detailed(frame, candidate_p, threshold=confidence)
+                        is_matched, score, _, _ = matcher.locate_detailed(frame, candidate_p, threshold=confidence, scale_mode=params.get("scale", "auto"))
                         condition_met = is_matched if kind == "while_template" else (not is_matched)
                         if condition_met:
                             break
@@ -1583,7 +1612,7 @@ class ScriptRunner:
                 else:
                     frame, _hwnd_target, _frame_origin = self._latest_match_frame()
 
-                    is_matched, score, _, _ = matcher.locate_detailed(frame, candidate_p, threshold=confidence)
+                    is_matched, score, _, _ = matcher.locate_detailed(frame, candidate_p, threshold=confidence, scale_mode=params.get("scale", "auto"))
                     condition_met = is_matched if kind == "while_template" else (not is_matched)
 
                     if not condition_met:
@@ -1671,6 +1700,14 @@ class ScriptRunner:
 
         skipped: tuple[int, str, str] | None = None
         log_service.info("SCRIPT", f"====== 开始执行脚本「{script.name}」{game_desc}({len(script.steps)} 个动作) ======")
+        if resolved_game is not None and getattr(resolved_game, "window_size", "") and sys.platform == "win32":
+            try:
+                self._hold_window_size(
+                    resolved_game,
+                    _find_window_by_process(getattr(resolved_game, "process_name", ""), getattr(resolved_game, "name", "")),
+                )
+            except Exception as error:
+                log_service.debug("CAPTURE", f"检查锁定窗口大小略过: {error}")
         if self._overlay:
             self._overlay.write(f"正在执行: {script.name}")
 

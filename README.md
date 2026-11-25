@@ -42,6 +42,15 @@ pytest
 - `TemplateMatcher.locate()`：使用 OpenCV 模板匹配返回命中位置和置信度。
 - `LogOverlay`：Windows 上附着目标窗口客户区的置顶、半透明、点击穿透 HUD；将 `OverlayLogHandler` 加入 Python logger 后即可显示。
 
+## 分辨率变化与找图缩放
+
+模板是在某个画面分辨率下裁的，游戏窗口一换大小，原尺寸匹配就会失效。GameSight 从两头处理：
+
+- **锁定窗口大小**（游戏档案「锁定窗口大小」，如 `1920x1080`，存在本机 `installations.json`）：启动游戏、绑定窗口和每次跑脚本前，都把窗口内容区调回这个尺寸；游戏自己改回去会再调一次，调不动（全屏 / 无边框全屏）会在日志里说明。Unity 游戏也可以在启动参数里加 `-screen-width 1920 -screen-height 1080 -screen-fullscreen 0`。
+- **按分辨率缩放找图**：从捕获画面裁的素材会在 `assets/index.json` 记下 `source_size`（裁剪时的画面分辨率）和 `source_rect`。找图时先按「当前帧 / 裁剪时」的高度比、宽度比换算缩放直接匹配；对不上再做一次多尺度搜索（低分辨率灰度粗搜 + 原图局部细化），找到的缩放按模板和帧尺寸记住，下一帧直接用。旧素材没记录来源分辨率时，可在游戏档案填「素材参考分辨率」（写进 `game.json`），否则自动多尺度搜索。
+- 步骤参数 `scale=auto|off|wide`（`find_template` / `if_template` / `while_template`）：默认 `auto`；`off` 只按原尺寸找；`wide` 每次都允许全尺度搜索。
+- 相似度始终是原图彩色 `TM_CCOEFF_NORMED`，阈值含义不变；放大的画面是缩小帧去匹配原模板，不会把模板放大糊掉。
+
 ## 游戏窗口 HUD
 
 HUD 以窗口句柄（HWND）为目标，随游戏窗口移动和缩放，不会拦截鼠标或抢走游戏焦点。先从 Web API 的 `/api/capture/sources` 或 MCP 的 `list_capture_sources` 取得游戏窗口的 `hwnd`，然后启动：

@@ -109,8 +109,69 @@ class WindowController:
             raise ctypes.WinError(ctypes.get_last_error())
         return WindowResize(hwnd=hwnd, previous_client_size=previous, client_size=requested)
 
+    def client_size(self, hwnd: int) -> tuple[int, int]:
+        return self._client_size(hwnd)
+
+    def hold_client_size(self, hwnd: int, width: int, height: int, *, settle_seconds: float = 0.4) -> dict[str, object]:
+        """Put the window's content area at ``width x height`` if it is not already.
+
+        Games often re-apply their own saved resolution right after the window
+        appears, so the size is read back after a short pause and set once more
+        if the game undid it. The result says what happened; a window that still
+        refuses (exclusive fullscreen, borderless that fills the monitor) is
+        reported, not raised, so callers can carry on and tell the user.
+        """
+
+        import time
+
+        user32 = self._user32()
+        if not user32.IsWindow(hwnd):
+            raise ValueError(f"Invalid window handle: {hwnd}")
+        previous = self._client_size(hwnd)
+        if previous == (width, height):
+            return {"changed": False, "ok": True, "client_size": f"{width}x{height}"}
+        if user32.IsIconic(hwnd):
+            return {
+                "changed": False,
+                "ok": False,
+                "client_size": f"{previous[0]}x{previous[1]}",
+                "note": "窗口最小化了，没法调整大小；恢复窗口后会再试。",
+            }
+        current = previous
+        for _attempt in range(2):
+            self.resize_client(hwnd, width, height)
+            time.sleep(max(0.0, settle_seconds))
+            current = self._client_size(hwnd)
+            if current == (width, height):
+                break
+        result: dict[str, object] = {
+            "changed": True,
+            "ok": current == (width, height),
+            "previous_client_size": f"{previous[0]}x{previous[1]}",
+            "client_size": f"{current[0]}x{current[1]}",
+        }
+        if current != (width, height):
+            result["note"] = (
+                f"游戏没接受 {width}x{height}（现在是 {current[0]}x{current[1]}）。"
+                "多半是全屏或无边框全屏：在游戏设置里改成窗口模式，或把游戏内分辨率也设成这个值。"
+            )
+        return result
+
     def _client_size(self, hwnd: int) -> tuple[int, int]:
         rect = wintypes.RECT()
         if not self._user32().GetClientRect(hwnd, ctypes.byref(rect)):
             raise ctypes.WinError(ctypes.get_last_error())
         return rect.right - rect.left, rect.bottom - rect.top
+
+
+def hold_game_window(game: object, hwnd: int | None) -> dict[str, object] | None:
+    """Apply a game profile's ``window_size`` lock to ``hwnd``; None when no lock is set."""
+
+    wanted = str(getattr(game, "window_size", "") or "").strip() if game is not None else ""
+    if not wanted or not hwnd or sys.platform != "win32":
+        return None
+    width, height = parse_size(wanted)
+    try:
+        return WindowController().hold_client_size(int(hwnd), width, height)
+    except Exception as error:  # access denied across integrity levels, window gone, ...
+        return {"changed": False, "ok": False, "note": f"调整窗口大小失败: {error}"}

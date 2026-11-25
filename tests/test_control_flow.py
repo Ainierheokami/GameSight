@@ -131,7 +131,7 @@ def test_while_template_with_initial_wait(tmp_path: Path, monkeypatch: pytest.Mo
 
     # 模拟匹配行为：前两次判定未命中，第三次命中；下一次判定（循环判定）未命中以退出
     call_state = {"count": 0}
-    def mock_locate_detailed(self, frame, template_path, threshold=0.85):
+    def mock_locate_detailed(self, frame, template_path, threshold=0.85, **_kwargs):
         call_state["count"] += 1
         if call_state["count"] < 3:
             return False, 0.3, None, None
@@ -186,7 +186,7 @@ def test_while_template_initial_wait_timeout_skip(tmp_path: Path, monkeypatch: p
     )
 
     # 模拟始终未命中
-    def mock_locate_detailed(self, frame, template_path, threshold=0.85):
+    def mock_locate_detailed(self, frame, template_path, threshold=0.85, **_kwargs):
         return False, 0.3, None, None
 
     monkeypatch.setattr(TemplateMatcher, "locate_detailed", mock_locate_detailed)
@@ -228,7 +228,7 @@ def test_while_template_immediate_exit_no_penalty(tmp_path: Path, monkeypatch: p
 
     # 模拟：第 1 次匹配成功，第 2 次（循环体内）立即未匹配
     match_seq = [True, False]
-    def mock_locate_detailed(self, frame, template_path, threshold=0.85):
+    def mock_locate_detailed(self, frame, template_path, threshold=0.85, **_kwargs):
         is_hit = match_seq.pop(0) if match_seq else False
         return (True, 0.95, None, (5, 5)) if is_hit else (False, 0.2, None, None)
 
@@ -274,7 +274,7 @@ def test_while_template_legacy_timeout_compatibility(tmp_path: Path, monkeypatch
     )
 
     # 模拟匹配成功
-    def mock_locate_detailed(self, frame, template_path, threshold=0.85):
+    def mock_locate_detailed(self, frame, template_path, threshold=0.85, **_kwargs):
         return True, 0.95, None, (5, 5)
 
     monkeypatch.setattr(TemplateMatcher, "locate_detailed", mock_locate_detailed)

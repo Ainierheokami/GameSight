@@ -1,14 +1,193 @@
-"""Template matching built on OpenCV's normalized correlation matcher."""
+"""Template matching built on OpenCV's normalized correlation matcher.
+
+Templates are cut at one capture resolution but the game may later run at
+another (a resized window, a different monitor). Matching therefore works in
+three tiers, all scored with the same colour TM_CCOEFF_NORMED so thresholds keep
+their meaning:
+
+1. the scales the resolution facts predict (crop size -> current frame), plus
+   1.0 and the last scale that worked for this template at this frame size;
+2. if none clears the threshold, a coarse multi-scale sweep on a downsampled
+   frame, refined at full resolution around the best candidates;
+3. the sweep is throttled per template and frame size, so a ``find_template``
+   that is waiting for a screen to appear does not redo it every frame.
+
+Upscaled content is matched by shrinking the frame rather than enlarging the
+template, so both sides are always downsampled (no blurry upscaled templates).
+"""
 
 from __future__ import annotations
 
+from dataclasses import dataclass
 from pathlib import Path
+from threading import Lock
+import time
 
 import cv2
 import numpy as np
 
 from gamesight.core.contracts import Rect
 from gamesight.vision.contracts import Match
+
+SCALE_MODES = {"auto", "off", "wide"}
+# wide: any plausible window size; auto without resolution facts: moderate changes only.
+_WIDE_RANGE = (0.4, 2.5)
+_AUTO_RANGE = (0.6, 1.8)
+_SWEEP_STEP_RATIO = 1.066
+# Colour sanity check on a correlation hit (see _looks_alike).
+_FLAT_TEMPLATE_STD = 12.0
+_FLAT_MAX_COLOUR_DIFF = 0.15
+_MAX_COLOUR_DIFF = 0.40
+_CONTRAST_RATIO_RANGE = (0.4, 2.5)
+_PEAKS_TO_VERIFY = 5
+_PEAK_FLOOR = 0.5
+_SWEEP_RETRY_SECONDS = 2.0
+_COARSE_MAX_HEIGHT = 400
+_MIN_TEMPLATE_SIDE = 10
+
+
+@dataclass(frozen=True, slots=True)
+class MatchResult:
+    matched: bool
+    score: float
+    box: Rect | None
+    center: tuple[int, int]
+    scale: float = 1.0
+    method: str = "direct"  # direct | predicted | sweep
+
+
+# (template key, frame w, frame h) -> last scale that cleared a threshold
+_GOOD_SCALES: dict[tuple[str, int, int], float] = {}
+# (template key, frame w, frame h) -> (monotonic time of last sweep, best scale it saw)
+_SWEEPS: dict[tuple[str, int, int], tuple[float, float]] = {}
+_CACHE_LOCK = Lock()
+
+
+def predicted_scales(template_meta: dict, frame_size: tuple[int, int]) -> list[float]:
+    """Scales implied by where the template was cut versus the current frame.
+
+    Games usually scale UI with the window height (width-based scaling is the
+    other common rule), so both ratios are candidates when the aspect changed.
+    """
+
+    source = template_meta.get("source_size") or template_meta.get("reference_resolution")
+    if not source:
+        return []
+    frame_w, frame_h = frame_size
+    src_w, src_h = source
+    if (src_w, src_h) == (frame_w, frame_h):
+        return []
+    scales = [frame_h / src_h, frame_w / src_w, min(frame_w / src_w, frame_h / src_h)]
+    unique: list[float] = []
+    for value in scales:
+        if value > 0 and all(abs(value - seen) > 0.01 for seen in unique):
+            unique.append(value)
+    return unique
+
+
+def _looks_alike(patch: np.ndarray, needle: np.ndarray) -> bool:
+    """Reject correlation hits whose colours or contrast say it is something else.
+
+    TM_CCOEFF_NORMED removes brightness and contrast, so a near-flat template
+    (a plain white button) "matches" any smooth area, even a black one, at
+    0.9+. A real hit also has roughly the same colours (near-flat templates)
+    or at least comparable contrast (textured ones, whose background may be
+    translucent and differ).
+    """
+
+    a = patch.astype(np.float32)
+    b = needle.astype(np.float32)
+    colour_diff = float(np.mean(np.abs(a - b))) / 255.0
+    template_std = float(b.std())
+    if template_std < _FLAT_TEMPLATE_STD:
+        return colour_diff <= _FLAT_MAX_COLOUR_DIFF
+    if colour_diff > _MAX_COLOUR_DIFF:
+        return False
+    ratio = (float(a.std()) + 1.0) / (template_std + 1.0)
+    return _CONTRAST_RATIO_RANGE[0] <= ratio <= _CONTRAST_RATIO_RANGE[1]
+
+
+def template_quality_warning(template: np.ndarray) -> str | None:
+    """A warning when a template has too little detail to identify one spot.
+
+    Plain patches and crops that are just one straight edge correlate with
+    countless places on screen, at any scale. Conservative on purpose: icons
+    and text pass.
+    """
+
+    gray = template if template.ndim == 2 else cv2.cvtColor(_to_bgr(template), cv2.COLOR_BGR2GRAY)
+    edges = cv2.Canny(gray, 50, 150) > 0
+    edge_fraction = float(edges.mean())
+    if edge_fraction < 0.02:
+        return "模板几乎是纯色、没有细节，容易认到别处（或完全认不出）：重裁时把按钮上的文字或图标框进去。"
+    rows = float((edges.sum(axis=1) > 0).mean())
+    cols = float((edges.sum(axis=0) > 0).mean())
+    if edge_fraction < 0.04 and ((rows < 0.45 and cols >= 0.95) or (cols < 0.45 and rows >= 0.95)):
+        return "模板基本只有一条直边，画面上类似的边都会被认成它：重裁时把有辨识度的图标或文字框进去。"
+    return None
+
+
+def _to_bgr(image: np.ndarray) -> np.ndarray:
+    if image.ndim == 2:
+        return cv2.cvtColor(image, cv2.COLOR_GRAY2BGR)
+    return image if image.shape[2] == 3 else cv2.cvtColor(image, cv2.COLOR_BGRA2BGR)
+
+
+def _match_at_scale(
+    source: np.ndarray,
+    template: np.ndarray,
+    scale: float,
+    roi: tuple[int, int, int, int] | None = None,
+    *,
+    verify: bool = True,
+) -> tuple[float, Rect | None]:
+    """Best plausible score of ``template`` resized by ``scale`` inside ``source`` (frame pixels).
+
+    With ``verify`` the top few correlation peaks are checked in order and the
+    first whose colours/contrast agree wins; peaks that only correlate are
+    skipped (score 0 when none qualifies).
+    """
+
+    tmpl_h, tmpl_w = template.shape[:2]
+    if roi is not None:
+        rx, ry, rw, rh = roi
+        rx, ry = max(0, rx), max(0, ry)
+        rw, rh = min(source.shape[1] - rx, rw), min(source.shape[0] - ry, rh)
+        if rw <= 0 or rh <= 0:
+            return 0.0, None
+        area = source[ry : ry + rh, rx : rx + rw]
+    else:
+        rx = ry = 0
+        area = source
+    box_w, box_h = max(1, round(tmpl_w * scale)), max(1, round(tmpl_h * scale))
+    if box_w > area.shape[1] or box_h > area.shape[0]:
+        return 0.0, None
+    if abs(scale - 1.0) < 1e-3:
+        haystack, needle, back = area, template, 1.0
+    elif scale < 1.0:
+        if box_w < _MIN_TEMPLATE_SIDE or box_h < _MIN_TEMPLATE_SIDE:
+            return 0.0, None
+        haystack, needle, back = area, cv2.resize(template, (box_w, box_h), interpolation=cv2.INTER_AREA), 1.0
+    else:
+        # Content is bigger than the template: shrink the frame instead.
+        new_w, new_h = max(1, round(area.shape[1] / scale)), max(1, round(area.shape[0] / scale))
+        if tmpl_w > new_w or tmpl_h > new_h:
+            return 0.0, None
+        haystack, needle, back = cv2.resize(area, (new_w, new_h), interpolation=cv2.INTER_AREA), template, scale
+    result = cv2.matchTemplate(haystack, needle, cv2.TM_CCOEFF_NORMED)
+    result = np.nan_to_num(result, nan=-1.0, posinf=-1.0, neginf=-1.0)
+    need_h, need_w = needle.shape[:2]
+    for attempt in range(_PEAKS_TO_VERIFY if verify else 1):
+        _, score, _, point = cv2.minMaxLoc(result)
+        if attempt and score < _PEAK_FLOOR:
+            break
+        px, py = point
+        if not verify or _looks_alike(haystack[py : py + need_h, px : px + need_w], needle):
+            x, y = round(px * back) + rx, round(py * back) + ry
+            return float(score), Rect(x, y, box_w, box_h)
+        # Blank out this peak and its neighbourhood, then try the next best spot.
+        result[max(0, py - need_h // 2) : py + need_h // 2 + 1, max(0, px - need_w // 2) : px + need_w // 2 + 1] = -1.0
+    return 0.0, None
 
 
 class TemplateMatcher:
@@ -43,7 +222,24 @@ class TemplateMatcher:
         self._template_cache[key] = (signature[0], signature[1], target)
         return target
 
-    def locate(self, image: np.ndarray, template: str | Path, *, threshold: float = 0.85, region: Rect | None = None) -> Match | None:
+    @staticmethod
+    def _metadata(template: str | Path) -> dict:
+        try:
+            from gamesight.storage import template_metadata
+
+            return template_metadata(Path(template))
+        except Exception:
+            return {}
+
+    def locate(
+        self,
+        image: np.ndarray,
+        template: str | Path,
+        *,
+        threshold: float = 0.85,
+        region: Rect | None = None,
+        scale_mode: str = "auto",
+    ) -> Match | None:
         if not 0.0 <= threshold <= 1.0:
             raise ValueError("threshold must be between 0 and 1")
         source = image
@@ -51,15 +247,11 @@ class TemplateMatcher:
         if region is not None:
             offset_x, offset_y = region.x, region.y
             source = source[region.y : region.y + region.height, region.x : region.x + region.width]
-        target = self._load_template(template)
-        source_bgr = source if source.shape[2] == 3 else cv2.cvtColor(source, cv2.COLOR_BGRA2BGR)
-        height, width = target.shape[:2]
-        if height > source_bgr.shape[0] or width > source_bgr.shape[1]:
+        result = self.locate_best(source, template, threshold=threshold, scale_mode=scale_mode)
+        if not result.matched or result.box is None:
             return None
-        _, confidence, _, point = cv2.minMaxLoc(cv2.matchTemplate(source_bgr, target, cv2.TM_CCOEFF_NORMED))
-        if confidence < threshold:
-            return None
-        return Match(box=Rect(point[0] + offset_x, point[1] + offset_y, width, height), confidence=float(confidence))
+        box = result.box
+        return Match(box=Rect(box.x + offset_x, box.y + offset_y, box.width, box.height), confidence=result.score)
 
     def locate_detailed(
         self,
@@ -67,17 +259,160 @@ class TemplateMatcher:
         template: str | Path,
         *,
         threshold: float = 0.85,
+        scale_mode: str = "auto",
     ) -> tuple[bool, float, Rect | None, tuple[int, int]]:
+        result = self.locate_best(image, template, threshold=threshold, scale_mode=scale_mode)
+        return result.matched, result.score, result.box, result.center
+
+    def locate_best(
+        self,
+        image: np.ndarray,
+        template: str | Path,
+        *,
+        threshold: float = 0.85,
+        scale_mode: str = "auto",
+        template_meta: dict | None = None,
+    ) -> MatchResult:
+        """Find the template at whatever scale the current frame shows it.
+
+        ``scale_mode``: ``off`` only tries the template as-is; ``auto`` adds the
+        predicted scales and, when those miss, a throttled sweep; ``wide``
+        always sweeps when the cheap candidates miss.
+        """
+
+        mode = (scale_mode or "auto").strip().lower()
+        if mode not in SCALE_MODES:
+            mode = "auto"
         target = self._load_template(template)
-        source_bgr = image if image.shape[2] == 3 else cv2.cvtColor(image, cv2.COLOR_BGRA2BGR)
-        height, width = target.shape[:2]
-        if height > source_bgr.shape[0] or width > source_bgr.shape[1]:
-            return False, 0.0, None, (0, 0)
-        _, max_val, _, max_loc = cv2.minMaxLoc(cv2.matchTemplate(source_bgr, target, cv2.TM_CCOEFF_NORMED))
-        score = float(max_val)
-        box = Rect(max_loc[0], max_loc[1], width, height)
-        center = (max_loc[0] + width // 2, max_loc[1] + height // 2)
-        return (score >= threshold), score, box, center
+        source = _to_bgr(image)
+        frame_h, frame_w = source.shape[:2]
+        key = (str(Path(template).resolve()), frame_w, frame_h)
+        meta = template_meta if template_meta is not None else (self._metadata(template) if mode != "off" else {})
+
+        candidates: list[tuple[float, str]] = [(1.0, "direct")]
+        if mode != "off":
+            with _CACHE_LOCK:
+                remembered = _GOOD_SCALES.get(key)
+            if remembered is not None:
+                candidates.insert(0, (remembered, "predicted"))
+            for value in predicted_scales(meta, (frame_w, frame_h)):
+                candidates.append((value, "predicted"))
+
+        best = MatchResult(False, 0.0, None, (0, 0))
+        tried: list[float] = []
+        for value, method in candidates:
+            if any(abs(value - seen) < 0.005 for seen in tried):
+                continue
+            tried.append(value)
+            score, box = _match_at_scale(source, target, value)
+            if box is not None and score > best.score:
+                best = self._result(score, box, value, method, threshold)
+            if best.matched:
+                break
+
+        if not best.matched and mode != "off" and self._should_sweep(key, mode, meta, (frame_w, frame_h)):
+            swept = self._sweep(source, target, threshold, self._sweep_range(mode, meta, (frame_w, frame_h)))
+            with _CACHE_LOCK:
+                _SWEEPS[key] = (time.monotonic(), swept.scale)
+            if swept.score > best.score:
+                best = swept
+
+        if best.matched:
+            with _CACHE_LOCK:
+                _GOOD_SCALES[key] = best.scale
+        return best
+
+    @staticmethod
+    def _result(score: float, box: Rect, scale: float, method: str, threshold: float) -> MatchResult:
+        center = (box.x + box.width // 2, box.y + box.height // 2)
+        return MatchResult(score >= threshold, score, box, center, round(scale, 4), method)
+
+    @staticmethod
+    def _should_sweep(key: tuple[str, int, int], mode: str, meta: dict, frame_size: tuple[int, int]) -> bool:
+        source = meta.get("source_size")
+        if mode == "auto" and source is not None and tuple(source) == frame_size:
+            # Cut at exactly this resolution: a miss means the UI is not on
+            # screen, not that it changed size.
+            return False
+        with _CACHE_LOCK:
+            last = _SWEEPS.get(key)
+        return last is None or time.monotonic() - last[0] >= _SWEEP_RETRY_SECONDS
+
+    @staticmethod
+    def _sweep_range(mode: str, meta: dict, frame_size: tuple[int, int]) -> tuple[float, float]:
+        if mode == "wide":
+            return _WIDE_RANGE
+        predicted = predicted_scales(meta, frame_size)
+        if predicted:
+            # Resolution facts say roughly where to look; allow for UI that
+            # scales by neither side exactly.
+            low, high = min(predicted + [1.0]) * 0.8, max(predicted + [1.0]) * 1.25
+            return max(_WIDE_RANGE[0], low), min(_WIDE_RANGE[1], high)
+        return _AUTO_RANGE
+
+    def _sweep(
+        self,
+        source: np.ndarray,
+        template: np.ndarray,
+        threshold: float,
+        scale_range: tuple[float, float] = _AUTO_RANGE,
+    ) -> MatchResult:
+        frame_h, frame_w = source.shape[:2]
+        coarse_factor = min(1.0, _COARSE_MAX_HEIGHT / frame_h)
+        coarse = (
+            cv2.resize(source, (round(frame_w * coarse_factor), round(frame_h * coarse_factor)), interpolation=cv2.INTER_AREA)
+            if coarse_factor < 1.0
+            else source
+        )
+        # The coarse pass only ranks scales, so grayscale is enough (and ~3x cheaper).
+        coarse = cv2.cvtColor(coarse, cv2.COLOR_BGR2GRAY)
+        coarse_template = cv2.cvtColor(template, cv2.COLOR_BGR2GRAY)
+        low, high = scale_range
+        steps = max(3, int(np.ceil(np.log(high / low) / np.log(_SWEEP_STEP_RATIO))) + 1)
+        scales = np.geomspace(low, high, steps)
+        coarse_hits: list[tuple[float, float, Rect]] = []
+        for value in scales:
+            # Ranking only; colour checks happen on the full-resolution refine.
+            score, box = _match_at_scale(coarse, coarse_template, float(value) * coarse_factor, verify=False)
+            if box is not None:
+                coarse_hits.append((score, float(value), box))
+        if not coarse_hits:
+            return MatchResult(False, 0.0, None, (0, 0), 1.0, "sweep")
+        coarse_hits.sort(key=lambda item: item[0], reverse=True)
+        step = float(scales[1] / scales[0]) if len(scales) > 1 else 1.05
+        best = MatchResult(False, 0.0, None, (0, 0), 1.0, "sweep")
+        tmpl_h, tmpl_w = template.shape[:2]
+        for _score, value, box in coarse_hits[:3]:
+            # Refine at full resolution in a window around the coarse hit.
+            cx, cy = box.x / coarse_factor, box.y / coarse_factor
+            pad_w, pad_h = tmpl_w * value * 1.5 + 16, tmpl_h * value * 1.5 + 16
+            roi = (
+                int(cx - pad_w),
+                int(cy - pad_h),
+                int(tmpl_w * value + pad_w * 2),
+                int(tmpl_h * value + pad_h * 2),
+            )
+            for factor in (step ** -0.5, 1.0, step ** 0.5):
+                refined_scale = value * factor
+                score, refined = _match_at_scale(source, template, refined_scale, roi=roi)
+                if refined is not None and score > best.score:
+                    best = self._result(score, refined, refined_scale, "sweep", threshold)
+        if best.box is None:
+            return best
+        # Hill-climb the scale in ~1% steps near the winner; cheap because the
+        # window is just around the hit, and it lifts scores to the true peak.
+        box = best.box
+        roi = (box.x - box.width // 2 - 8, box.y - box.height // 2 - 8, box.width * 2 + 16, box.height * 2 + 16)
+        for delta in (0.02, 0.01, 0.005):
+            improved = True
+            while improved:
+                improved = False
+                for candidate in (best.scale * (1 - delta), best.scale * (1 + delta)):
+                    score, refined = _match_at_scale(source, template, candidate, roi=roi)
+                    if refined is not None and score > best.score + 1e-4:
+                        best = self._result(score, refined, candidate, "sweep", threshold)
+                        improved = True
+        return best
 
 
 def annotate_match_on_image(

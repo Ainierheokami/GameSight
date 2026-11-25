@@ -9,7 +9,7 @@ from pathlib import Path
 import shutil
 from typing import Any
 
-from gamesight.storage import AppPaths, SCHEMA_VERSION, app_paths, read_json, safe_id, write_json
+from gamesight.storage import AppPaths, SCHEMA_VERSION, app_paths, parse_resolution, read_json, safe_id, write_json
 
 
 _IDENTIFIER = re.compile(r"^[a-z0-9][a-z0-9_-]*$")
@@ -27,6 +27,18 @@ def _generate_sequential_id(prefix: str, existing_ids: set[str]) -> str:
         index += 1
 
 
+def _normalize_size(value: str, label: str) -> str:
+    """``" 1920 x 1080 "`` -> ``"1920x1080"``; empty stays empty; nonsense raises."""
+
+    text = (value or "").strip()
+    if not text:
+        return ""
+    size = parse_resolution(text)
+    if size is None or min(size) < 64:
+        raise ValueError(f"{label}要写成 宽x高，例如 1920x1080")
+    return f"{size[0]}x{size[1]}"
+
+
 @dataclass(frozen=True, slots=True)
 class GameProfile:
     id: str
@@ -37,6 +49,10 @@ class GameProfile:
     launch_args: str = ""
     launch_cwd: str = ""
     launch_wait_seconds: int = 8
+    # Resolution the game's assets were cut at (portable, lives in game.json).
+    reference_resolution: str = ""
+    # Client size to hold the game window at on this machine ("" = leave it alone).
+    window_size: str = ""
 
     def json(self) -> dict[str, object]:
         return asdict(self)
@@ -134,6 +150,8 @@ class ProfileRegistry:
                     str(local.get("launch_args", "")),
                     str(local.get("launch_cwd", "")),
                     int(local.get("launch_wait_seconds", 8)),
+                    str(item.get("reference_resolution", "") or ""),
+                    str(local.get("window_size", "") or ""),
                 )
             )
         return result
@@ -204,6 +222,7 @@ class ProfileRegistry:
             "launch_args": profile.launch_args,
             "launch_cwd": profile.launch_cwd,
             "launch_wait_seconds": profile.launch_wait_seconds,
+            "window_size": profile.window_size,
         }
         write_json(self.paths.installations_file, {"schema_version": SCHEMA_VERSION, "installations": list(items.values())})
 
@@ -301,6 +320,8 @@ class ProfileRegistry:
             launch_cwd = str(Path(launch_path).parent)
 
         wait_seconds = max(0, min(120, int(profile.launch_wait_seconds)))
+        reference_resolution = _normalize_size(profile.reference_resolution, "参考分辨率")
+        window_size = _normalize_size(profile.window_size, "锁定窗口大小")
         normalized = GameProfile(
             normalized_id,
             name,
@@ -310,6 +331,8 @@ class ProfileRegistry:
             profile.launch_args.strip(),
             launch_cwd,
             wait_seconds,
+            reference_resolution,
+            window_size,
         )
         if not self._legacy_mode:
             write_json(
@@ -319,6 +342,7 @@ class ProfileRegistry:
                     "id": normalized.id,
                     "name": normalized.name,
                     "process_name": normalized.process_name,
+                    "reference_resolution": normalized.reference_resolution,
                     "archived": False,
                 },
             )
@@ -332,6 +356,8 @@ class ProfileRegistry:
                 normalized.launch_args,
                 normalized.launch_cwd,
                 normalized.launch_wait_seconds,
+                normalized.reference_resolution,
+                normalized.window_size,
             )
         games = {item.id: item for item in self.games()}
         games[normalized.id] = normalized
