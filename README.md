@@ -30,6 +30,7 @@ cd D:\autogame\GameSight
 python -m venv .venv
 .\.venv\Scripts\Activate.ps1
 python -m pip install -e .[dev]
+python -m pip install --no-deps "rapidocr>=3.10,<4.0"   # OCR；--no-deps 避免装进 opencv-python-headless 覆盖 cv2
 python -m gamesight
 pytest
 ```

@@ -17,8 +17,18 @@ dependencies = [
   "numpy>=2.0,<3.0",
   "opencv-python>=4.10,<5.0",
   "Pillow>=10.0,<12.0",
-  "rapidocr>=3.10,<4.0",
+  # OCR runtime. rapidocr itself is installed with --no-deps (see README):
+  # it declares opencv-python-headless, which would overwrite the cv2 of
+  # opencv-python above. These are its remaining dependencies.
   "onnxruntime>=1.18,<2.0",
+  "pyclipper>=1.2.0",
+  "shapely>=1.7.1,!=2.0.4",
+  "six>=1.15.0",
+  "PyYAML",
+  "tqdm",
+  "omegaconf!=2.2.1",
+  "requests",
+  "colorlog",
   "pywin32>=310,<400",
   "pynput>=1.8,<2.0",
   "windows-capture>=2.0,<3.0; sys_platform == 'win32'",
