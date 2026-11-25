@@ -147,7 +147,7 @@ class TextReader:
         try:
             from rapidocr import RapidOCR
         except ImportError as error:  # pragma: no cover - depends on install
-            raise RuntimeError('没装 OCR 引擎：在 GameSight 的 .venv 里执行 pip install onnxruntime omegaconf colorlog requests，再 pip install --no-deps "rapidocr>=3.10,<4.0"') from error
+            raise RuntimeError("没装 OCR 引擎：停掉 WebUI 和 MCP 后在 GameSight 目录执行 uv sync") from error
         params: dict[str, Any] = {"Global.log_level": "error"}
         if lang != DEFAULT_LANG:
             from rapidocr import LangDet, LangRec, ModelType, OCRVersion

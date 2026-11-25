@@ -23,17 +23,18 @@ tests/          不依赖实际游戏窗口的单元测试
 
 ## 快速开始
 
-需要 Python 3.11 或更高版本：
+Python 环境和依赖由 [uv](https://docs.astral.sh/uv/) 管理，Python 3.12 也由 uv 自动下载：
 
 ```powershell
 cd D:\autogame\GameSight
-python -m venv .venv
-.\.venv\Scripts\Activate.ps1
-python -m pip install -e .[dev]
-python -m pip install --no-deps "rapidocr>=3.10,<4.0"   # OCR；--no-deps 避免装进 opencv-python-headless 覆盖 cv2
-python -m gamesight
-pytest
+uv sync            # 按 pyproject.toml + uv.lock 建好 .venv（含 dev 依赖）
+uv run gamesight
+uv run pytest
 ```
+
+依赖写在 `pyproject.toml`，版本锁在 `uv.lock`，增删用 `uv add` / `uv remove`。`start_webui.bat` 启动前会自动 `uv sync`。
+`[tool.uv] override-dependencies` 屏蔽了 rapidocr 声明的 `opencv-python-headless`：它和 `opencv-python` 共用 `cv2` 目录，装上会互相覆盖。
+升级 OpenCV、numpy 这类带二进制的包前先停掉 WebUI 和 MCP，否则 Windows 上文件被占用会同步失败。
 
 当前初始化版本不会控制任何游戏；它只提供可扩展的项目边界和最小自检命令。
 

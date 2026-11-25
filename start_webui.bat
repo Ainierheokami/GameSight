@@ -32,10 +32,10 @@ echo             GameSight 本地自动化控制台
 echo ===================================================
 echo.
 
-echo [1/3] 检查并清理端口 8787 旧进程...
+echo [1/4] 检查并清理端口 8787 旧进程...
 powershell -NoProfile -Command "Get-NetTCPConnection -LocalPort 8787 -ErrorAction SilentlyContinue | ForEach-Object { Stop-Process -Id $_.OwningProcess -Force -ErrorAction SilentlyContinue }" >nul 2>nul
 
-echo [2/3] 检查前端资源...
+echo [2/4] 检查前端资源...
 if not exist "%~dp0webui\dist\index.html" (
     echo [提示] 正在打包前端静态资源...
     pushd "%~dp0webui"
@@ -43,7 +43,18 @@ if not exist "%~dp0webui\dist\index.html" (
     popd
 )
 
-echo [3/3] 正在启动 GameSight Web 控制台...
+echo [3/4] 同步 Python 依赖（uv）...
+set "UV="
+for /f "delims=" %%i in ('where uv 2^>nul') do if not defined UV set "UV=%%i"
+if defined UV (
+    rem 按 pyproject.toml + uv.lock 同步 .venv；没有 .venv 时会自动建好（Python 也由 uv 下载）
+    "%UV%" sync --frozen
+    if errorlevel 1 echo [提示] 依赖同步失败（可能是 MCP 进程占用了文件），先用现有环境启动
+) else (
+    echo [提示] 没找到 uv，跳过依赖同步。安装: https://docs.astral.sh/uv/
+)
+
+echo [4/4] 正在启动 GameSight Web 控制台...
 echo.
 echo ===================================================
 echo   访问地址: http://127.0.0.1:8787

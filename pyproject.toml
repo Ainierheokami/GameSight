@@ -17,26 +17,23 @@ dependencies = [
   "numpy>=2.0,<3.0",
   "opencv-python>=4.10,<5.0",
   "Pillow>=10.0,<12.0",
-  # OCR runtime. rapidocr itself is installed with --no-deps (see README):
-  # it declares opencv-python-headless, which would overwrite the cv2 of
-  # opencv-python above. These are its remaining dependencies.
+  "rapidocr>=3.10,<4.0",
   "onnxruntime>=1.18,<2.0",
-  "pyclipper>=1.2.0",
-  "shapely>=1.7.1,!=2.0.4",
-  "six>=1.15.0",
-  "PyYAML",
-  "tqdm",
-  "omegaconf!=2.2.1",
-  "requests",
-  "colorlog",
   "pywin32>=310,<400",
   "pynput>=1.8,<2.0",
+  "psutil>=5.9",
+  "colorama>=0.4",
   "windows-capture>=2.0,<3.0; sys_platform == 'win32'",
   "uvicorn[standard]>=0.30,<1.0",
 ]
 
-[project.optional-dependencies]
+[dependency-groups]
 dev = ["httpx2>=0.30", "pytest>=8.0"]
+
+[tool.uv]
+# rapidocr declares opencv-python-headless; it shares the cv2 package with
+# opencv-python above and would overwrite it. Never install it.
+override-dependencies = ["opencv-python-headless; sys_platform == 'never'"]
 
 [project.scripts]
 gamesight = "gamesight.__main__:main"
