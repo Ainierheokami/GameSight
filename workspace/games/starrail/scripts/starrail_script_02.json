@@ -14,7 +14,7 @@
     "sleep(seconds=1.2)",
     "find_text(text=\"进入\", nth=1, action=\"click\", timeout_seconds=5)",
     "sleep(seconds=2.5)",
-    "loop(times=23, script_id=\"starrail_helper_calyx_plus\")",
+    "loop(count=23, script_id=\"starrail_helper_calyx_plus\")",
     "find_text(text=\"挑战\", region=\"0.62 0.85 0.36 0.14\", action=\"click\", timeout_seconds=10)",
     "sleep(seconds=2.0)",
     "find_text(text=\"开始挑战\", region=\"0.75 0.85 0.25 0.15\", action=\"click\", timeout_seconds=10)",

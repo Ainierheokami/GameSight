@@ -3,12 +3,12 @@
   "id": "2",
   "game_id": "starrail",
   "name": "登陆游戏",
-  "description": "登陆游戏：只在登录界面上点「进入」。找不到按钮说明人已经在游戏里，短超时后跳过即可，不再死等 120 秒 abort",
+  "description": "使用OCR识别点击进入（抗动态星空背景）并在完成后等待加载进入大世界",
   "enabled": true,
   "steps": [
     "foreground_window",
-    "find_template(path=\"asset://login_enter_btn2\", confidence=0.85, action=\"click\", timeout_seconds=8, stable_frames=2, stable_tolerance_px=8, on_failure=\"skip\")",
-    "sleep(seconds=12)"
+    "find_any(text=\"点击进入\", path=\"asset://login_enter_btn2\", region=\"0.30 0.80 0.40 0.18\", confidence=0.82, action=\"click\", timeout_seconds=35, on_failure=\"skip\")",
+    "sleep(seconds=18)"
   ],
   "scope": "game"
 }

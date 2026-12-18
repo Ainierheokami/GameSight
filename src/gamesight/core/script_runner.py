@@ -2383,7 +2383,7 @@ class ScriptRunner:
 
         elif kind == "loop":
             target_id = params.get("script_id", params.get("id", "")).strip()
-            count = max(1, int(params.get("count", "1")))
+            count = max(1, int(params.get("count", params.get("times", "1"))))
             interval = max(0.0, float(params.get("interval_seconds", params.get("interval", "0"))))
             if not target_id:
                 raise ValueError("loop 动作缺少必需参数 script_id")

@@ -11,7 +11,7 @@
     "if_not_text(text=\"星际和平指南\", then_script=\"starrail_helper_open_menu\")",
     "click(x=372, y=208)",
     "sleep(seconds=1.2)",
-    "loop(times=5, script_id=\"starrail_helper_claim_daily_btn\")",
+    "loop(count=5, script_id=\"starrail_helper_claim_daily_btn\")",
     "click(x=1615, y=294)",
     "sleep(seconds=1.5)",
     "click(x=960, y=150)",
