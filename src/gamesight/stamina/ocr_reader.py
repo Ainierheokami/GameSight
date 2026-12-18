@@ -12,6 +12,9 @@ from gamesight.stamina.models import GameStaminaConfig, StaminaTargetOption
 
 
 _STAMINA_PAIR_RE = re.compile(r"(\d{1,4})\s*/\s*(\d{2,4})")
+_COUNTDOWN_HMS_RE = re.compile(r"(\d{1,2})\s*[:：]\s*(\d{2})\s*[:：]\s*(\d{2})")
+_COUNTDOWN_MS_RE = re.compile(r"(\d{1,2})\s*[:：]\s*(\d{2})")
+_COUNTDOWN_ZH_RE = re.compile(r"(?:(\d{1,2})\s*小时)?\s*(?:(\d{1,2})\s*分)?\s*(\d{1,2})\s*秒")
 
 
 @dataclass(frozen=True, slots=True)
@@ -56,6 +59,92 @@ def parse_stamina_from_lines(lines: list[str], *, expected_max: int = 300) -> tu
     return cur, cap
 
 
+def parse_recovery_countdown_from_lines(lines: list[str], *, recovery_seconds: float = 360.0) -> float | None:
+    """从恢复倒计时文本（如 '下一点 04:18'、'全部恢复 08:12:30'、'3分20秒'）解析距离下一点恢复的秒数。"""
+    step = max(30.0, float(recovery_seconds))
+    next_hint: float | None = None
+    full_hint: float | None = None
+
+    for raw in lines:
+        text = (raw or "").strip()
+        if not text:
+            continue
+        is_full_ctx = any(k in text for k in ("全部", "回满", "充满", "总计"))
+        is_next_ctx = any(k in text for k in ("下一", "下次", "下1", "单点", "回复", "恢复"))
+
+        m_hms = _COUNTDOWN_HMS_RE.search(text)
+        if m_hms:
+            sec = int(m_hms.group(1)) * 3600 + int(m_hms.group(2)) * 60 + int(m_hms.group(3))
+            if sec > 0:
+                rem = sec % step
+                candidate = step if rem <= 1e-6 else rem
+                if is_full_ctx or sec > step:
+                    full_hint = candidate
+                else:
+                    next_hint = candidate
+            continue
+
+        m_ms = _COUNTDOWN_MS_RE.search(text)
+        if m_ms and not re.search(r"(?:上午|下午|凌晨|晚上|今天)", text):
+            mm, ss = int(m_ms.group(1)), int(m_ms.group(2))
+            sec = mm * 60 + ss
+            if 0 < sec <= step + 60:
+                if sec <= step and (is_next_ctx or mm < 15):
+                    next_hint = float(min(step, sec))
+                continue
+
+        m_zh = _COUNTDOWN_ZH_RE.search(text)
+        if m_zh and (m_zh.group(1) or m_zh.group(2) or is_next_ctx or is_full_ctx):
+            hh = int(m_zh.group(1) or 0)
+            mm = int(m_zh.group(2) or 0)
+            ss = int(m_zh.group(3) or 0)
+            sec = hh * 3600 + mm * 60 + ss
+            if sec > 0:
+                if is_next_ctx and sec <= step:
+                    next_hint = float(sec)
+                else:
+                    rem = sec % step
+                    full_hint = step if rem <= 1e-6 else rem
+
+    return next_hint if next_hint is not None else full_hint
+
+
+def read_stamina_details_from_frame(
+    frame: np.ndarray,
+    *,
+    region: str = "",
+    expected_max: int = 300,
+    recovery_seconds: float = 360.0,
+    lang: str = "",
+    ocr_lines_provider: Callable[[np.ndarray, str, str], list[str]] | None = None,
+) -> tuple[int, int, float | None] | None:
+    """从画面裁剪区提取 (当前体力, 上限体力, 距离下一点恢复秒数或None)。"""
+    if frame is None or getattr(frame, "size", 0) == 0:
+        return None
+    if ocr_lines_provider is not None:
+        lines = ocr_lines_provider(frame, region, lang)
+    else:
+        from gamesight.vision.ocr import read_screen_lines
+
+        roi = frame
+        if region and region.strip():
+            h, w = frame.shape[:2]
+            parts = [float(v) for v in region.replace(",", " ").split()]
+            if len(parts) == 4:
+                rx, ry, rw, rh = parts
+                x1 = max(0, min(w - 1, int(round(rx * w))))
+                y1 = max(0, min(h - 1, int(round(ry * h))))
+                x2 = max(x1 + 1, min(w, int(round((rx + rw) * w))))
+                y2 = max(y1 + 1, min(h, int(round((ry + rh) * h))))
+                roi = frame[y1:y2, x1:x2]
+        lines = [line.text for line in read_screen_lines(roi, lang=lang)]
+    parsed = parse_stamina_from_lines(lines, expected_max=expected_max)
+    if parsed is None:
+        return None
+    next_sec = parse_recovery_countdown_from_lines(lines, recovery_seconds=recovery_seconds)
+    return parsed[0], parsed[1], next_sec
+
+
 def read_stamina_from_frame(
     frame: np.ndarray,
     *,
@@ -65,27 +154,16 @@ def read_stamina_from_frame(
     ocr_lines_provider: Callable[[np.ndarray, str, str], list[str]] | None = None,
 ) -> tuple[int, int] | None:
     """从单帧画面比例区域裁剪并通过 OCR 提取当前体力值。"""
-    if frame is None or getattr(frame, "size", 0) == 0:
+    details = read_stamina_details_from_frame(
+        frame,
+        region=region,
+        expected_max=expected_max,
+        lang=lang,
+        ocr_lines_provider=ocr_lines_provider,
+    )
+    if details is None:
         return None
-    if ocr_lines_provider is not None:
-        lines = ocr_lines_provider(frame, region, lang)
-        return parse_stamina_from_lines(lines, expected_max=expected_max)
-
-    from gamesight.vision.ocr import read_screen_lines
-
-    roi = frame
-    if region and region.strip():
-        h, w = frame.shape[:2]
-        parts = [float(v) for v in region.replace(",", " ").split()]
-        if len(parts) == 4:
-            rx, ry, rw, rh = parts
-            x1 = max(0, min(w - 1, int(round(rx * w))))
-            y1 = max(0, min(h - 1, int(round(ry * h))))
-            x2 = max(x1 + 1, min(w, int(round((rx + rw) * w))))
-            y2 = max(y1 + 1, min(h, int(round((ry + rh) * h))))
-            roi = frame[y1:y2, x1:x2]
-    lines = [line.text for line in read_screen_lines(roi, lang=lang)]
-    return parse_stamina_from_lines(lines, expected_max=expected_max)
+    return details[0], details[1]
 
 
 def build_stamina_clear_plan(

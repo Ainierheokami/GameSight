@@ -77,6 +77,12 @@ class StaminaManager:
             if clean.last_calibrated_at <= 0 and prev.get("last_calibrated_at"):
                 clean.last_known_stamina = int(prev.get("last_known_stamina", clean.last_known_stamina))
                 clean.last_calibrated_at = float(prev.get("last_calibrated_at", 0.0))
+                clean.cycle_anchor_at = float(prev.get("cycle_anchor_at", prev.get("last_calibrated_at", 0.0)))
+                clean.phase_locked = bool(prev.get("phase_locked", False))
+                clean.last_synced_at = float(prev.get("last_synced_at", 0.0))
+                clean.last_prediction_error = prev.get("last_prediction_error")
+                clean.avg_abs_error = float(prev.get("avg_abs_error", 0.0) or 0.0)
+                clean.sync_samples = int(prev.get("sync_samples", 0) or 0)
             if clean.last_run_at <= 0 and prev.get("last_run_at"):
                 clean.last_run_at = float(prev.get("last_run_at", 0.0))
                 clean.last_run_status = str(prev.get("last_run_status", ""))
@@ -117,13 +123,96 @@ class StaminaManager:
             self._write_raw(raw)
         return cfg
 
-    def calibrate(self, game_id: str, current_stamina: int, *, max_stamina: int | None = None, now: float | None = None) -> GameStaminaConfig:
-        """校准游戏当前体力读数并记录此刻时间戳作为恢复推算零点。"""
+    def calibrate(
+        self,
+        game_id: str,
+        current_stamina: int,
+        *,
+        max_stamina: int | None = None,
+        next_point_in_seconds: float | None = None,
+        preserve_phase: bool = True,
+        track_prediction_error: bool = True,
+        now: float | None = None,
+    ) -> GameStaminaConfig:
+        """校准游戏当前体力并做高精周期对齐，自动保留回复相位与记录离线预测偏差。"""
         ts = time.time() if now is None else float(now)
         cfg = self.get(game_id)
+        had_baseline = cfg.last_calibrated_at > 0
+        prev_est = cfg.estimate_stamina(now=ts) if had_baseline else None
+        prev_known = cfg.last_known_stamina
+        prev_anchor = cfg.effective_anchor()
+
         if max_stamina is not None and max_stamina >= 60:
             cfg.max_stamina = int(max_stamina)
-        cfg.last_known_stamina = max(0, min(cfg.max_stamina, int(current_stamina)))
+        observed = max(0, min(cfg.max_stamina, int(current_stamina)))
+        step_sec = cfg.recovery_seconds_per_point
+
+        if track_prediction_error and had_baseline and prev_est is not None:
+            err = observed - prev_est
+            cfg.last_prediction_error = err
+            n = cfg.sync_samples
+            cfg.avg_abs_error = round(((cfg.avg_abs_error * n) + abs(err)) / (n + 1), 2)
+            cfg.sync_samples = n + 1
+
+        if observed >= cfg.max_stamina:
+            cfg.cycle_anchor_at = ts
+            cfg.phase_locked = False
+        elif next_point_in_seconds is not None and 0 < float(next_point_in_seconds) <= step_sec + 1.0:
+            rem = min(step_sec, max(0.5, float(next_point_in_seconds)))
+            cfg.cycle_anchor_at = ts - (step_sec - rem)
+            cfg.phase_locked = True
+        elif (
+            preserve_phase
+            and had_baseline
+            and prev_anchor > 0
+            and prev_est is not None
+            and prev_est < cfg.max_stamina
+            and abs(observed - prev_est) <= 1
+        ):
+            elapsed = max(0.0, ts - prev_anchor)
+            elapsed_mod = elapsed % step_sec
+            if observed == prev_est:
+                # 推算与实际完全吻合，严格延续原来的秒级周期相位（0 额外漂移）
+                cfg.cycle_anchor_at = ts - elapsed_mod
+            elif observed == prev_known + 1 and 0.15 * step_sec <= elapsed <= 1.85 * step_sec:
+                # 若正好在刚跳 +1 时抓到，把跳变点收敛为周期起点，提升后续预测精度
+                cfg.cycle_anchor_at = ts
+                cfg.phase_locked = True
+            else:
+                cfg.cycle_anchor_at = ts - elapsed_mod
+        else:
+            cfg.cycle_anchor_at = ts
+            cfg.phase_locked = False
+
+        cfg.last_known_stamina = observed
+        cfg.last_calibrated_at = ts
+        cfg.last_synced_at = ts
+        with self._lock:
+            raw = self._read_raw()
+            raw[cfg.game_id] = cfg.json()
+            self._write_raw(raw)
+        return cfg
+
+    def record_consumption(self, game_id: str, spent_stamina: int, *, now: float | None = None) -> GameStaminaConfig:
+        """在消耗体力（如清完一波副本）后扣减点数，若未曾满仓则无损继承原本的回复时钟相位。"""
+        ts = time.time() if now is None else float(now)
+        cfg = self.get(game_id)
+        spent = max(0, int(spent_stamina))
+        before = cfg.estimate_stamina(now=ts)
+        after = max(0, min(cfg.max_stamina, before - spent))
+        step_sec = cfg.recovery_seconds_per_point
+        prev_anchor = cfg.effective_anchor()
+
+        if before >= cfg.max_stamina or prev_anchor <= 0:
+            # 满仓状态之前是停表状态，消耗后从此瞬间起重新开始计时恢复
+            cfg.cycle_anchor_at = ts
+            cfg.phase_locked = True if before >= cfg.max_stamina else False
+        else:
+            # 未满仓时服务端恢复计时器不会重置，保留亚点级余数进度
+            elapsed_mod = max(0.0, ts - prev_anchor) % step_sec
+            cfg.cycle_anchor_at = ts - elapsed_mod
+
+        cfg.last_known_stamina = after
         cfg.last_calibrated_at = ts
         with self._lock:
             raw = self._read_raw()
@@ -148,17 +237,21 @@ class StaminaManager:
         cfg = self.get(game_id)
         est = cfg.estimate_stamina(now=ts)
         sec_full = cfg.seconds_until_stamina(cfg.max_stamina, now=ts)
+        sec_next = cfg.next_point_in_seconds(now=ts)
         sec_trigger = cfg.seconds_until_stamina(cfg.trigger_stamina, now=ts)
         next_run_at = next_scheduled_timestamp(cfg, now=ts)
+        offline_elapsed = round(max(0.0, ts - cfg.last_calibrated_at)) if cfg.last_calibrated_at > 0 else 0
         return {
             **cfg.json(),
             "estimated_stamina": est,
+            "seconds_to_next_point": round(sec_next),
             "seconds_to_full": round(sec_full),
             "full_at": round(ts + sec_full, 1) if est < cfg.max_stamina else ts,
             "seconds_to_trigger": round(sec_trigger),
             "trigger_at": round(ts + sec_trigger, 1) if est < cfg.trigger_stamina else ts,
             "next_run_at": round(next_run_at, 1) if next_run_at else None,
             "seconds_to_next_run": round(max(0.0, next_run_at - ts)) if next_run_at else None,
+            "offline_elapsed_seconds": offline_elapsed,
             "in_quiet_hours": in_quiet_hours(cfg.quiet_hours, now=ts),
         }
 

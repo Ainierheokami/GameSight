@@ -233,3 +233,42 @@ def test_web_api_stamina_endpoints(tmp_path: Path, monkeypatch: pytest.MonkeyPat
     cal = client.post("/api/games/starrail/stamina/calibrate", json={"current_stamina": 188})
     assert cal.status_code == 200
     assert cal.json()["stamina"]["estimated_stamina"] == 188
+    assert cal.json()["alignment"]["observed"] == 188
+
+
+def test_offline_phase_lock_consumption_and_error_tracking(tmp_path: Path) -> None:
+    from gamesight.stamina import parse_recovery_countdown_from_lines
+
+    assert parse_recovery_countdown_from_lines(["距离下一点恢复 02:30"], recovery_seconds=360.0) == 150.0
+    assert parse_recovery_countdown_from_lines(["全部恢复 01:02:15"], recovery_seconds=360.0) == 135.0
+
+    paths = AppPaths.for_project(tmp_path)
+    mgr = StaminaManager(paths=paths)
+    t0 = 1_700_000_000.0
+    # T=t0 时读到 100/300 且还有 120s 恢复下一点 -> 说明周期已走了 240s，anchor = t0 - 240
+    cfg = mgr.calibrate("starrail", 100, max_stamina=300, next_point_in_seconds=120.0, now=t0)
+    assert cfg.phase_locked is True
+    assert abs(cfg.cycle_anchor_at - (t0 - 240.0)) < 1e-3
+
+    # 经过 120 秒应精确涨到 101 点
+    assert mgr.get("starrail").estimate_stamina(now=t0 + 119.0) == 100
+    assert mgr.get("starrail").estimate_stamina(now=t0 + 120.0) == 101
+
+    # 离线 6 小时零 120 秒后（相当于 +60 点 + 再等 0s -> +61 点）重连
+    t1 = t0 + 6 * 3600 + 120.0
+    assert mgr.get("starrail").estimate_stamina(now=t1) == 161
+
+    # 假设打了一把 40 体力副本（未满仓消耗），应扣减到 121 且相位保持零漂移
+    after_clear = mgr.record_consumption("starrail", 40, now=t1 + 60.0)
+    assert after_clear.last_known_stamina == 121
+    # 再过 300s 恰好凑满下一个 360s（60s + 300s），应准确涨到 122
+    assert after_clear.estimate_stamina(now=t1 + 359.0) == 121
+    assert after_clear.estimate_stamina(now=t1 + 360.0) == 122
+
+    # 重新实例化 StaminaManager 模拟服务进程重启，验证硬盘持久化与对齐误差追踪
+    mgr_rebooted = StaminaManager(paths=paths)
+    synced = mgr_rebooted.calibrate("starrail", 122, now=t1 + 360.0)
+    assert synced.last_prediction_error == 0
+    assert synced.sync_samples >= 1
+    assert synced.avg_abs_error == 0.0
+

@@ -1635,7 +1635,13 @@ class ScriptRunner:
         max_depth: int,
     ) -> bool:
         """智能清体力步骤：读取/推算当前体力 -> 匹配去向选项 -> 按零浪费波次刷取并回写校准状态。"""
-        from gamesight.stamina import StaminaManager, build_stamina_clear_plan, read_stamina_from_frame
+        from gamesight.stamina import (
+            StaminaManager,
+            build_stamina_clear_plan,
+            read_stamina_details_from_frame,
+            read_stamina_from_frame,
+        )
+        import gamesight.stamina.ocr_reader as _ocr_mod
 
         game_id = (params.get("game_id", "") or str(getattr(game, "id", "") or "")).strip()
         if not game_id:
@@ -1691,19 +1697,43 @@ class ScriptRunner:
 
         observed_cur: int | None = None
         observed_cap: int | None = None
+        observed_next_sec: float | None = None
         if auto_calibrate:
             frame, _, _ = self._latest_match_frame()
             if frame is not None:
-                parsed = read_stamina_from_frame(
-                    frame,
-                    region=cfg.ocr_region,
-                    expected_max=cfg.max_stamina,
-                    lang=str(getattr(game, "ocr_lang", "") or ""),
-                )
-                if parsed is not None:
-                    observed_cur, observed_cap = parsed
-                    manager.calibrate(game_id, observed_cur, max_stamina=observed_cap)
-                    log_service.info("SCRIPT", f"⚡ OCR 校准{cfg.stamina_name}: {observed_cur}/{observed_cap}")
+                if read_stamina_from_frame is _ocr_mod.read_stamina_from_frame:
+                    details = read_stamina_details_from_frame(
+                        frame,
+                        region=cfg.ocr_region,
+                        expected_max=cfg.max_stamina,
+                        recovery_seconds=cfg.recovery_seconds_per_point,
+                        lang=str(getattr(game, "ocr_lang", "") or ""),
+                    )
+                    if details is not None:
+                        observed_cur, observed_cap, observed_next_sec = details
+                else:
+                    parsed = read_stamina_from_frame(
+                        frame,
+                        region=cfg.ocr_region,
+                        expected_max=cfg.max_stamina,
+                        lang=str(getattr(game, "ocr_lang", "") or ""),
+                    )
+                    if parsed is not None:
+                        observed_cur, observed_cap = parsed
+                if observed_cur is not None:
+                    synced_cfg = manager.calibrate(
+                        game_id,
+                        observed_cur,
+                        max_stamina=observed_cap,
+                        next_point_in_seconds=observed_next_sec,
+                    )
+                    err_info = (
+                        f"（离线预测偏差 {synced_cfg.last_prediction_error:+d}）"
+                        if synced_cfg.last_prediction_error is not None
+                        else ""
+                    )
+                    phase_info = " [相位锁定]" if synced_cfg.phase_locked else ""
+                    log_service.info("SCRIPT", f"⚡ OCR 校准{cfg.stamina_name}: {observed_cur}/{observed_cap}{phase_info}{err_info}")
 
         plan = build_stamina_clear_plan(
             cfg,
@@ -1730,7 +1760,7 @@ class ScriptRunner:
             for _ in range(runs):
                 if not _run_named_script(target.script_id):
                     return False
-            manager.calibrate(game_id, plan.remainder_stamina, max_stamina=plan.max_stamina)
+            manager.record_consumption(game_id, plan.total_units * target.cost_per_unit)
             manager.record_run_result(game_id, status="succeeded", summary=plan.reason)
             return True
 
@@ -1771,7 +1801,7 @@ class ScriptRunner:
                 _exec_sub("click(x=1858, y=64)")
                 _exec_sub("sleep(seconds=1.5)")
 
-            manager.calibrate(game_id, plan.remainder_stamina, max_stamina=plan.max_stamina)
+            manager.record_consumption(game_id, plan.total_units * target.cost_per_unit)
             manager.record_run_result(game_id, status="succeeded", summary=plan.reason)
             return True
 

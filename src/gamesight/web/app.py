@@ -44,6 +44,7 @@ from gamesight.stamina import (
     StaminaManager,
     StaminaScheduler,
     StaminaTargetOption,
+    read_stamina_details_from_frame,
     read_stamina_from_frame,
 )
 from gamesight.storage import (
@@ -1669,6 +1670,7 @@ class StaminaConfigUpdateRequest(BaseModel):
 class StaminaCalibrateRequest(BaseModel):
     current_stamina: int | None = None
     max_stamina: int | None = None
+    next_point_in_seconds: float | None = None
     from_capture: bool = False
 
 
@@ -1716,25 +1718,60 @@ def add_game_stamina_target(game_id: str, request: StaminaTargetOptionRequest) -
 @app.post("/api/games/{game_id}/stamina/calibrate")
 def calibrate_game_stamina(game_id: str, request: StaminaCalibrateRequest) -> dict[str, object]:
     cfg = stamina_manager.get(game_id)
+    predicted_before = cfg.estimate_stamina() if cfg.last_calibrated_at > 0 else None
     if request.current_stamina is not None and not request.from_capture:
-        stamina_manager.calibrate(game_id, request.current_stamina, max_stamina=request.max_stamina)
-        return {"ok": True, "source": "manual", "stamina": stamina_manager.telemetry(game_id)}
+        updated = stamina_manager.calibrate(
+            game_id,
+            request.current_stamina,
+            max_stamina=request.max_stamina,
+            next_point_in_seconds=request.next_point_in_seconds,
+        )
+        return {
+            "ok": True,
+            "source": "manual",
+            "alignment": {
+                "predicted_before": predicted_before,
+                "observed": updated.last_known_stamina,
+                "error": updated.last_prediction_error,
+                "phase_locked": updated.phase_locked,
+                "avg_abs_error": updated.avg_abs_error,
+            },
+            "stamina": stamina_manager.telemetry(game_id),
+        }
 
     frame, _ = capture_manager.latest_frame_with_source()
     if frame is None:
         raise HTTPException(409, "当前没有活跃捕获画面，无法执行 OCR 校准，请先手动输入或开启游戏捕获。")
     game = next((g for g in profile_registry.games() if g.id == game_id), None)
-    parsed = read_stamina_from_frame(
+    details = read_stamina_details_from_frame(
         frame,
         region=cfg.ocr_region,
         expected_max=cfg.max_stamina,
+        recovery_seconds=cfg.recovery_seconds_per_point,
         lang=str(getattr(game, "ocr_lang", "") or ""),
     )
-    if parsed is None:
+    if details is None:
         raise HTTPException(422, f"未能在区域 [{cfg.ocr_region or '全屏'}] 识别出体力数值（格式如 180/{cfg.max_stamina}），请检查是否处于含体力栏界面或改用手动校准。")
-    cur, cap = parsed
-    stamina_manager.calibrate(game_id, cur, max_stamina=cap)
-    return {"ok": True, "source": "ocr", "recognized": {"current": cur, "max": cap}, "stamina": stamina_manager.telemetry(game_id)}
+    cur, cap, next_sec = details
+    updated = stamina_manager.calibrate(
+        game_id,
+        cur,
+        max_stamina=cap,
+        next_point_in_seconds=next_sec,
+    )
+    return {
+        "ok": True,
+        "source": "ocr",
+        "recognized": {"current": cur, "max": cap, "next_point_in_seconds": next_sec},
+        "alignment": {
+            "predicted_before": predicted_before,
+            "observed": cur,
+            "error": updated.last_prediction_error,
+            "phase_locked": updated.phase_locked,
+            "avg_abs_error": updated.avg_abs_error,
+        },
+        "stamina": stamina_manager.telemetry(game_id),
+    }
 
 
 @app.post("/api/games/{game_id}/stamina/run-now")

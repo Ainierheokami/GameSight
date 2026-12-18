@@ -300,6 +300,14 @@ type GameStaminaTelemetry = {
   use_virtual_display: boolean;
   last_known_stamina: number;
   last_calibrated_at: number;
+  cycle_anchor_at?: number;
+  phase_locked?: boolean;
+  last_synced_at?: number;
+  last_prediction_error?: number | null;
+  avg_abs_error?: number;
+  sync_samples?: number;
+  seconds_to_next_point?: number;
+  offline_elapsed_seconds?: number;
   last_run_at: number;
   last_run_status: string;
   last_run_summary: string;
@@ -1448,7 +1456,13 @@ export default function App() {
       const payload = fromCapture
         ? { from_capture: true }
         : { current_stamina: Math.max(0, Number(staminaCalibrateInput || 0)), from_capture: false };
-      const res = await api<{ ok: boolean; source: string; stamina: GameStaminaTelemetry; recognized?: { current: number; max: number } }>(
+      const res = await api<{
+        ok: boolean;
+        source: string;
+        stamina: GameStaminaTelemetry;
+        recognized?: { current: number; max: number; next_point_in_seconds?: number | null };
+        alignment?: { predicted_before?: number | null; observed?: number; error?: number | null; phase_locked?: boolean };
+      }>(
         `/api/games/${encodeURIComponent(gameId)}/stamina/calibrate`,
         {
           method: "POST",
@@ -1458,10 +1472,15 @@ export default function App() {
       );
       if (res?.stamina) patchStaminaLocal(res.stamina);
       setStaminaCalibrateInput("");
+      const errMsg =
+        res?.alignment?.error !== null && res?.alignment?.error !== undefined
+          ? ` · 离线偏差 ${res.alignment.error >= 0 ? `+${res.alignment.error}` : res.alignment.error} 点`
+          : "";
+      const phaseMsg = res?.stamina?.phase_locked ? " · 相位已锁定" : "";
       showToast(
         fromCapture ? "OCR 校准体力成功" : "已校准当前体力读数",
         "success",
-        `${res.stamina.estimated_stamina}/${res.stamina.max_stamina}`
+        `${res.stamina.estimated_stamina}/${res.stamina.max_stamina}${phaseMsg}${errMsg}`
       );
     } catch (err: any) {
       showToast(fromCapture ? "OCR 识别体力失败" : "校准体力失败", "error", err?.message);
@@ -5273,12 +5292,19 @@ export default function App() {
                             </small>
                           </div>
                           <div className="stamina-live-timers">
+                            <span>
+                              {activeStamina.seconds_to_next_point && activeStamina.seconds_to_next_point > 0
+                                ? `下一点 +1：${Math.floor(activeStamina.seconds_to_next_point / 60)}分${activeStamina.seconds_to_next_point % 60}秒`
+                                : "已满仓停表"}
+                              {activeStamina.phase_locked ? " · 🔒 相位已锁定" : " · ⏱️ 整点推算"}
+                            </span>
                             <span>满仓预计：{formatCountdownSeconds(activeStamina.seconds_to_full)}（{formatClockTimestamp(activeStamina.full_at)}）</span>
                             <span>
                               下次定时：{activeStamina.schedule_enabled
                                 ? `${formatCountdownSeconds(activeStamina.seconds_to_next_run)}（${formatClockTimestamp(activeStamina.next_run_at)}）`
                                 : "未开启后台定时"}
                               {activeStamina.in_quiet_hours ? " · 🌙 免打扰时段内" : ""}
+                              {activeStamina.sync_samples ? ` · 离线平均误差 ±${activeStamina.avg_abs_error} 点` : ""}
                             </span>
                           </div>
                         </div>

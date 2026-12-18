@@ -65,9 +65,15 @@ class GameStaminaConfig:
     quiet_hours: str = ""  # 如 "01:00-07:30"，免打扰区间
     use_virtual_display: bool = True
 
-    # 运行时校准状态
+    # 运行时校准与离线高精相位状态
     last_known_stamina: int = 0
     last_calibrated_at: float = 0.0
+    cycle_anchor_at: float = 0.0
+    phase_locked: bool = False
+    last_synced_at: float = 0.0
+    last_prediction_error: int | None = None
+    avg_abs_error: float = 0.0
+    sync_samples: int = 0
     last_run_at: float = 0.0
     last_run_status: str = ""
     last_run_summary: str = ""
@@ -104,10 +110,27 @@ class GameStaminaConfig:
             use_virtual_display=bool(data.get("use_virtual_display", True)),
             last_known_stamina=max(0, min(max_st, int(data.get("last_known_stamina", 0) or 0))),
             last_calibrated_at=float(data.get("last_calibrated_at", 0.0) or 0.0),
+            cycle_anchor_at=float(data.get("cycle_anchor_at", data.get("last_calibrated_at", 0.0)) or 0.0),
+            phase_locked=bool(data.get("phase_locked", False)),
+            last_synced_at=float(data.get("last_synced_at", 0.0) or 0.0),
+            last_prediction_error=(
+                int(data["last_prediction_error"])
+                if data.get("last_prediction_error") is not None
+                else None
+            ),
+            avg_abs_error=max(0.0, float(data.get("avg_abs_error", 0.0) or 0.0)),
+            sync_samples=max(0, int(data.get("sync_samples", 0) or 0)),
             last_run_at=float(data.get("last_run_at", 0.0) or 0.0),
             last_run_status=str(data.get("last_run_status", "")).strip(),
             last_run_summary=str(data.get("last_run_summary", "")).strip(),
         )
+
+    @property
+    def recovery_seconds_per_point(self) -> float:
+        return max(30.0, float(self.recovery_minutes_per_point) * 60.0)
+
+    def effective_anchor(self) -> float:
+        return self.cycle_anchor_at if self.cycle_anchor_at > 0 else self.last_calibrated_at
 
     def current_target(self, target_id: str = "") -> StaminaTargetOption | None:
         wanted = (target_id or self.selected_target_id or "").strip()
@@ -118,24 +141,39 @@ class GameStaminaConfig:
         return self.target_options[0] if self.target_options else None
 
     def estimate_stamina(self, *, now: float | None = None) -> int:
-        """按上次校准体力和单点恢复时间估算当前即时体力。"""
+        """基于恢复周期相位锚点按连续时间推算当前即时体力（支持跨服务重启/关机离线计算）。"""
         ts = time.time() if now is None else float(now)
-        if self.last_calibrated_at <= 0:
-            return self.last_known_stamina
-        elapsed_min = max(0.0, (ts - self.last_calibrated_at) / 60.0)
-        gained = int(math.floor(elapsed_min / max(0.5, self.recovery_minutes_per_point)))
+        anchor = self.effective_anchor()
+        if anchor <= 0 or self.last_known_stamina >= self.max_stamina:
+            return min(self.max_stamina, self.last_known_stamina)
+        elapsed_sec = max(0.0, ts - anchor)
+        gained = int(math.floor((elapsed_sec + 1e-6) / self.recovery_seconds_per_point))
         return max(0, min(self.max_stamina, self.last_known_stamina + gained))
 
+    def next_point_in_seconds(self, *, now: float | None = None) -> float:
+        """返回距离下一整点 +1 恢复还剩多少秒（已满仓或未校准则返回 0.0）。"""
+        ts = time.time() if now is None else float(now)
+        anchor = self.effective_anchor()
+        est = self.estimate_stamina(now=ts)
+        if anchor <= 0 or est >= self.max_stamina:
+            return 0.0
+        step_sec = self.recovery_seconds_per_point
+        elapsed_sec = max(0.0, ts - anchor)
+        rem = step_sec - (elapsed_sec % step_sec)
+        return step_sec if rem <= 1e-6 else rem
+
     def seconds_until_stamina(self, target: int, *, now: float | None = None) -> float:
-        """计算距离到达指定体力点数还需多少秒（0 表示已达到或超出）。"""
+        """基于周期锚点精确计算距离到达指定体力点数还需多少秒（0 表示已达到或超出）。"""
         ts = time.time() if now is None else float(now)
         est = self.estimate_stamina(now=ts)
         capped_target = max(0, min(self.max_stamina, int(target)))
         if est >= capped_target:
             return 0.0
-        if self.last_calibrated_at <= 0:
-            return float(capped_target * self.recovery_minutes_per_point * 60.0)
-        exact_target_time = self.last_calibrated_at + (capped_target - self.last_known_stamina) * self.recovery_minutes_per_point * 60.0
+        anchor = self.effective_anchor()
+        step_sec = self.recovery_seconds_per_point
+        if anchor <= 0:
+            return float(capped_target * step_sec)
+        exact_target_time = anchor + (capped_target - self.last_known_stamina) * step_sec
         return max(0.0, exact_target_time - ts)
 
     def json(self) -> dict[str, Any]:
@@ -157,6 +195,12 @@ class GameStaminaConfig:
             "use_virtual_display": self.use_virtual_display,
             "last_known_stamina": self.last_known_stamina,
             "last_calibrated_at": self.last_calibrated_at,
+            "cycle_anchor_at": self.cycle_anchor_at,
+            "phase_locked": self.phase_locked,
+            "last_synced_at": self.last_synced_at,
+            "last_prediction_error": self.last_prediction_error,
+            "avg_abs_error": self.avg_abs_error,
+            "sync_samples": self.sync_samples,
             "last_run_at": self.last_run_at,
             "last_run_status": self.last_run_status,
             "last_run_summary": self.last_run_summary,
