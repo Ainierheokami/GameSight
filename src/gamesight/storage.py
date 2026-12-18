@@ -182,6 +182,7 @@ def register_asset(
     *,
     source_size: tuple[int, int] | None = None,
     source_rect: tuple[int, int, int, int] | None = None,
+    overwrite: bool = False,
 ) -> dict[str, Any]:
     """Store an image asset; optionally remember the frame it was cut from.
 
@@ -195,10 +196,23 @@ def register_asset(
     records = asset_records(paths, game_id)
     used_ids = {item["id"] for item in records}
     base_id = asset_id
-    counter = 2
-    while asset_id in used_ids:
-        asset_id = f"{base_id}-{counter}"
-        counter += 1
+    replaced_index: int | None = None
+    if overwrite and base_id in used_ids:
+        for idx, item in enumerate(records):
+            if item.get("id") == base_id:
+                old_file = root / str(item.get("file", ""))
+                if old_file.is_file() and old_file.suffix.lower() != suffix:
+                    try:
+                        old_file.unlink()
+                    except OSError:
+                        pass
+                replaced_index = idx
+                break
+    else:
+        counter = 2
+        while asset_id in used_ids:
+            asset_id = f"{base_id}-{counter}"
+            counter += 1
     target = root / "files" / f"{asset_id}{suffix}"
     target.parent.mkdir(parents=True, exist_ok=True)
     target.write_bytes(contents)
@@ -208,7 +222,10 @@ def register_asset(
     if source_rect and source_rect[2] > 0 and source_rect[3] > 0:
         x, y, w, h = (int(value) for value in source_rect)
         record["source_rect"] = {"x": x, "y": y, "width": w, "height": h}
-    records.append(record)
+    if replaced_index is not None:
+        records[replaced_index] = record
+    else:
+        records.append(record)
     write_json(root / "index.json", {"schema_version": SCHEMA_VERSION, "assets": records})
     return record
 

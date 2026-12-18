@@ -54,3 +54,51 @@ def test_macro_exports_mouse_keyboard_and_relative_delays_as_editable_steps():
         "sleep(seconds=0.08)",
         "input_key_up(scan_code=30)",
     ]
+
+
+def test_semantic_steps_merge_keys_and_extract_ocr_and_template_clicks() -> None:
+    import numpy as np
+    from gamesight.core.contracts import Rect
+    from gamesight.input.macro import ClickSnapshot, macro_to_semantic_steps
+    from gamesight.vision.ocr import TextLine
+
+    macro = Macro((
+        MacroEvent(50, "key_down", 1),
+        MacroEvent(90, "key_up", 1),
+        MacroEvent(800, "move", (500, 300)),
+        MacroEvent(820, "mouse_down", "left"),
+        MacroEvent(860, "mouse_up", "left"),
+        MacroEvent(1500, "move", (100, 120)),
+        MacroEvent(1520, "mouse_down", "left"),
+        MacroEvent(1560, "mouse_up", "left"),
+    ))
+    frame = np.zeros((1080, 1920, 3), dtype=np.uint8)
+
+    class FakeOcr:
+        def __init__(self):
+            self.calls = 0
+
+        def read(self, _image, *, region=None, lang=""):
+            self.calls += 1
+            if self.calls == 1:
+                return [TextLine("领取", 0.99, Rect(480, 285, 60, 32))]
+            return []
+
+    snapshots = [
+        ClickSnapshot(820, (500, 300), (500, 300), frame=frame, button="left"),
+        ClickSnapshot(1520, (100, 120), (100, 120), frame=frame, button="left"),
+    ]
+
+    steps = macro_to_semantic_steps(
+        macro,
+        snapshots=snapshots,
+        ocr_reader=FakeOcr(),
+        asset_registrar=lambda _frame, _pos, idx: f"asset://rec_icon_{idx}",
+    )
+
+    assert steps[0] == 'press_scan_codes(scan_code="Esc")'
+    assert steps[1] == "sleep(seconds=0.73)"
+    assert steps[2].startswith('find_text(text="领取", region="')
+    assert 'timeout_seconds=10' in steps[2]
+    assert steps[3] == "sleep(seconds=0.66)"
+    assert steps[4] == 'find_template(path="asset://rec_icon_2", confidence=0.85, action="click", timeout_seconds=10)'

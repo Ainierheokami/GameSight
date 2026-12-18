@@ -27,6 +27,7 @@ type Game = {
   reference_resolution: string;
   window_size: string;
   ocr_lang: string;
+  virtual_display?: boolean;
 };
 type ApiScript = {
   id: string;
@@ -64,12 +65,69 @@ interface StepContextMenuState {
   targetId: string;
 }
 
+type ManagedVddWindow = {
+  hwnd: number;
+  pid: number | null;
+  process_name: string;
+  device_name: string;
+};
+type VddMonitorInfo = {
+  index: number;
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+  is_primary: boolean;
+  device_name: string;
+  adapter_name: string;
+};
+type VddStatus = {
+  installed: boolean;
+  driver_version: number | null;
+  active_indices: number[];
+  managed_windows?: ManagedVddWindow[];
+  parsec_monitors?: VddMonitorInfo[];
+  monitors: VddMonitorInfo[];
+  driver_url?: string;
+  releases_url?: string;
+};
 type LogArchive = {
   date: string;
   has_txt: boolean;
   has_jsonl: boolean;
   size_bytes: number;
   updated_at: number;
+};
+type AgentPrompt = {
+  prompt_id: string;
+  title: string;
+  question: string;
+  options: string[];
+  multi_select: boolean;
+  allow_custom: boolean;
+  default_option?: string;
+  game_id?: string;
+  context?: string;
+  timeout_seconds: number;
+  remaining_seconds: number;
+  created_at: string;
+  state: "pending" | "answered" | "cancelled" | "expired";
+  terminal: boolean;
+  selected_options: string[];
+  answer_text: string;
+};
+type GameProcessEntry = {
+  game_id: string;
+  name: string;
+  process_name: string;
+  virtual_display_pref: boolean;
+  running: boolean;
+  pids: number[];
+  memory_mb: number;
+  windows: Source[];
+  captured: boolean;
+  on_virtual_display: boolean;
+  virtual_device: string;
 };
 
 type PipelineStepItem = {
@@ -138,6 +196,45 @@ type LogItem = {
   message: string;
   detail?: Record<string, any> | null;
 };
+type SystemGitInfo = {
+  available: boolean;
+  branch: string;
+  commit: string;
+  commit_subject: string;
+  commit_time: string;
+  dirty_count: number;
+  remote_configured: boolean;
+  remote_name: string;
+  upstream: string;
+  fetch_ok: boolean | null;
+  fetch_error: string;
+  ahead: number;
+  behind: number;
+  remote_commits: string[];
+};
+type SystemUpdateStatus = {
+  version: string;
+  boot_id: string;
+  pid: number;
+  started_at: number;
+  uptime_seconds: number;
+  elevated: boolean;
+  managed_by_launcher: boolean;
+  checked_at: number;
+  fetch_remote: boolean;
+  has_any_update: boolean;
+  has_remote_update: boolean;
+  needs_restart: boolean;
+  backend_needs_restart: boolean;
+  backend_changed_files: string[];
+  frontend_exists: boolean;
+  frontend_dist_exists: boolean;
+  frontend_needs_rebuild: boolean;
+  dist_updated_since_boot: boolean;
+  npm_available: boolean;
+  git: SystemGitInfo;
+  summary: string;
+};
 type View = "概览" | "游戏" | "脚本" | "任务" | "进程" | "设置" | "日志";
 
 const api = async <T,>(url: string, init?: RequestInit) => {
@@ -166,6 +263,7 @@ const blankGame = (): Game => ({
   reference_resolution: "",
   window_size: "",
   ocr_lang: "",
+  virtual_display: false,
 });
 
 const blankScript = (): Script => ({
@@ -689,6 +787,8 @@ interface ExecutionStatus {
   captured_hwnd?: number | null;
   captured_process?: string;
   error_screenshot?: string | null;
+  snap_back?: boolean;
+  virtual_display?: boolean;
 }
 
 const emptyExecStatus: ExecutionStatus = {
@@ -710,6 +810,8 @@ const emptyExecStatus: ExecutionStatus = {
   captured_hwnd: null,
   captured_process: "",
   error_screenshot: null,
+  snap_back: false,
+  virtual_display: false,
 };
 
 interface TemplateTestResult {
@@ -819,6 +921,349 @@ export default function App() {
     stop_hotkey: "<f12>",
     stop_label: "F12",
   });
+  const [vddStatus, setVddStatus] = useState<VddStatus | null>(null);
+  const [vddResolution, setVddResolution] = useState<string>("1920x1080");
+  const [vddBusy, setVddBusy] = useState<boolean>(false);
+  const [pendingPrompts, setPendingPrompts] = useState<AgentPrompt[]>([]);
+  const [promptModalMinimized, setPromptModalMinimized] = useState<boolean>(false);
+  const [promptSelected, setPromptSelected] = useState<string[]>([]);
+  const [promptCustomText, setPromptCustomText] = useState<string>("");
+  const [promptSubmitting, setPromptSubmitting] = useState<boolean>(false);
+  const [promptError, setPromptError] = useState<string>("");
+  const lastNotifiedPromptIdRef = useRef<string>("");
+  const defaultTitleRef = useRef<string>(typeof document !== "undefined" ? document.title : "GameSight");
+  const [gameProcesses, setGameProcesses] = useState<GameProcessEntry[]>([]);
+  const [gameProcBusyId, setGameProcBusyId] = useState<string>("");
+  const [systemStatus, setSystemStatus] = useState<SystemUpdateStatus | null>(null);
+  const [systemBusy, setSystemBusy] = useState<"checking" | "applying" | "restarting" | null>(null);
+  const [restartingWaitText, setRestartingWaitText] = useState<string>("");
+
+  const fetchSystemUpdates = async (fetchRemote = false) => {
+    if (fetchRemote) setSystemBusy("checking");
+    try {
+      const endpoint = fetchRemote ? "/api/system/updates/check" : "/api/system/updates";
+      const res = await api<SystemUpdateStatus>(endpoint, fetchRemote ? { method: "POST" } : undefined);
+      setSystemStatus(res);
+      if (fetchRemote) {
+        if (res.has_any_update) {
+          showToast("检测到可应用更新", "info", res.summary);
+        } else {
+          showToast("已是最新状态", "success", res.summary);
+        }
+        setNote(`更新检查完成：${res.summary}`);
+      }
+    } catch (error) {
+      if (fetchRemote) {
+        const msg = error instanceof Error ? error.message : "检查更新失败";
+        showToast("检查更新失败", "error", msg);
+        setNote(msg);
+      }
+    } finally {
+      if (fetchRemote) setSystemBusy(null);
+    }
+  };
+
+  const waitForRestartAndReload = async (previousBootId: string) => {
+    setRestartingWaitText("正在等待旧服务清理资源并启动新实例...");
+    const deadline = Date.now() + 35000;
+    let sawDisconnect = false;
+    await new Promise((r) => setTimeout(r, 700));
+    while (Date.now() < deadline) {
+      try {
+        const resp = await fetch(`/api/system/info?_t=${Date.now()}`, { cache: "no-store" });
+        if (resp.ok) {
+          const info = (await resp.json()) as { boot_id?: string; version?: string };
+          if ((info.boot_id && info.boot_id !== previousBootId) || sawDisconnect) {
+            setRestartingWaitText("新服务已就绪，正在自动刷新控制台...");
+            setTimeout(() => window.location.reload(), 350);
+            return;
+          }
+        }
+      } catch {
+        sawDisconnect = true;
+        setRestartingWaitText("服务正在重启过渡中，等待 8787 端口恢复...");
+      }
+      await new Promise((r) => setTimeout(r, 450));
+    }
+    setSystemBusy(null);
+    setRestartingWaitText("");
+    showToast("等待重启超时", "warn", "请检查本地控制台窗口或手动刷新页面。");
+  };
+
+  const restartWebUiService = async (force = false) => {
+    if (!force && execStatus.is_running) {
+      const confirmed = window.confirm("当前仍有脚本或任务正在执行，强制重启将立即中断执行。确认继续重启吗？");
+      if (!confirmed) return;
+      force = true;
+    }
+    setSystemBusy("restarting");
+    setRestartingWaitText("已下发重启指令，正在安全退出当前实例...");
+    try {
+      const res = await api<{ restarting: boolean; previous_boot_id: string }>("/api/system/restart", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ force }),
+      });
+      setHealth(null);
+      await waitForRestartAndReload(res.previous_boot_id || systemStatus?.boot_id || "");
+    } catch (error) {
+      setSystemBusy(null);
+      setRestartingWaitText("");
+      const msg = error instanceof Error ? error.message : "触发重启失败";
+      if (!force && /运行|执行/.test(msg)) {
+        const confirmForce = window.confirm(`${msg}\n\n是否强制重启？`);
+        if (confirmForce) {
+          void restartWebUiService(true);
+          return;
+        }
+      }
+      showToast("重启失败", "error", msg);
+      setNote(msg);
+    }
+  };
+
+  const applySystemUpdates = async (options: { pull_git?: boolean; rebuild_frontend?: boolean; restart_after?: boolean }) => {
+    setSystemBusy("applying");
+    setNote(options.pull_git ? "正在拉取 Git 更新并编译前端资源..." : "正在编译前端静态资源...");
+    try {
+      const res = await api<{
+        updated: boolean;
+        status: SystemUpdateStatus;
+        restart?: { restarting: boolean; previous_boot_id?: string; blocked?: boolean; reason?: string };
+      }>("/api/system/updates/apply", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(options),
+      });
+      setSystemStatus(res.status);
+      if (res.restart?.restarting) {
+        setSystemBusy("restarting");
+        setHealth(null);
+        await waitForRestartAndReload(res.restart.previous_boot_id || res.status.boot_id || "");
+        return;
+      }
+      if (res.restart?.blocked) {
+        showToast("更新已应用，但暂未重启", "warn", res.restart.reason || "请稍后手动重启。");
+      } else {
+        showToast("更新已应用", "success", res.status.summary);
+      }
+      setNote(res.status.summary);
+    } catch (error) {
+      const msg = error instanceof Error ? error.message : "应用更新失败";
+      showToast("应用更新失败", "error", msg);
+      setNote(msg);
+    } finally {
+      setSystemBusy((curr) => (curr === "applying" ? null : curr));
+    }
+  };
+
+  const fetchGameProcesses = async () => {
+    try {
+      const res = await api<{ processes: GameProcessEntry[] }>("/api/games/processes");
+      setGameProcesses(Array.isArray(res.processes) ? res.processes : []);
+    } catch {}
+  };
+
+  const terminateGameProcess = async (gameId: string, label: string) => {
+    setGameProcBusyId(gameId);
+    try {
+      const res = await api<{ terminated: boolean; process_name: string }>(`/api/games/${encodeURIComponent(gameId)}/terminate`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ force: true, tree: true }),
+      });
+      setNote(
+        res.terminated
+          ? `已关闭游戏「${label}」(${res.process_name}) 并清理关联虚拟屏/捕获。`
+          : `游戏「${label}」(${res.process_name}) 当前已不在运行。`,
+      );
+      await Promise.all([fetchGameProcesses(), fetchVddStatus()]);
+      const ps = await api<{ processes: Source[] }>("/api/processes");
+      setSources(ps.processes);
+      const cap = await api<CaptureStatus>("/api/capture/status");
+      setSelected(cap.selected);
+      if (!cap.selected) setPreview("");
+    } catch (error) {
+      setNote(error instanceof Error ? error.message : `关闭游戏「${label}」失败。`);
+    } finally {
+      setGameProcBusyId("");
+    }
+  };
+
+  const launchGameById = async (gameId: string, label: string) => {
+    setGameProcBusyId(gameId);
+    try {
+      const res = await api<{ pid: number; capture_bound?: boolean }>(`/api/games/${encodeURIComponent(gameId)}/launch`, {
+        method: "POST",
+      });
+      setNote(`已启动「${label}」（PID ${res.pid || 0}${res.capture_bound ? "，已绑定窗口" : ""}）。`);
+      await Promise.all([fetchGameProcesses(), fetchVddStatus()]);
+      const ps = await api<{ processes: Source[] }>("/api/processes");
+      setSources(ps.processes);
+    } catch (error) {
+      setNote(error instanceof Error ? error.message : `启动「${label}」失败。`);
+    } finally {
+      setGameProcBusyId("");
+    }
+  };
+
+  const bindGameWindow = async (entry: GameProcessEntry) => {
+    const win = entry.windows[0];
+    if (!win) return;
+    await selectSource(win);
+    await fetchGameProcesses();
+  };
+
+  const moveGameWindowToVdd = async (entry: GameProcessEntry) => {
+    const win = entry.windows[0];
+    if (!win?.hwnd) return;
+    setGameProcBusyId(entry.game_id);
+    try {
+      await api("/api/capture/auto-bind", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ game_id: entry.game_id, process_name: entry.process_name, wait_seconds: 3 }),
+      });
+      await api("/api/windows/move-to-monitor", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ hwnd: win.hwnd, monitor_index: 1 }),
+      });
+      setNote(`已将「${entry.name}」窗口移至独立虚拟屏。`);
+      await Promise.all([fetchGameProcesses(), fetchVddStatus()]);
+    } catch (error) {
+      setNote(error instanceof Error ? error.message : `移动「${entry.name}」至虚拟屏失败，请先确保已安装/启用虚拟屏。`);
+    } finally {
+      setGameProcBusyId("");
+    }
+  };
+
+  const fetchVddStatus = async () => {
+    try {
+      const res = await api<VddStatus>("/api/vdd/status");
+      setVddStatus(res);
+    } catch {}
+  };
+
+  const installVddDriver = async () => {
+    if (vddBusy) return;
+    setVddBusy(true);
+    setNote("正在下载并静默安装 Parsec 独立虚拟显示器驱动，如弹出 UAC 请允许...");
+    try {
+      const res = await api<VddStatus & { already_installed?: boolean }>("/api/vdd/install", { method: "POST" });
+      setVddStatus(res);
+      const msg = res.already_installed ? "Parsec 虚拟屏驱动已处于就绪状态。" : "Parsec 独立虚拟屏驱动安装成功。";
+      setNote(msg);
+      showToast(msg, "success");
+    } catch (e: any) {
+      const msg = e?.message || String(e);
+      setNote(`虚拟屏驱动安装失败: ${msg}`);
+      showToast("虚拟屏驱动安装失败", "error", msg);
+    } finally {
+      setVddBusy(false);
+    }
+  };
+
+  const addVddDisplay = async () => {
+    if (vddBusy) return;
+    setVddBusy(true);
+    try {
+      const res = await api<{ added: boolean; vdd_index: number; resolution: string; monitors: VddMonitorInfo[] }>(
+        "/api/vdd/displays",
+        {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ resolution: vddResolution, refresh_rate: 60, auto_install: true }),
+        },
+      );
+      await fetchVddStatus();
+      setNote(`已挂载独立虚拟屏 (index=${res.vdd_index}, ${res.resolution})。`);
+      showToast("已创建独立虚拟屏", "success", res.resolution);
+    } catch (e: any) {
+      const msg = e?.message || String(e);
+      setNote(`创建虚拟屏失败: ${msg}`);
+      showToast("创建虚拟屏失败", "error", msg);
+    } finally {
+      setVddBusy(false);
+    }
+  };
+
+  const removeVddDisplays = async () => {
+    if (vddBusy) return;
+    setVddBusy(true);
+    try {
+      await api("/api/vdd/displays/all", { method: "DELETE" });
+      await fetchVddStatus();
+      setNote("已卸载全部 GameSight 托管虚拟屏。");
+      showToast("已卸载虚拟屏", "info");
+    } catch (e: any) {
+      const msg = e?.message || String(e);
+      setNote(`卸载虚拟屏失败: ${msg}`);
+      showToast("卸载虚拟屏失败", "error", msg);
+    } finally {
+      setVddBusy(false);
+    }
+  };
+
+  const toggleGlobalVirtualDisplay = async () => {
+    const next = !execStatus.virtual_display;
+    try {
+      const res = await api<{ virtual_display: boolean; status: ExecutionStatus }>("/api/execution/virtual-display", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ enabled: next }),
+      });
+      setExecStatus(res.status);
+      setNote(res.virtual_display ? "已开启全局独立虚拟屏隔离模式。" : "已关闭全局独立虚拟屏隔离模式。");
+      showToast(res.virtual_display ? "已开启虚拟屏隔离" : "已关闭虚拟屏隔离", "info");
+    } catch (e: any) {
+      showToast("切换失败", "error", e?.message || String(e));
+    }
+  };
+
+  const toggleSnapBack = async () => {
+    const next = !execStatus.snap_back;
+    try {
+      const res = await api<{ snap_back: boolean; status: ExecutionStatus }>("/api/execution/snap-back", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ enabled: next }),
+      });
+      setExecStatus(res.status);
+      setNote(res.snap_back ? "已开启瞬时借用焦点并自动归还 (Snap-Back)。" : "已关闭 Snap-Back。");
+      showToast(res.snap_back ? "已开启 Snap-Back" : "已关闭 Snap-Back", "info");
+    } catch (e: any) {
+      showToast("切换失败", "error", e?.message || String(e));
+    }
+  };
+
+  const escapeFocusToPrimary = async () => {
+    try {
+      await api("/api/execution/escape", { method: "POST" });
+      setNote("已触发紧急逃脱：解除锁鼠并把焦点归还主屏工作窗口。");
+      showToast("已解除锁鼠并归位", "success");
+    } catch (e: any) {
+      showToast("逃脱操作失败", "error", e?.message || String(e));
+    }
+  };
+
+  const moveSelectedToVirtualDisplay = async () => {
+    if (!selected) return;
+    try {
+      const res = await api<{ moved: boolean; monitor?: VddMonitorInfo }>("/api/windows/move-to-monitor", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ hwnd: selected.hwnd, hide_from_taskbar: true }),
+      });
+      await fetchVddStatus();
+      setNote(`已将「${selected.label}」移至独立副屏 ${res.monitor?.device_name || ""}（关闭后自动回收托管虚拟屏）。`);
+      showToast("已移至独立虚拟屏", "success", res.monitor?.device_name);
+    } catch (e: any) {
+      const msg = e?.message || String(e);
+      setNote(`移至虚拟屏失败: ${msg}`);
+      showToast("移至虚拟屏失败", "error", msg);
+    }
+  };
 
   const togglePauseCurrentExecution = async () => {
     try {
@@ -1047,6 +1492,9 @@ export default function App() {
     } catch {}
     window.scrollTo({ top: 0, left: 0, behavior: "instant" });
     if (targetView === "设置" && !assetGameId && games[0]) void loadAssets(games[0].id);
+    if (targetView === "设置" || targetView === "进程") void fetchVddStatus();
+    if (targetView === "设置") void fetchSystemUpdates(false);
+    if (targetView === "概览" || targetView === "游戏" || targetView === "进程") void fetchGameProcesses();
     if (targetView === "日志") void fetchLogs();
   };
 
@@ -1415,6 +1863,9 @@ export default function App() {
         const hk = await api<{ hotkeys: HotkeySettings }>("/api/settings/hotkeys");
         if (hk?.hotkeys) setHotkeys(hk.hotkeys);
       } catch {}
+      void fetchVddStatus();
+      void fetchGameProcesses();
+      void fetchSystemUpdates(false);
       macroState.current = macro.state;
       if (importedMacroRevision.current === null) importedMacroRevision.current = macro.revision;
 
@@ -1479,12 +1930,55 @@ export default function App() {
 
   useEffect(() => {
     let active = true;
+    const playPromptDing = () => {
+      try {
+        const Ctx = window.AudioContext || (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
+        if (!Ctx) return;
+        const ctx = new Ctx();
+        const now = ctx.currentTime;
+        const osc = ctx.createOscillator();
+        const gain = ctx.createGain();
+        osc.type = "sine";
+        osc.frequency.setValueAtTime(660, now);
+        osc.frequency.setValueAtTime(880, now + 0.09);
+        gain.gain.setValueAtTime(0.06, now);
+        gain.gain.exponentialRampToValueAtTime(0.0001, now + 0.25);
+        osc.connect(gain);
+        gain.connect(ctx.destination);
+        osc.start(now);
+        osc.stop(now + 0.26);
+        window.setTimeout(() => void ctx.close(), 400);
+      } catch {}
+    };
     const syncExecution = async () => {
       try {
-        const res = await api<{ status: ExecutionStatus }>("/api/execution/status");
+        const res = await api<{ status: ExecutionStatus; pending_prompts?: AgentPrompt[] }>("/api/execution/status");
         if (!active) return;
         const s = res.status;
         setExecStatus(s);
+        const prompts = Array.isArray(res.pending_prompts) ? res.pending_prompts : [];
+        setPendingPrompts(prompts);
+        const head = prompts[0];
+        if (head) {
+          if (lastNotifiedPromptIdRef.current !== head.prompt_id) {
+            lastNotifiedPromptIdRef.current = head.prompt_id;
+            setPromptSelected([]);
+            setPromptCustomText("");
+            setPromptError("");
+            setPromptModalMinimized(false);
+            playPromptDing();
+          }
+          document.title = `【待确认】${head.title} - GameSight`;
+        } else {
+          if (lastNotifiedPromptIdRef.current) {
+            lastNotifiedPromptIdRef.current = "";
+            setPromptSelected([]);
+            setPromptCustomText("");
+            setPromptError("");
+            setPromptModalMinimized(false);
+          }
+          document.title = defaultTitleRef.current;
+        }
         if (s.captured_hwnd && (!selected || selected.hwnd !== s.captured_hwnd)) {
           void api<CaptureStatus>("/api/capture/status").then((cStatus) => {
             if (cStatus.selected) {
@@ -1501,13 +1995,77 @@ export default function App() {
     };
     const timer = window.setInterval(
       () => void syncExecution(),
-      execStatus.is_running ? 300 : 1200
+      execStatus.is_running || pendingPrompts.length > 0 ? 350 : 1200
     );
     return () => {
       active = false;
       window.clearInterval(timer);
     };
-  }, [execStatus.is_running]);
+  }, [execStatus.is_running, pendingPrompts.length]);
+
+  const activePrompt = pendingPrompts[0] || null;
+
+  const togglePromptOption = (option: string) => {
+    if (!activePrompt) return;
+    setPromptError("");
+    if (activePrompt.multi_select) {
+      setPromptSelected((prev) =>
+        prev.includes(option) ? prev.filter((item) => item !== option) : [...prev, option]
+      );
+    } else {
+      setPromptSelected((prev) => (prev[0] === option ? [] : [option]));
+    }
+  };
+
+  const submitAgentPromptResponse = async () => {
+    if (!activePrompt || promptSubmitting) return;
+    const trimmed = promptCustomText.trim();
+    if (promptSelected.length === 0 && !trimmed) {
+      setPromptError("请至少选择一个选项或输入回复内容。");
+      return;
+    }
+    setPromptSubmitting(true);
+    setPromptError("");
+    try {
+      await api(`/api/agent/prompts/${encodeURIComponent(activePrompt.prompt_id)}/respond`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          selected_options: promptSelected,
+          answer_text: trimmed,
+        }),
+      });
+      setPendingPrompts((prev) => prev.filter((item) => item.prompt_id !== activePrompt.prompt_id));
+      setPromptSelected([]);
+      setPromptCustomText("");
+      setNote("已将您的选择回复给 Agent。");
+    } catch (error) {
+      setPromptError(error instanceof Error ? error.message : "提交回复失败，请重试。");
+    } finally {
+      setPromptSubmitting(false);
+    }
+  };
+
+  const cancelAgentPrompt = async () => {
+    if (!activePrompt || promptSubmitting) return;
+    setPromptSubmitting(true);
+    setPromptError("");
+    try {
+      await api(`/api/agent/prompts/${encodeURIComponent(activePrompt.prompt_id)}/cancel`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ reason: "用户在 WebUI 取消/跳过了本次询问" }),
+      });
+      setPendingPrompts((prev) => prev.filter((item) => item.prompt_id !== activePrompt.prompt_id));
+      setPromptSelected([]);
+      setPromptCustomText("");
+      setNote("已跳过本次 Agent 询问。");
+    } catch (error) {
+      setPromptError(error instanceof Error ? error.message : "取消失败。");
+    } finally {
+      setPromptSubmitting(false);
+    }
+  };
 
   const stopCurrentExecution = async () => {
     try {
@@ -1688,10 +2246,19 @@ export default function App() {
         { method: "POST" },
       );
       setNote(`已启动 ${game.name}（PID ${result.pid}）。`);
+      void fetchGameProcesses();
     } catch {
       setNote("启动失败：请在游戏配置中填写存在的可执行文件路径。");
     }
   };
+
+  useEffect(() => {
+    if (view !== "概览" && view !== "进程" && view !== "游戏") return;
+    const timer = window.setInterval(() => {
+      void fetchGameProcesses();
+    }, 2500);
+    return () => window.clearInterval(timer);
+  }, [view]);
 
   const attachHud = async () => {
     if (!selected) return setNote("请先在进程页选择一个窗口。");
@@ -2219,8 +2786,52 @@ export default function App() {
           ))}
         </nav>
         <div className="service">
-          <i className={health ? "ok" : ""} />
-          {health ? `服务在线 · v${health.version}` : "服务未连接"}
+          <div className="service-status-line">
+            <i className={health ? "ok" : restartingWaitText ? "restarting" : ""} />
+            <span>
+              {restartingWaitText
+                ? "正在重启服务..."
+                : health
+                ? `服务在线 · v${health.version}`
+                : "服务未连接"}
+            </span>
+          </div>
+          {systemStatus && (systemStatus.has_any_update || systemStatus.needs_restart) && (
+            <button
+              type="button"
+              className="service-update-pill"
+              onClick={() => switchView("设置")}
+              title={systemStatus.summary}
+            >
+              {systemStatus.has_remote_update
+                ? `有 ${systemStatus.git.behind} 个远程更新`
+                : systemStatus.frontend_needs_rebuild
+                ? "前端待构建"
+                : systemStatus.needs_restart
+                ? "代码已改 · 建议重启"
+                : "前端已更新 · 可刷新"}
+            </button>
+          )}
+          <div className="service-actions">
+            <button
+              type="button"
+              className="service-mini-btn"
+              disabled={systemBusy !== null}
+              onClick={() => void fetchSystemUpdates(true)}
+              title="检查 Git 与本地源码/前端更新"
+            >
+              {systemBusy === "checking" ? "检查中..." : "检查更新"}
+            </button>
+            <button
+              type="button"
+              className="service-mini-btn danger"
+              disabled={systemBusy !== null}
+              onClick={() => void restartWebUiService(false)}
+              title="优雅重启本地 WebUI 服务并自动刷新页面"
+            >
+              {systemBusy === "restarting" ? "重启中..." : "重启服务"}
+            </button>
+          </div>
         </div>
       </aside>
       <section className="content">
@@ -2256,6 +2867,36 @@ export default function App() {
             )}
           </div>
         </header>
+
+        {restartingWaitText && (
+          <div className="system-restarting-banner" role="status" aria-live="polite">
+            <span className="exec-spinner" aria-hidden="true" />
+            <div>
+              <strong>GameSight 服务正在重启</strong>
+              <span>{restartingWaitText}</span>
+            </div>
+          </div>
+        )}
+
+        {activePrompt && promptModalMinimized && (
+          <div className="agent-prompt-banner" role="status" aria-live="polite">
+            <div className="agent-prompt-banner-left">
+              <span className="agent-prompt-pulse">💬</span>
+              <div>
+                <strong>{activePrompt.title}</strong>
+                <span>{activePrompt.question}</span>
+              </div>
+            </div>
+            <div className="agent-prompt-banner-actions">
+              <span className="agent-prompt-countdown">
+                剩余 {Math.ceil(activePrompt.remaining_seconds)}s{pendingPrompts.length > 1 ? ` · 待处理 ${pendingPrompts.length}` : ""}
+              </span>
+              <button type="button" className="primary" onClick={() => setPromptModalMinimized(false)}>
+                打开作答
+              </button>
+            </div>
+          </div>
+        )}
 
         {execStatus.is_running && (
           <div className="exec-progress-banner" aria-live="polite">
@@ -2323,7 +2964,48 @@ export default function App() {
                 </b>
                 <span>启用 / 全部</span>
               </article>
+              <article>
+                <small>运行中游戏</small>
+                <b>
+                  {gameProcesses.filter((item) => item.running).length}
+                  <em> / {gameProcesses.length || games.length}</em>
+                </b>
+                <span>后台进程可于进程页一键关闭</span>
+              </article>
             </section>
+            {gameProcesses.some((item) => item.running) && (
+              <section className="running-games-strip">
+                <div className="running-games-strip-head">
+                  <strong>🟢 后台运行中的游戏进程</strong>
+                  <button type="button" className="link" onClick={() => switchView("进程")}>
+                    进入进程管理 →
+                  </button>
+                </div>
+                <div className="running-games-chips">
+                  {gameProcesses
+                    .filter((item) => item.running)
+                    .map((item) => (
+                      <div className="running-game-chip" key={item.game_id}>
+                        <div className="running-game-chip-info">
+                          <b>{item.name}</b>
+                          <small>
+                            {item.process_name} · PID {item.pids.join(", ") || "窗口活跃"} · {item.memory_mb} MB
+                            {item.on_virtual_display ? " · 🖥️ 虚拟屏中" : ""}
+                          </small>
+                        </div>
+                        <button
+                          type="button"
+                          className="secondary remove-btn"
+                          disabled={gameProcBusyId === item.game_id}
+                          onClick={() => void terminateGameProcess(item.game_id, item.name)}
+                        >
+                          {gameProcBusyId === item.game_id ? "关闭中..." : "🛑 关闭游戏"}
+                        </button>
+                      </div>
+                    ))}
+                </div>
+              </section>
+            )}
             <section className="dashboard">
               <div className="preview">
                 <div className="panel-title">
@@ -2406,8 +3088,15 @@ export default function App() {
                   <h2>{game.name || "新建游戏"}</h2>
                 </div>
                 <div className="editor-title-actions">
-                  {game.id && !isCreatingGame && (
+                  {game.id && !isCreatingGame && (() => {
+                    const procState = gameProcesses.find((p) => p.game_id === game.id);
+                    return (
                     <>
+                      {procState?.running && (
+                        <span className="game-running-pill" title={`PID: ${procState.pids.join(", ")}`}>
+                          ● 运行中 ({procState.memory_mb} MB)
+                        </span>
+                      )}
                       <button
                         type="button"
                         className="secondary"
@@ -2415,6 +3104,16 @@ export default function App() {
                       >
                         启动进程
                       </button>
+                      {procState?.running && (
+                        <button
+                          type="button"
+                          className="secondary remove-btn"
+                          disabled={gameProcBusyId === game.id}
+                          onClick={() => void terminateGameProcess(game.id, game.name || game.id)}
+                        >
+                          {gameProcBusyId === game.id ? "关闭中..." : "🛑 关闭进程"}
+                        </button>
+                      )}
                       <button
                         type="button"
                         className="secondary remove-btn"
@@ -2423,7 +3122,8 @@ export default function App() {
                         删除游戏
                       </button>
                     </>
-                  )}
+                    );
+                  })()}
                 </div>
               </div>
               <div className="form-grid">
@@ -2562,6 +3262,16 @@ export default function App() {
                     <option value="ta">泰米尔文</option>
                     <option value="te">泰卢固文</option>
                     <option value="ka">卡纳达文</option>
+                  </select>
+                </label>
+                <label>
+                  独立虚拟屏隔离（后台测试）
+                  <select
+                    value={game.virtual_display ? "true" : "false"}
+                    onChange={(e) => setGame({ ...game, virtual_display: e.target.value === "true" })}
+                  >
+                    <option value="false">关闭（正常窗口运行）</option>
+                    <option value="true">开启（自动挂载/移入 Parsec 虚拟屏并退出自毁）</option>
                   </select>
                 </label>
               </div>
@@ -3597,7 +4307,37 @@ export default function App() {
                     >
                       ▶️ 运行测试
                     </button>
-                    {execStatus.is_running && (
+                    {restartingWaitText && (
+          <div className="system-restarting-banner" role="status" aria-live="polite">
+            <span className="exec-spinner" aria-hidden="true" />
+            <div>
+              <strong>GameSight 服务正在重启</strong>
+              <span>{restartingWaitText}</span>
+            </div>
+          </div>
+        )}
+
+        {activePrompt && promptModalMinimized && (
+          <div className="agent-prompt-banner" role="status" aria-live="polite">
+            <div className="agent-prompt-banner-left">
+              <span className="agent-prompt-pulse">💬</span>
+              <div>
+                <strong>{activePrompt.title}</strong>
+                <span>{activePrompt.question}</span>
+              </div>
+            </div>
+            <div className="agent-prompt-banner-actions">
+              <span className="agent-prompt-countdown">
+                剩余 {Math.ceil(activePrompt.remaining_seconds)}s{pendingPrompts.length > 1 ? ` · 待处理 ${pendingPrompts.length}` : ""}
+              </span>
+              <button type="button" className="primary" onClick={() => setPromptModalMinimized(false)}>
+                打开作答
+              </button>
+            </div>
+          </div>
+        )}
+
+        {execStatus.is_running && (
                       <>
                         <button
                           type="button"
@@ -3919,7 +4659,97 @@ export default function App() {
         )}
 
         {view === "进程" && (
-          <div className="process-layout">
+          <div className="process-page">
+            <section className="managed-games-panel">
+              <div className="panel-title">
+                <span>🎮 已配置游戏进程管理</span>
+                <button className="link" onClick={() => void fetchGameProcesses()}>
+                  刷新进程状态
+                </button>
+              </div>
+              <div className="managed-games-grid">
+                {gameProcesses.map((entry) => {
+                  const busy = gameProcBusyId === entry.game_id;
+                  const win = entry.windows[0];
+                  return (
+                    <article
+                      className={`managed-game-card ${entry.running ? "is-running" : ""}`}
+                      key={entry.game_id}
+                    >
+                      <div className="managed-game-head">
+                        <div className="managed-game-name">
+                          <i className={`managed-dot ${entry.running ? "on" : "off"}`} />
+                          <div>
+                            <strong>{entry.name}</strong>
+                            <small>{entry.process_name || "未设置进程名"}</small>
+                          </div>
+                        </div>
+                        <span className={`managed-state-tag ${entry.running ? "running" : "stopped"}`}>
+                          {entry.running ? "运行中" : "未运行"}
+                        </span>
+                      </div>
+                      <div className="managed-game-meta">
+                        {entry.running ? (
+                          <>
+                            <span>PID: {entry.pids.join(", ") || "-"}</span>
+                            <span>内存: {entry.memory_mb} MB</span>
+                            {win && <span>窗口: {win.bounds.width}×{win.bounds.height}</span>}
+                            {entry.on_virtual_display && (
+                              <span className="managed-badge vdd">🖥️ 虚拟屏 ({entry.virtual_device || "已托管"})</span>
+                            )}
+                            {entry.captured && <span className="managed-badge cap">📡 捕获中</span>}
+                          </>
+                        ) : (
+                          <span>暂无活动进程，可随时点击启动。</span>
+                        )}
+                      </div>
+                      <div className="managed-game-actions">
+                        {!entry.running ? (
+                          <button
+                            type="button"
+                            className="secondary"
+                            disabled={busy}
+                            onClick={() => void launchGameById(entry.game_id, entry.name)}
+                          >
+                            {busy ? "启动中..." : "🚀 启动游戏"}
+                          </button>
+                        ) : (
+                          <>
+                            <button
+                              type="button"
+                              className="secondary"
+                              disabled={busy || !win}
+                              onClick={() => void bindGameWindow(entry)}
+                            >
+                              📡 绑定捕获
+                            </button>
+                            <button
+                              type="button"
+                              className="secondary"
+                              disabled={busy || !win || entry.on_virtual_display}
+                              onClick={() => void moveGameWindowToVdd(entry)}
+                            >
+                              🖥️ 移至虚拟屏
+                            </button>
+                            <button
+                              type="button"
+                              className="secondary remove-btn"
+                              disabled={busy}
+                              onClick={() => void terminateGameProcess(entry.game_id, entry.name)}
+                            >
+                              {busy ? "关闭中..." : "🛑 关闭游戏"}
+                            </button>
+                          </>
+                        )}
+                      </div>
+                    </article>
+                  );
+                })}
+                {gameProcesses.length === 0 && <p className="asset-empty">暂无已配置的游戏档案。</p>}
+              </div>
+            </section>
+
+            <div className="process-layout">
             <section className="process-list">
               <div className="panel-title">
                 <span>可见窗口 / 进程</span>
@@ -3958,6 +4788,15 @@ export default function App() {
                     附着 HUD
                   </button>
                   <button
+                    type="button"
+                    className="secondary"
+                    onClick={() => void moveSelectedToVirtualDisplay()}
+                    disabled={!selected}
+                    title="把选中的窗口移到独立虚拟屏（避开主屏与 Sunshine 串流屏），关闭后自动回收虚拟屏"
+                  >
+                    🖥️ 移至独立虚拟屏
+                  </button>
+                  <button
                     className="secondary"
                     onClick={() => void stopCapture()}
                     disabled={!selected}
@@ -3984,10 +4823,149 @@ export default function App() {
               <p className="note">{note}</p>
             </section>
           </div>
+          </div>
         )}
 
         {view === "设置" && (
           <div className="tools">
+            <section className="tool-card system-update-card">
+              <div className="asset-library-heading">
+                <div>
+                  <small>SYSTEM LIFECYCLE &amp; UPDATES</small>
+                  <h2>检查更新与服务重启</h2>
+                </div>
+                <span
+                  className={`vdd-badge ${
+                    systemStatus?.has_any_update || systemStatus?.needs_restart ? "warn" : "ready"
+                  }`}
+                >
+                  {systemStatus?.has_remote_update
+                    ? `远程领先 ${systemStatus.git.behind} 个提交`
+                    : systemStatus?.frontend_needs_rebuild
+                    ? "前端源码待重新构建"
+                    : systemStatus?.needs_restart
+                    ? "源码已变更 · 建议重启"
+                    : systemStatus?.dist_updated_since_boot
+                    ? "前端已更新 · 刷新即可"
+                    : "运行状态最新"}
+                </span>
+              </div>
+              <p>
+                {systemStatus?.summary || "检测本地前后端源码变化、前端静态构建一致性与 Git 仓库状态，并支持在网页端一键构建或优雅重启服务。"}
+              </p>
+              <div className="system-meta-grid">
+                <div className="system-meta-item">
+                  <small>当前实例</small>
+                  <b>
+                    v{systemStatus?.version || health?.version || "0.1.0"} · PID {systemStatus?.pid ?? "--"}
+                  </b>
+                  <span>
+                    {systemStatus?.elevated ? "管理员权限" : "普通权限"} ·{" "}
+                    {systemStatus?.managed_by_launcher ? "控制台托管循环" : "独立守护重启"}
+                  </span>
+                </div>
+                <div className="system-meta-item">
+                  <small>Git 仓库</small>
+                  <b>
+                    {systemStatus?.git?.available
+                      ? `${systemStatus.git.branch || "HEAD"} @ ${systemStatus.git.commit || "--"}`
+                      : "未初始化 Git"}
+                  </b>
+                  <span>
+                    {systemStatus?.git?.available
+                      ? systemStatus.git.remote_configured
+                        ? `远程 ${systemStatus.git.remote_name}（落后 ${systemStatus.git.behind} / 领先 ${systemStatus.git.ahead}）`
+                        : `无远程仓库 · 本地未提交 ${systemStatus.git.dirty_count} 项`
+                      : "仅检查本地代码时间戳"}
+                  </span>
+                </div>
+                <div className="system-meta-item">
+                  <small>前后端同步</small>
+                  <b>
+                    {systemStatus?.backend_needs_restart ? "后端有新修改" : "后端代码一致"} /{" "}
+                    {systemStatus?.frontend_needs_rebuild ? "前端待打包" : "前端已打包"}
+                  </b>
+                  <span>
+                    {systemStatus?.backend_changed_files?.length
+                      ? `近期改动: ${systemStatus.backend_changed_files.slice(0, 2).join(", ")}`
+                      : "boot_id: " + (systemStatus?.boot_id || "--")}
+                  </span>
+                </div>
+              </div>
+              {!!systemStatus?.git?.remote_commits?.length && (
+                <div className="system-remote-commits">
+                  <strong>远程待拉取提交：</strong>
+                  <ul>
+                    {systemStatus.git.remote_commits.map((c) => (
+                      <li key={c}>{c}</li>
+                    ))}
+                  </ul>
+                </div>
+              )}
+              {systemStatus?.git?.fetch_error && (
+                <div className="system-fetch-error">远程检查异常：{systemStatus.git.fetch_error}</div>
+              )}
+              <div className="system-update-actions">
+                <button
+                  type="button"
+                  className="secondary"
+                  disabled={systemBusy !== null}
+                  onClick={() => void fetchSystemUpdates(true)}
+                >
+                  {systemBusy === "checking" ? "正在检查更新..." : "🔍 检查更新"}
+                </button>
+                {systemStatus?.frontend_exists && (
+                  <button
+                    type="button"
+                    className={systemStatus.frontend_needs_rebuild ? "" : "secondary"}
+                    disabled={systemBusy !== null || !systemStatus.npm_available}
+                    onClick={() =>
+                      void applySystemUpdates({
+                        pull_git: false,
+                        rebuild_frontend: true,
+                        restart_after: false,
+                      })
+                    }
+                    title={systemStatus.npm_available ? "执行 npm run build 重新构建 WebUI" : "未检测到 npm"}
+                  >
+                    {systemBusy === "applying" ? "正在构建..." : "📦 构建前端"}
+                  </button>
+                )}
+                {systemStatus?.git?.remote_configured && systemStatus.has_remote_update && (
+                  <button
+                    type="button"
+                    disabled={systemBusy !== null}
+                    onClick={() =>
+                      void applySystemUpdates({
+                        pull_git: true,
+                        rebuild_frontend: Boolean(systemStatus.frontend_exists && systemStatus.npm_available),
+                        restart_after: true,
+                      })
+                    }
+                  >
+                    ⬇️ 拉取更新并重启
+                  </button>
+                )}
+                {systemStatus?.dist_updated_since_boot && !systemStatus.needs_restart && (
+                  <button
+                    type="button"
+                    className="secondary"
+                    disabled={systemBusy !== null}
+                    onClick={() => window.location.reload()}
+                  >
+                    ↻ 立即刷新页面
+                  </button>
+                )}
+                <button
+                  type="button"
+                  className={systemStatus?.needs_restart ? "" : "secondary"}
+                  disabled={systemBusy !== null}
+                  onClick={() => void restartWebUiService(false)}
+                >
+                  {systemBusy === "restarting" ? "重启中..." : "🔄 重启 WebUI 服务"}
+                </button>
+              </div>
+            </section>
             <section className="tool-card asset-library">
               <div className="asset-library-heading">
                 <div><small>MATERIAL LIBRARY</small><h2>图像素材</h2></div>
@@ -4048,6 +5026,113 @@ export default function App() {
                 )) : <p className="asset-empty">{assetGameId ? "素材目录暂无图片，可上传 PNG、JPG、BMP 或 WEBP。" : "选择一个游戏以读取其素材目录。"}</p>}
               </div>
             </section>
+            <section className="tool-card vdd-card">
+              <div className="asset-library-heading">
+                <div>
+                  <small>VIRTUAL DISPLAY &amp; BACKGROUND TEST</small>
+                  <h2>独立虚拟显示器 (Parsec VDD)</h2>
+                </div>
+                <span className={`vdd-badge ${vddStatus?.installed ? "ready" : "missing"}`}>
+                  {vddStatus?.installed
+                    ? `驱动已就绪${vddStatus.driver_version !== null && vddStatus.driver_version !== undefined ? ` · v${vddStatus.driver_version}` : ""}`
+                    : "未安装虚拟屏驱动"}
+                </span>
+              </div>
+              <p>
+                挂载独立于 Sunshine 串流屏（Zako）的游戏测试副屏，固定分辨率供模板稳定匹配；目标进程/窗口退出后将自动卸载托管虚拟屏并解除锁鼠。
+              </p>
+              <div className="vdd-controls">
+                <button
+                  type="button"
+                  onClick={() => void installVddDriver()}
+                  disabled={vddBusy}
+                >
+                  {vddBusy ? "处理中..." : vddStatus?.installed ? "检查 / 修复 VDD 驱动" : "⬇️ 一键安装 Parsec VDD 驱动"}
+                </button>
+                <div className="vdd-mount-group">
+                  <select
+                    aria-label="虚拟屏分辨率"
+                    value={vddResolution}
+                    onChange={(e) => setVddResolution(e.target.value)}
+                    disabled={vddBusy}
+                  >
+                    <option value="1920x1080">1920 × 1080 (FHD)</option>
+                    <option value="1280x720">1280 × 720 (HD)</option>
+                    <option value="2560x1440">2560 × 1440 (2K)</option>
+                  </select>
+                  <button
+                    type="button"
+                    className="secondary"
+                    onClick={() => void addVddDisplay()}
+                    disabled={vddBusy}
+                  >
+                    ＋ 创建虚拟屏
+                  </button>
+                  <button
+                    type="button"
+                    className="secondary"
+                    onClick={() => void removeVddDisplays()}
+                    disabled={vddBusy || !(vddStatus?.active_indices?.length)}
+                  >
+                    卸载全部 ({vddStatus?.active_indices?.length || 0})
+                  </button>
+                  <button
+                    type="button"
+                    className="secondary"
+                    onClick={() => void fetchVddStatus()}
+                    disabled={vddBusy}
+                  >
+                    刷新状态
+                  </button>
+                </div>
+              </div>
+              <div className="vdd-toggles">
+                <button
+                  type="button"
+                  className={execStatus.virtual_display ? "" : "secondary"}
+                  onClick={() => void toggleGlobalVirtualDisplay()}
+                >
+                  {execStatus.virtual_display ? "✅ 全局虚拟屏隔离：已开启" : "全局虚拟屏隔离：关闭"}
+                </button>
+                <button
+                  type="button"
+                  className={execStatus.snap_back ? "" : "secondary"}
+                  onClick={() => void toggleSnapBack()}
+                >
+                  {execStatus.snap_back ? "✅ 瞬时借用归还 (Snap-Back)：已开启" : "瞬时借用归还 (Snap-Back)：关闭"}
+                </button>
+                <button
+                  type="button"
+                  className="secondary"
+                  onClick={() => void escapeFocusToPrimary()}
+                >
+                  🆘 解除锁鼠并归位主屏
+                </button>
+              </div>
+              <div className="vdd-monitor-list">
+                {(vddStatus?.monitors || []).map((mon) => {
+                  const isStreaming = /zako|sunshine|spacedesk/i.test(mon.adapter_name);
+                  const isParsec = /parsec/i.test(mon.adapter_name);
+                  return (
+                    <div className={`vdd-monitor-item ${isParsec ? "parsec" : ""}`} key={`${mon.index}-${mon.device_name}`}>
+                      <b>
+                        #{mon.index} {mon.device_name || "显示器"}
+                        {mon.is_primary ? " [主屏]" : isStreaming ? " [串流屏 · 跳过]" : isParsec ? " [Parsec 虚拟屏]" : " [副屏]"}
+                      </b>
+                      <small>{mon.width}×{mon.height} @ ({mon.x}, {mon.y}) · {mon.adapter_name || "未知适配器"}</small>
+                    </div>
+                  );
+                })}
+                {!vddStatus?.monitors?.length && <p className="asset-empty">暂无显示器信息，点击「刷新状态」读取。</p>}
+              </div>
+              {!!vddStatus?.managed_windows?.length && (
+                <div className="vdd-managed-note">
+                  <strong>正在托管守护（关闭后自动卸屏）：</strong>
+                  {vddStatus.managed_windows.map((w) => `${w.process_name || "窗口"} (hwnd:${w.hwnd}, pid:${w.pid ?? "?"})`).join("，")}
+                </div>
+              )}
+            </section>
+
             <section className="tool-card">
               <small>捕获性能</small><h2>实时画面</h2><p>窗口捕获优先使用 Windows Graphics Capture（GPU 硬件路径）。降低帧率可显著减少 GPU 与 CPU 占用。</p>
               <label>帧率上限（FPS）<input type="number" min="1" max="120" value={captureFps} onChange={(event) => setCaptureFps(Number(event.target.value))} /></label>
@@ -4702,6 +5787,112 @@ export default function App() {
                 </button>
                 <button type="button" className="secondary" onClick={() => setShowErrorModal(false)}>
                   我知道了
+                </button>
+              </footer>
+            </section>
+          </div>
+        )}
+        {activePrompt && !promptModalMinimized && (
+          <div className="agent-prompt-backdrop" role="presentation">
+            <section className="agent-prompt-modal" role="dialog" aria-modal="true" aria-label={activePrompt.title}>
+              <header className="agent-prompt-header">
+                <div className="agent-prompt-title">
+                  <span className="agent-prompt-icon">💬</span>
+                  <div>
+                    <small>
+                      AGENT QUESTION · {activePrompt.multi_select ? "多选" : "单选"}
+                      {activePrompt.game_id ? ` · ${games.find((g) => g.id === activePrompt.game_id)?.name || activePrompt.game_id}` : ""}
+                      {pendingPrompts.length > 1 ? ` · 队列 1/${pendingPrompts.length}` : ""}
+                    </small>
+                    <h2>{activePrompt.title}</h2>
+                  </div>
+                </div>
+                <div className="agent-prompt-header-right">
+                  <span className="agent-prompt-countdown">⏳ {Math.ceil(activePrompt.remaining_seconds)}s</span>
+                  <button type="button" className="secondary" onClick={() => setPromptModalMinimized(true)}>
+                    收起
+                  </button>
+                </div>
+              </header>
+
+              <div className="agent-prompt-body">
+                <div className="agent-prompt-question">{activePrompt.question}</div>
+                {activePrompt.context && (
+                  <div className="agent-prompt-context">{activePrompt.context}</div>
+                )}
+
+                {activePrompt.options.length > 0 && (
+                  <div className="agent-prompt-options">
+                    {activePrompt.options.map((opt) => {
+                      const picked = promptSelected.includes(opt);
+                      const isRecommended = Boolean(activePrompt.default_option && activePrompt.default_option === opt);
+                      return (
+                        <button
+                          key={opt}
+                          type="button"
+                          className={`agent-prompt-option ${picked ? "selected" : ""}`}
+                          onClick={() => togglePromptOption(opt)}
+                          disabled={promptSubmitting}
+                        >
+                          <span className="agent-prompt-check">
+                            {activePrompt.multi_select ? (picked ? "☑" : "☐") : (picked ? "●" : "○")}
+                          </span>
+                          <span className="agent-prompt-option-label">{opt}</span>
+                          {isRecommended && <span className="agent-prompt-default-tag">建议默认</span>}
+                        </button>
+                      );
+                    })}
+                  </div>
+                )}
+
+                {activePrompt.allow_custom && (
+                  <div className="agent-prompt-custom">
+                    <label htmlFor="agent-prompt-custom-input">
+                      {activePrompt.options.length > 0 ? "补充说明 / 自定义回复（可选）" : "请输入您的回复"}
+                    </label>
+                    <textarea
+                      id="agent-prompt-custom-input"
+                      rows={2}
+                      value={promptCustomText}
+                      onChange={(e) => {
+                        setPromptError("");
+                        setPromptCustomText(e.target.value);
+                      }}
+                      onKeyDown={(e) => {
+                        if (e.key === "Enter" && (e.ctrlKey || e.metaKey)) {
+                          e.preventDefault();
+                          void submitAgentPromptResponse();
+                        }
+                      }}
+                      placeholder={
+                        activePrompt.default_option
+                          ? `可输入具体指示（默认建议：${activePrompt.default_option}），Ctrl+Enter 提交`
+                          : "可输入具体材料、保留体力上限等要求，Ctrl+Enter 提交"
+                      }
+                      disabled={promptSubmitting}
+                    />
+                  </div>
+                )}
+
+                {promptError && <div className="agent-prompt-error">{promptError}</div>}
+              </div>
+
+              <footer className="agent-prompt-footer">
+                <button
+                  type="button"
+                  className="secondary"
+                  onClick={() => void cancelAgentPrompt()}
+                  disabled={promptSubmitting}
+                >
+                  跳过 / 取消
+                </button>
+                <button
+                  type="button"
+                  className="primary"
+                  onClick={() => void submitAgentPromptResponse()}
+                  disabled={promptSubmitting}
+                >
+                  {promptSubmitting ? "提交中..." : "确认并回复 Agent"}
                 </button>
               </footer>
             </section>

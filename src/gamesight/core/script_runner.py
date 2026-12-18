@@ -48,13 +48,17 @@ _INPUT_STEP_KINDS = {
     "click",
     "input_click",
     "input_move",
+    "input_move_rel",
     "input_mouse_down",
     "input_mouse_up",
     "input_scroll",
     "input_key_down",
     "input_key_up",
+    "hold_key",
     "find_template",
     "find_text",
+    "find_any",
+    "retry_until",
     "wait_ocr",
 }
 
@@ -91,6 +95,8 @@ class ExecutionStatus:
     captured_process: str = ""
     error_screenshot: str | None = None
     is_paused: bool = False
+    snap_back: bool = False
+    virtual_display: bool = False
     # 每个脚本的实际结局：completed / skipped / failed / stopped。
     # 任务流水线里「跳过本脚本」不算失败，但也不算做成了，结果里要分开说。
     script_outcomes: list[dict[str, Any]] = field(default_factory=list)
@@ -115,6 +121,8 @@ class ExecutionStatus:
             "captured_hwnd": self.captured_hwnd,
             "captured_process": self.captured_process,
             "error_screenshot": self.error_screenshot,
+            "snap_back": self.snap_back,
+            "virtual_display": self.virtual_display,
             "script_outcomes": [dict(item) for item in self.script_outcomes],
         }
 
@@ -162,6 +170,7 @@ def _get_step_hint(step_expr: str) -> str:
         "launch_process": "🚀 启动外部程序",
         "wait_window": "⏳ 等待窗口就绪",
         "foreground_window": "🎯 聚焦前台窗口",
+        "move_to_monitor": "🖥️ 移至独立虚拟屏",
         "press_chord": "⌨️ 快捷键组合",
         "type_text": "💬 输入文本内容",
         "press_scan_codes": "🔘 敲击单个按键",
@@ -169,12 +178,16 @@ def _get_step_hint(step_expr: str) -> str:
         "input_key_up": "⬆️ 松开键盘按键",
         "click": "🖱️ 鼠标点击坐标",
         "input_move": "📍 鼠标移动坐标",
+        "input_move_rel": "🎥 相对移动视角",
         "input_mouse_down": "🔽 按住鼠标按键",
         "input_mouse_up": "🔼 松开鼠标按键",
         "input_scroll": "🔄 鼠标滚轮滚动",
+        "hold_key": "⏳ 长按按键移动",
         "find_template": "🖼️ 图像素材匹配",
         "wait_ocr": "🔤 OCR 文字等待",
         "find_text": "🔤 找文字",
+        "find_any": "🎯 文字/图像联合定位",
+        "retry_until": "🔁 闭环重试直到状态达成",
         "if_text": "🔀 文字条件分支",
         "if_not_text": "🔀 文字非条件分支",
         "sleep": "⏱ 延时等待",
@@ -552,6 +565,59 @@ def launch_executable(
         raise RuntimeError(f"启动程序失败: {e}") from e
 
 
+def terminate_process_by_name(
+    process_name: str,
+    *,
+    force: bool = True,
+    tree: bool = True,
+) -> bool:
+    """Safely terminate processes matching ``process_name`` (exact name match, never self-kill)."""
+
+    clean = (process_name or "").strip()
+    if not clean:
+        return False
+
+    killed_any = False
+    if sys.platform == "win32":
+        try:
+            args = ["taskkill"]
+            if force:
+                args.append("/F")
+            if tree:
+                args.append("/T")
+            target_img = clean if clean.lower().endswith(".exe") else f"{clean}.exe"
+            args.extend(["/IM", target_img])
+            res = subprocess.run(args, capture_output=True, text=True, timeout=5.0)
+            if res.returncode == 0:
+                killed_any = True
+                log_service.info("SCRIPT", f"✅ taskkill 已成功终止进程「{clean}」")
+        except Exception as e:
+            log_service.debug("SCRIPT", f"taskkill 调用略过: {e}")
+
+    try:
+        import psutil
+
+        current_pid = os.getpid()
+        target_clean = clean.lower().removesuffix(".exe")
+        for p in psutil.process_iter(["pid", "name"]):
+            try:
+                if p.info.get("pid") == current_pid:
+                    continue
+                p_name = (p.info.get("name") or "").lower().removesuffix(".exe")
+                if p_name == target_clean:
+                    if force:
+                        p.kill()
+                    else:
+                        p.terminate()
+                    killed_any = True
+            except (psutil.NoSuchProcess, psutil.AccessDenied):
+                pass
+    except Exception as e:
+        log_service.debug("SCRIPT", f"psutil 关闭进程略过: {e}")
+
+    return killed_any
+
+
 def _bring_to_foreground(hwnd: int) -> bool:
     """强制将目标窗口拉至屏幕最前台并激活焦点，突破 Windows 前台锁定与窗口遮挡。"""
     if sys.platform != "win32" or not hwnd:
@@ -665,6 +731,13 @@ class ScriptRunner:
         # Alt/Ctrl or a mouse button logically held in the target game.
         self._held_scan_codes: set[int] = set()
         self._held_mouse_buttons: set[str] = set()
+        # 追踪当前脚本执行过程中因 on_failure="skip" 被跳过的步骤原因栈
+        self._skip_stack: list[list[str]] = []
+        # 虚拟屏测试模式：执行输入动作后自动解除锁鼠并归还焦点与鼠标位置到工作窗口
+        self._snap_back: bool = False
+        self._virtual_display: bool = False
+        self._last_work_hwnd: int | None = None
+        self._last_work_pos: tuple[int, int] | None = None
 
         def _forward_to_overlay(entry: Any) -> None:
             lvl = str(getattr(entry, "level", "INFO")).upper()
@@ -680,7 +753,169 @@ class ScriptRunner:
         with self._lock:
             if self._current_status.is_running:
                 self._current_status.elapsed_seconds = round(time.time() - self._current_status.started_at, 1)
+            self._current_status.snap_back = self._snap_back
+            self._current_status.virtual_display = self._virtual_display
             return self._current_status
+
+    def get_virtual_display(self) -> bool:
+        with self._lock:
+            return self._virtual_display
+
+    def set_virtual_display(self, enabled: bool) -> bool:
+        """开启或关闭自动将目标窗口移到独立虚拟屏（避开主屏与串流屏）。"""
+        with self._lock:
+            self._virtual_display = bool(enabled)
+            self._current_status.virtual_display = self._virtual_display
+            return self._virtual_display
+
+    def _should_use_virtual_display(self, game: Any | None) -> bool:
+        with self._lock:
+            global_on = self._virtual_display
+        return bool(global_on or (game is not None and getattr(game, "virtual_display", False)))
+
+    def _ensure_window_on_virtual_display(
+        self,
+        hwnd: int | None,
+        game: Any | None = None,
+        *,
+        monitor_index: int | None = None,
+        device_name: str = "",
+        hide_from_taskbar: bool = True,
+        ensure_vdd: bool = False,
+    ) -> dict[str, object] | None:
+        """确保目标窗口位于非串流副屏（若已有独立副屏直接移过去；必要时可自动挂载 Parsec 虚拟屏）。"""
+        if not hwnd or sys.platform != "win32":
+            return None
+        from gamesight.vdd import parsec_vdd_manager
+        from gamesight.windowing import _is_streaming_adapter, list_monitors, move_window_to_monitor
+
+        proc_name = str(getattr(game, "process_name", "") or "").strip() if game is not None else ""
+        monitors = list_monitors()
+        user32 = ctypes.windll.user32
+        rect = wintypes.RECT()
+        if user32.GetWindowRect(int(hwnd), ctypes.byref(rect)):
+            cx = (rect.left + rect.right) // 2
+            cy = (rect.top + rect.bottom) // 2
+            current = next(
+                (m for m in monitors if m.x <= cx < m.x + m.width and m.y <= cy < m.y + m.height),
+                None,
+            )
+            if (
+                monitor_index is None
+                and not device_name
+                and current is not None
+                and not current.is_primary
+                and not _is_streaming_adapter(current.adapter_name)
+            ):
+                if parsec_vdd_manager.is_managed_monitor(current):
+                    parsec_vdd_manager.register_managed_window(
+                        int(hwnd),
+                        process_name=proc_name,
+                        device_name=current.device_name,
+                        adapter_name=current.adapter_name,
+                    )
+                return {"moved": False, "already_on_virtual_display": True, "monitor": current.json()}
+
+        has_non_streaming_secondary = any(
+            not m.is_primary and not _is_streaming_adapter(m.adapter_name) for m in monitors
+        )
+        if not has_non_streaming_secondary and monitor_index is None and not device_name:
+            if ensure_vdd:
+                from gamesight.vdd import find_parsec_vdd_device_paths
+
+                if find_parsec_vdd_device_paths():
+                    # 若此前已发出过 VDD 挂载指令、只是 Windows 还在枚举拓扑，先短暂等待而不重复挂第 2 块屏
+                    with parsec_vdd_manager._lock:
+                        has_pending_vdd = bool(parsec_vdd_manager._indices)
+                    if has_pending_vdd:
+                        deadline = time.monotonic() + 4.0
+                        while time.monotonic() < deadline:
+                            monitors = list_monitors()
+                            if any(not m.is_primary and not _is_streaming_adapter(m.adapter_name) for m in monitors):
+                                has_non_streaming_secondary = True
+                                break
+                            time.sleep(0.25)
+                    if not has_non_streaming_secondary:
+                        res = str(getattr(game, "window_size", "") or getattr(game, "reference_resolution", "") or "1920x1080")
+                        parsec_vdd_manager.add_display(res, auto_install=False)
+
+        result = move_window_to_monitor(
+            int(hwnd),
+            monitor_index=monitor_index,
+            device_name=device_name,
+            hide_from_taskbar=hide_from_taskbar,
+        )
+        target_mon = result.get("monitor") if isinstance(result, dict) else None
+        if isinstance(target_mon, dict) and parsec_vdd_manager.is_managed_monitor(target_mon):
+            parsec_vdd_manager.register_managed_window(
+                int(hwnd),
+                process_name=proc_name,
+                device_name=str(target_mon.get("device_name") or ""),
+                adapter_name=str(target_mon.get("adapter_name") or ""),
+            )
+        log_service.info(
+            "CAPTURE",
+            f"🖥️ 已将窗口 [{hwnd}] 移至独立屏幕 {result['monitor'].get('device_name') or result['monitor'].get('index')}",
+        )
+        return result
+
+    def get_snap_back(self) -> bool:
+        with self._lock:
+            return self._snap_back
+
+    def set_snap_back(self, enabled: bool) -> bool:
+        """开启或关闭瞬时借用归还模式（适合在虚拟屏测试游戏时避免抢占主屏焦点）。"""
+        with self._lock:
+            self._snap_back = bool(enabled)
+            self._current_status.snap_back = self._snap_back
+            return self._snap_back
+
+    def _capture_work_focus(self, game: Any | None) -> tuple[int | None, tuple[int, int] | None]:
+        """在向游戏窗口注入输入前记录原工作窗口与光标位置。"""
+        from gamesight.windowing import capture_focus_snapshot
+
+        prev_hwnd, prev_pos = capture_focus_snapshot()
+        game_hwnd = self._current_status.captured_hwnd
+        if game is not None and sys.platform == "win32":
+            found = _find_window_by_process(getattr(game, "process_name", ""), getattr(game, "name", ""))
+            if found:
+                game_hwnd = found
+        if prev_hwnd and game_hwnd and int(prev_hwnd) == int(game_hwnd):
+            return None, None
+        if prev_hwnd:
+            with self._lock:
+                self._last_work_hwnd = prev_hwnd
+                self._last_work_pos = prev_pos
+        return prev_hwnd, prev_pos
+
+    def _restore_work_focus(self, prev_hwnd: int | None, prev_pos: tuple[int, int] | None) -> None:
+        """解除游戏锁鼠并将焦点与鼠标瞬间归还给原工作窗口。"""
+        if prev_hwnd is None and prev_pos is None:
+            return
+        from gamesight.windowing import restore_focus_snapshot
+
+        try:
+            restore_focus_snapshot(prev_hwnd, prev_pos, activator=_bring_to_foreground)
+        except Exception as error:
+            log_service.debug("SCRIPT", f"归还工作窗口焦点略过: {error}")
+
+    def escape_focus(self) -> dict[str, object]:
+        """紧急逃脱：解除 ClipCursor 锁鼠并把焦点与鼠标归位到主屏工作窗口。"""
+        from gamesight.windowing import escape_to_primary_monitor
+
+        with self._lock:
+            game_hwnd = self._current_status.captured_hwnd
+            work_hwnd = self._last_work_hwnd
+            work_pos = self._last_work_pos
+        result = escape_to_primary_monitor(
+            exclude_hwnd=game_hwnd,
+            preferred_hwnd=work_hwnd,
+            preferred_pos=work_pos,
+            activator=_bring_to_foreground,
+        )
+        if result.get("ok"):
+            log_service.info("SCRIPT", "🔓 已解除游戏锁鼠并将焦点归位到主屏工作窗口。")
+        return result
 
     def pause(self) -> bool:
         with self._lock:
@@ -847,6 +1082,11 @@ class ScriptRunner:
         """自动将捕获源和 HUD 叠加层绑定到已发现的游戏窗口句柄。"""
         if not hwnd or sys.platform != "win32":
             return
+        if self._should_use_virtual_display(game):
+            try:
+                self._ensure_window_on_virtual_display(hwnd, game, ensure_vdd=True)
+            except Exception as error:
+                log_service.warn("CAPTURE", f"🖥️ 自动移至虚拟屏略过: {error}")
         self._hold_window_size(game, hwnd)
         with self._lock:
             self._current_status.captured_hwnd = hwnd
@@ -937,6 +1177,421 @@ class ScriptRunner:
                 controller.move_to(screen_x, screen_y)
         return screen_x, screen_y
 
+    def _resolve_screen_point(self, x: int, y: int, game: Any | None = None) -> tuple[int, int]:
+        """把游戏画面帧内像素坐标转换为 Windows 桌面坐标（兼容窗口位于独立虚拟屏或副屏的情况）。"""
+        if sys.platform != "win32":
+            return int(x), int(y)
+        hwnd: int | None = None
+        if self._capture_manager is not None:
+            selected = getattr(self._capture_manager, "selected", None)
+            if selected is not None and getattr(selected, "hwnd", None):
+                hwnd = int(selected.hwnd)
+        if not hwnd:
+            with self._lock:
+                hwnd = self._current_status.captured_hwnd
+        if not hwnd and game is not None:
+            hwnd = _find_window_by_process(getattr(game, "process_name", ""), getattr(game, "name", ""))
+        if not hwnd or not ctypes.windll.user32.IsWindow(int(hwnd)):
+            return int(x), int(y)
+
+        rect = wintypes.RECT()
+        if not ctypes.windll.user32.GetClientRect(int(hwnd), ctypes.byref(rect)):
+            return int(x), int(y)
+        cw, ch = rect.right - rect.left, rect.bottom - rect.top
+        fw, fh = cw, ch
+        if self._capture_manager is not None:
+            try:
+                frame = self._capture_manager.latest_frame()
+                if frame is not None and hasattr(frame, "shape"):
+                    fh, fw = int(frame.shape[0]), int(frame.shape[1])
+            except Exception:
+                pass
+        max_w = max(cw, fw)
+        max_h = max(ch, fh)
+        # 仅当坐标处于帧内像素范围内时按客户区映射；已传入跨屏绝对桌面坐标则不重复叠加偏移
+        if max_w > 0 and max_h > 0 and 0 <= int(x) <= max_w and 0 <= int(y) <= max_h:
+            try:
+                sx, sy, _size = _capture_point_to_screen(int(hwnd), int(x), int(y), max(1, fw), max(1, fh))
+                return int(sx), int(sy)
+            except Exception:
+                pass
+        return int(x), int(y)
+
+    def _record_step_skip(self, reason: str) -> None:
+        """记录当前脚本内因 on_failure=skip 跳过的步骤原因。"""
+        with self._lock:
+            if self._skip_stack:
+                self._skip_stack[-1].append(reason)
+
+    def _handle_step_failure(
+        self,
+        on_failure: str,
+        reason: str,
+        warn_detail: dict[str, Any],
+        *,
+        timed_out: bool = False,
+        log_prefix: str = "",
+    ) -> bool:
+        """统一处理视觉与重试步骤的失败策略（skip_script / skip / abort）。"""
+        policy = (on_failure or "abort").strip().lower()
+        prefix = f"{log_prefix}；" if log_prefix else ""
+        if policy in {"skip_script", "exit_script", "abort_script"}:
+            log_service.warn("SCRIPT", f"⚠️ {reason}，{prefix}按失败策略【跳过本脚本】。", warn_detail)
+            raise SkipScriptException(reason)
+        if policy in {"skip", "continue", "ignore"}:
+            log_service.warn("SCRIPT", f"⚠️ {reason}，{prefix}按失败策略【跳过本动作】继续。", warn_detail)
+            self._record_step_skip(reason)
+            return True
+        if log_prefix:
+            log_service.warn("SCRIPT", f"⚠️ {reason}，{log_prefix}", warn_detail)
+        raise TimeoutError(reason) if timed_out else RuntimeError(reason)
+
+    def _resolve_template_candidates(
+        self,
+        raw_path: str,
+        game: Any | None,
+    ) -> list[Path]:
+        """支持用 | 分隔多个备用模板路径并解析存在的文件。"""
+        parts = [item.strip() for item in (raw_path or "").split("|") if item.strip()]
+        resolved: list[Path] = []
+        for part in parts:
+            candidate_p = _resolve_template_path(part, game=game, profile_registry=self._profile_registry)
+            if candidate_p and candidate_p.is_file():
+                resolved.append(candidate_p)
+        return resolved
+
+    def _execute_find_any(
+        self,
+        params: dict[str, str],
+        game: Any | None,
+        evt: Event,
+        controller: Any,
+    ) -> bool:
+        """文字 OCR 与模板图像联合定位：优先按字点，未命中时用备用模板兜底。"""
+        from gamesight.vision.template import TemplateMatcher
+
+        raw_text = params.get("text", "").strip()
+        raw_path = params.get("path", "").strip()
+        if not raw_text and not raw_path:
+            raise ValueError("find_any 至少需要 text 或 path 参数之一")
+
+        action = params.get("action", "click").strip().lower()
+        anchor = params.get("anchor", "center").strip().lower()
+        offset_x = int(params.get("offset_x", "0") or 0)
+        offset_y = int(params.get("offset_y", "0") or 0)
+        confidence = float(params.get("confidence", "0.85") or 0.85)
+        scale_mode = params.get("scale", "auto").strip().lower()
+        on_failure = params.get("on_failure", "abort").strip().lower()
+        raw_timeout = params.get("timeout_seconds", "").strip()
+        timeout = float(raw_timeout) if (raw_timeout and float(raw_timeout) > 0) else 0.0
+
+        look = self._read_text_step(params, game)[1] if raw_text else None
+        candidates = self._resolve_template_candidates(raw_path, game) if raw_path else []
+        if raw_path and not candidates and not raw_text:
+            return self._handle_step_failure(
+                on_failure,
+                f"素材文件不存在「{raw_path}」",
+                {"template_path": raw_path, "game_id": getattr(game, "id", "") if game else ""},
+            )
+
+        matcher = TemplateMatcher() if candidates else None
+        log_service.info(
+            "SCRIPT",
+            f"联合定位 find_any (文字: {raw_text or '无'}, 模板: {len(candidates)} 个, 超时: {timeout:.1f}s, 失败策略: {on_failure})",
+        )
+
+        start_t = time.monotonic()
+        seen: list[str] = []
+        best_score = 0.0
+        best_name = candidates[0].name if candidates else ""
+        while True:
+            if evt.is_set():
+                return False
+            frame, hwnd_target, frame_origin = self._latest_match_frame()
+
+            if look is not None:
+                hit, lines, _region = look(frame)
+                seen = [line.text for line in lines]
+                if hit is not None:
+                    self._act_on_box(
+                        controller,
+                        action,
+                        hit.box,
+                        anchor,
+                        offset_x,
+                        offset_y,
+                        frame,
+                        hwnd_target,
+                        frame_origin,
+                        f"✅ 联合定位命中文字「{hit.line.text}」(置信度: {hit.line.score:.2f})",
+                        {"text": raw_text, "matched_by": "ocr"},
+                    )
+                    return True
+
+            if matcher is not None and candidates:
+                for cand in candidates:
+                    found = matcher.locate_best(frame, cand, threshold=confidence, scale_mode=scale_mode)
+                    if found.score >= best_score:
+                        best_score = found.score
+                        best_name = cand.name
+                    if found.matched and found.box is not None:
+                        self._act_on_box(
+                            controller,
+                            action,
+                            found.box,
+                            anchor,
+                            offset_x,
+                            offset_y,
+                            frame,
+                            hwnd_target,
+                            frame_origin,
+                            f"✅ 联合定位命中模板「{cand.name}」(相似度: {found.score:.3f}{_scale_note(found.scale, found.method)})",
+                            {"template_name": cand.name, "matched_by": "template"},
+                        )
+                        return True
+
+            if timeout <= 0 or time.monotonic() - start_t >= timeout:
+                break
+            time.sleep(0.3)
+
+        preview = "、".join(f"「{item}」" for item in seen[:12]) or "（没认出任何文字）"
+        reason = f"联合定位未命中（文字「{raw_text or '-'}」，模板「{best_name or '-'}」最高 {best_score:.3f}）"
+        warn_detail = {
+            "text": raw_text,
+            "template_name": best_name,
+            "best_score": round(best_score, 4),
+            "error_screenshot": self._capture_error_snapshot(),
+            "seen_text": seen[:40],
+        }
+        hint = f"画面上认出的: {preview}" if raw_text else ""
+        return self._handle_step_failure(on_failure, reason, warn_detail, timed_out=timeout > 0, log_prefix=hint)
+
+    def _check_goal_state(
+        self,
+        frame: Any,
+        game: Any | None,
+        *,
+        until_text: str,
+        until_region: str,
+        until_match: str,
+        until_candidates: list[Path],
+        until_confidence: float,
+        until_scale: str,
+        until_gone: bool,
+        target_text: str,
+        target_region: str,
+        target_match: str,
+        target_candidates: list[Path],
+        target_confidence: float,
+    ) -> tuple[bool, list[str]]:
+        """检查闭环重试的目标状态是否已经满足。"""
+        from gamesight.vision.ocr import parse_region, text_reader
+        from gamesight.vision.template import TemplateMatcher
+
+        lang = str(getattr(game, "ocr_lang", "") or "")
+        height, width = frame.shape[:2]
+        seen: list[str] = []
+
+        if until_text:
+            area = parse_region(until_region, (width, height))
+            hit, lines = text_reader.find(frame, until_text, match=until_match, region=area, lang=lang)
+            seen = [line.text for line in lines]
+            return (hit is None if until_gone else hit is not None), seen
+
+        if until_candidates:
+            matcher = TemplateMatcher()
+            matched_any = any(
+                matcher.locate_best(frame, cand, threshold=until_confidence, scale_mode=until_scale).matched
+                for cand in until_candidates
+            )
+            return (not matched_any if until_gone else matched_any), seen
+
+        # 未单独指定 until_* 时，若触发目标本身是文字或模板，默认判定其是否已从画面消失（点到消失为止）
+        if target_text:
+            area = parse_region(target_region, (width, height))
+            hit, lines = text_reader.find(frame, target_text, match=target_match, region=area, lang=lang)
+            seen = [line.text for line in lines]
+            return (hit is None if until_gone else hit is not None), seen
+
+        if target_candidates:
+            matcher = TemplateMatcher()
+            matched_any = any(
+                matcher.locate_best(frame, cand, threshold=target_confidence, scale_mode=until_scale).matched
+                for cand in target_candidates
+            )
+            return (not matched_any if until_gone else matched_any), seen
+
+        return False, seen
+
+    def _execute_retry_until(
+        self,
+        params: dict[str, str],
+        game: Any | None,
+        evt: Event,
+        controller: Any,
+    ) -> bool:
+        """闭环重试点击或按键，直到目标文字/模板出现或当前目标消失（首轮先检查幂等）。"""
+        from gamesight.vision.template import TemplateMatcher
+
+        raw_text = params.get("text", "").strip()
+        raw_path = params.get("path", "").strip()
+        scan_code_name = params.get("scan_code", params.get("key", "")).strip()
+        if not raw_text and not raw_path and not scan_code_name:
+            raise ValueError("retry_until 需要至少提供 text、path 或 scan_code 之一")
+
+        until_text = params.get("until_text", "").strip()
+        until_path = params.get("until_path", "").strip()
+        has_explicit_until = bool(until_text or until_path)
+        raw_until_gone = params.get("until_gone", "").strip().lower()
+        until_gone = raw_until_gone in {"true", "1", "yes"} if raw_until_gone else (not has_explicit_until)
+
+        if scan_code_name and not has_explicit_until and not raw_text and not raw_path:
+            raise ValueError("仅按按键时，retry_until 必须提供 until_text 或 until_path 以判断成功状态")
+
+        max_attempts = max(1, int(params.get("max_attempts", params.get("max_iterations", "3")) or 3))
+        interval = max(0.2, float(params.get("interval_seconds", params.get("interval", "1.2")) or 1.2))
+        on_failure = params.get("on_failure", "abort").strip().lower()
+        confidence = float(params.get("confidence", "0.85") or 0.85)
+        until_confidence = float(params.get("until_confidence", str(confidence)) or confidence)
+        scale_mode = params.get("scale", "auto").strip().lower()
+        action = params.get("action", "click").strip().lower()
+        anchor = params.get("anchor", "center").strip().lower()
+        offset_x = int(params.get("offset_x", "0") or 0)
+        offset_y = int(params.get("offset_y", "0") or 0)
+        match = params.get("match", "contains").strip().lower() or "contains"
+        until_match = params.get("until_match", match).strip().lower() or "contains"
+        target_region = params.get("region", "")
+        until_region = params.get("until_region", "")
+
+        target_candidates = self._resolve_template_candidates(raw_path, game) if raw_path else []
+        if raw_path and not target_candidates and not raw_text and not scan_code_name:
+            return self._handle_step_failure(
+                on_failure,
+                f"素材文件不存在「{raw_path}」",
+                {"template_path": raw_path, "game_id": getattr(game, "id", "") if game else ""},
+            )
+        until_candidates = self._resolve_template_candidates(until_path, game) if until_path else []
+        if until_path and not until_candidates:
+            raise FileNotFoundError(f"retry_until 的目标素材不存在: {until_path}")
+
+        look_target = self._read_text_step(params, game)[1] if raw_text else None
+        matcher = TemplateMatcher() if target_candidates else None
+        scancode = _resolve_scancode(scan_code_name) if scan_code_name else 0
+        if scan_code_name and scancode <= 0:
+            raise ValueError(f"retry_until 无法识别按键名: {scan_code_name}")
+
+        def is_done(frame: Any) -> tuple[bool, list[str]]:
+            return self._check_goal_state(
+                frame,
+                game,
+                until_text=until_text,
+                until_region=until_region,
+                until_match=until_match,
+                until_candidates=until_candidates,
+                until_confidence=until_confidence,
+                until_scale=scale_mode,
+                until_gone=until_gone,
+                target_text=raw_text,
+                target_region=target_region,
+                target_match=match,
+                target_candidates=target_candidates,
+                target_confidence=confidence,
+            )
+
+        # 幂等守卫：动作前若已处于目标状态，直接返回成功，避免按 Esc/开关型按钮反而把界面关掉
+        initial_frame, _, _ = self._latest_match_frame()
+        already_ok, last_seen = is_done(initial_frame)
+        if already_ok:
+            log_service.info("SCRIPT", "🔁 retry_until 目标状态已就绪，跳过重复操作直接通过。")
+            return True
+
+        log_service.info(
+            "SCRIPT",
+            f"🔁 闭环重试 retry_until (最多 {max_attempts} 次, 间隔 {interval:.1f}s, "
+            f"目标: {'消失' if until_gone else '出现'} {until_text or until_path or raw_text or raw_path})",
+        )
+
+        for attempt in range(1, max_attempts + 1):
+            if evt.is_set():
+                return False
+
+            frame, hwnd_target, frame_origin = self._latest_match_frame()
+            acted = False
+            if look_target is not None:
+                hit, lines, _ = look_target(frame)
+                last_seen = [line.text for line in lines]
+                if hit is not None:
+                    self._act_on_box(
+                        controller,
+                        action,
+                        hit.box,
+                        anchor,
+                        offset_x,
+                        offset_y,
+                        frame,
+                        hwnd_target,
+                        frame_origin,
+                        f"🔁 第 {attempt}/{max_attempts} 次命中文字「{hit.line.text}」",
+                    )
+                    acted = True
+            if not acted and matcher is not None and target_candidates:
+                for cand in target_candidates:
+                    found = matcher.locate_best(frame, cand, threshold=confidence, scale_mode=scale_mode)
+                    if found.matched and found.box is not None:
+                        self._act_on_box(
+                            controller,
+                            action,
+                            found.box,
+                            anchor,
+                            offset_x,
+                            offset_y,
+                            frame,
+                            hwnd_target,
+                            frame_origin,
+                            f"🔁 第 {attempt}/{max_attempts} 次命中模板「{cand.name}」",
+                        )
+                        acted = True
+                        break
+            if not acted and scancode > 0 and controller:
+                log_service.info("SCRIPT", f"🔁 第 {attempt}/{max_attempts} 次敲击按键: {scan_code_name}")
+                controller.key_down(scancode)
+                time.sleep(0.03)
+                controller.key_up(scancode)
+                acted = True
+
+            # 动作后短轮询等待界面跳转，一旦达成目标立即放行
+            wait_end = time.monotonic() + (interval if acted else min(0.4, interval))
+            time.sleep(min(0.25, max(0.05, wait_end - time.monotonic())))
+            while True:
+                if evt.is_set():
+                    return False
+                check_frame, _, _ = self._latest_match_frame()
+                done, last_seen = is_done(check_frame)
+                if done:
+                    log_service.info("SCRIPT", f"✅ retry_until 在第 {attempt} 次尝试后达成目标状态。")
+                    return True
+                if time.monotonic() >= wait_end:
+                    break
+                time.sleep(0.2)
+
+        goal_desc = until_text or until_path or raw_text or raw_path
+        state_word = "消失" if until_gone else "出现"
+        reason = f"重试 {max_attempts} 次后仍未检测到「{goal_desc}」{state_word}"
+        preview = "、".join(f"「{item}」" for item in last_seen[:12]) if last_seen else ""
+        warn_detail = {
+            "until_text": until_text,
+            "until_path": until_path,
+            "error_screenshot": self._capture_error_snapshot(),
+            "seen_text": last_seen[:40],
+        }
+        return self._handle_step_failure(
+            on_failure,
+            reason,
+            warn_detail,
+            timed_out=True,
+            log_prefix=f"画面上认出的: {preview}" if preview else "",
+        )
+
     def _read_text_step(self, params: dict[str, str], game: Any | None):
         """Shared parsing for find_text / if_text: returns a function frame -> (hit, lines, region)."""
         from gamesight.vision.ocr import parse_region, text_reader
@@ -985,11 +1640,44 @@ class ScriptRunner:
             game_title = getattr(game, "name", "")
             input_hwnd = _find_window_by_process(process_name, game_title)
             if input_hwnd:
+                if self._should_use_virtual_display(game):
+                    try:
+                        self._ensure_window_on_virtual_display(input_hwnd, game, ensure_vdd=True)
+                    except Exception as error:
+                        log_service.debug("CAPTURE", f"自动移至虚拟屏略过: {error}")
                 _ensure_input_access(input_hwnd)
                 _bring_to_foreground(input_hwnd)
                 time.sleep(0.05)
 
-        if kind == "foreground_window":
+        if kind == "move_to_monitor":
+            proc_name = params.get("process_name", "").strip()
+            if not proc_name and game and getattr(game, "process_name", None):
+                proc_name = game.process_name
+            game_title = getattr(game, "name", "") if game else ""
+            hwnd = (
+                _find_window_by_process(proc_name, game_title)
+                if (proc_name or game_title)
+                else (int(ctypes.windll.user32.GetForegroundWindow() or 0) if sys.platform == "win32" else None)
+            )
+            if not hwnd:
+                raise RuntimeError(f"未找到可移屏的目标窗口「{proc_name or game_title or '前台窗口'}」")
+            raw_index = params.get("monitor_index", "").strip()
+            mon_index = int(raw_index) if raw_index else None
+            dev_name = params.get("device_name", "").strip()
+            hide_taskbar = params.get("hide_from_taskbar", "true").strip().lower() in {"true", "1", "yes"}
+            ensure_vdd = params.get("ensure_vdd", "false").strip().lower() in {"true", "1", "yes"}
+            self._ensure_window_on_virtual_display(
+                hwnd,
+                game,
+                monitor_index=mon_index,
+                device_name=dev_name,
+                hide_from_taskbar=hide_taskbar,
+                ensure_vdd=ensure_vdd,
+            )
+            self._sync_capture_and_overlay(hwnd, proc_name, game)
+            return True
+
+        elif kind == "foreground_window":
             proc_name = params.get("process_name", "").strip()
             if not proc_name and game and getattr(game, "process_name", None):
                 proc_name = game.process_name
@@ -997,6 +1685,11 @@ class ScriptRunner:
             if proc_name or game_title:
                 hwnd = _find_window_by_process(proc_name, game_title)
                 if hwnd:
+                    if self._should_use_virtual_display(game):
+                        try:
+                            self._ensure_window_on_virtual_display(hwnd, game, ensure_vdd=True)
+                        except Exception as error:
+                            log_service.warn("CAPTURE", f"🖥️ 自动移至虚拟屏略过: {error}")
                     _bring_to_foreground(hwnd)
                     self._sync_capture_and_overlay(hwnd, proc_name, game)
                     log_service.info("SCRIPT", f"已定位并聚焦所属游戏窗口: [{hwnd}] (进程: {proc_name})")
@@ -1158,44 +1851,7 @@ class ScriptRunner:
 
             log_service.info("SCRIPT", f"🛑 正在关闭/终止目标进程「{proc_name}」(强制: {force}, 进程树: {tree})...")
 
-            killed_any = False
-            # 1. Windows taskkill 原生命令行关闭
-            if sys.platform == "win32":
-                import subprocess
-
-                try:
-                    args = ["taskkill"]
-                    if force:
-                        args.append("/F")
-                    if tree:
-                        args.append("/T")
-                    target_img = proc_name if proc_name.lower().endswith(".exe") else f"{proc_name}.exe"
-                    args.extend(["/IM", target_img])
-                    res = subprocess.run(args, capture_output=True, text=True, timeout=5.0)
-                    if res.returncode == 0:
-                        killed_any = True
-                        log_service.info("SCRIPT", f"✅ taskkill 已成功终止进程「{proc_name}」")
-                except Exception as e:
-                    log_service.debug("SCRIPT", f"taskkill 调用略过: {e}")
-
-            # 2. psutil 兜底遍历关闭
-            try:
-                import psutil
-
-                target_clean = proc_name.lower().replace(".exe", "")
-                for p in psutil.process_iter(["pid", "name"]):
-                    try:
-                        p_name = (p.info.get("name") or "").lower()
-                        if target_clean in p_name:
-                            if force:
-                                p.kill()
-                            else:
-                                p.terminate()
-                            killed_any = True
-                    except (psutil.NoSuchProcess, psutil.AccessDenied):
-                        pass
-            except Exception as e:
-                log_service.debug("SCRIPT", f"psutil 关闭进程略过: {e}")
+            killed_any = terminate_process_by_name(proc_name, force=force, tree=tree)
 
             # 如果关闭的是当前正在捕获的窗口，自动重置捕获与 HUD 状态
             with self._lock:
@@ -1210,6 +1866,12 @@ class ScriptRunner:
                 log_service.info("SCRIPT", f"✅ 已成功关闭进程「{proc_name}」")
             else:
                 log_service.info("SCRIPT", f"目标进程「{proc_name}」当前未在运行或已安全退出。")
+            try:
+                from gamesight.vdd import parsec_vdd_manager
+
+                parsec_vdd_manager.reconcile_managed_windows()
+            except Exception as error:
+                log_service.debug("CAPTURE", f"关闭进程后回收虚拟屏检查略过: {error}")
             return True
 
         elif kind == "close_window":
@@ -1275,9 +1937,13 @@ class ScriptRunner:
             x = int(params.get("x", "0"))
             y = int(params.get("y", "0"))
             btn = params.get("button", "left")
-            log_service.info("SCRIPT", f"点击坐标: ({x}, {y}) 键: {btn}")
+            sx, sy = self._resolve_screen_point(x, y, game)
+            if (sx, sy) != (x, y):
+                log_service.info("SCRIPT", f"点击坐标: 帧({x}, {y}) -> 桌面({sx}, {sy}) 键: {btn}")
+            else:
+                log_service.info("SCRIPT", f"点击坐标: ({sx}, {sy}) 键: {btn}")
             if controller:
-                controller.move_to(x, y)
+                controller.move_to(sx, sy)
                 time.sleep(0.06)
                 controller.mouse_down(btn)
                 time.sleep(0.08)
@@ -1287,8 +1953,42 @@ class ScriptRunner:
         elif kind == "input_move":
             x = int(params.get("x", "0"))
             y = int(params.get("y", "0"))
+            sx, sy = self._resolve_screen_point(x, y, game)
             if controller:
-                controller.move_to(x, y)
+                controller.move_to(sx, sy)
+            return True
+
+        elif kind == "input_move_rel":
+            dx = int(params.get("dx", "0"))
+            dy = int(params.get("dy", "0"))
+            steps = max(1, int(params.get("steps", "1") or 1))
+            interval = max(0.0, float(params.get("interval_seconds", "0.01") or 0.01))
+            if controller:
+                move_rel = getattr(controller, "move_relative", None)
+                if not callable(move_rel):
+                    raise NotImplementedError("当前输入控制器不支持相对鼠标位移 move_relative")
+                move_rel(dx, dy, steps=steps, interval_seconds=interval)
+            return True
+
+        elif kind == "hold_key":
+            raw_code = params.get("scan_code", params.get("key", "0"))
+            sc = _resolve_scancode(raw_code)
+            secs = max(0.0, float(params.get("seconds", "0.5") or 0.5))
+            if sc <= 0:
+                raise ValueError(f"hold_key 无法识别按键名: {raw_code}")
+            log_service.info("SCRIPT", f"长按按键: {raw_code} ({secs:.2f} 秒)")
+            if controller:
+                self._track_key_down(sc, controller)
+                try:
+                    end_t = time.monotonic() + secs
+                    while time.monotonic() < end_t:
+                        if not self._wait_if_paused(evt):
+                            return False
+                        if evt.is_set():
+                            return False
+                        time.sleep(min(0.05, max(0.001, end_t - time.monotonic())))
+                finally:
+                    self._track_key_up(sc, controller)
             return True
 
         elif kind == "input_mouse_down":
@@ -1341,6 +2041,7 @@ class ScriptRunner:
                     raise SkipScriptException(f"素材文件不存在「{raw_path}」")
                 if on_failure in {"skip", "continue", "ignore"}:
                     log_service.warn("SCRIPT", f"⚠️ 图像素材不存在「{raw_path}」，按失败策略【跳过】继续执行后续步骤。")
+                    self._record_step_skip(f"素材文件不存在「{raw_path}」")
                     return True
                 raise FileNotFoundError(f"图像素材文件不存在: {raw_path}")
 
@@ -1440,6 +2141,7 @@ class ScriptRunner:
                                 f"⚠️ 在 {timeout:.1f} 秒内未匹配到素材「{candidate_p.name}」(最高相似度 {best_score:.3f} < {confidence:.2f})，按失败策略【跳过本动作】继续执行后续步骤。",
                                 warn_detail,
                             )
+                            self._record_step_skip(f"找图超时「{candidate_p.name}」({best_score:.3f} < {confidence:.2f})")
                             return True
                         raise TimeoutError(f"在 {timeout:.1f} 秒内未能在画面中匹配到素材「{candidate_p.name}」（最高相似度: {best_score:.3f} < {confidence:.2f}）")
                     time.sleep(0.3)
@@ -1467,6 +2169,7 @@ class ScriptRunner:
                             f"⚠️ 画面中未匹配到素材「{candidate_p.name}」(最高相似度 {best_score:.3f} < {confidence:.2f})，按失败策略【跳过本动作】继续执行后续步骤。",
                             warn_detail,
                         )
+                        self._record_step_skip(f"未匹配到素材「{candidate_p.name}」({best_score:.3f} < {confidence:.2f})")
                         return True
                     raise RuntimeError(f"画面中未匹配到素材「{candidate_p.name}」（最高相似度: {best_score:.3f} < {confidence:.2f}）")
 
@@ -1525,9 +2228,16 @@ class ScriptRunner:
                 raise SkipScriptException(reason)
             if on_failure in {"skip", "continue", "ignore"}:
                 log_service.warn("SCRIPT", f"⚠️ {reason}，画面上认出的: {preview}；按失败策略【跳过本动作】继续。", warn_detail)
+                self._record_step_skip(reason)
                 return True
             log_service.warn("SCRIPT", f"⚠️ {reason}，画面上认出的: {preview}", warn_detail)
             raise TimeoutError(reason) if timeout > 0 else RuntimeError(reason)
+
+        elif kind == "find_any":
+            return self._execute_find_any(params, game, evt, controller)
+
+        elif kind == "retry_until":
+            return self._execute_retry_until(params, game, evt, controller)
 
         elif kind in {"if_text", "if_not_text"}:
             timeout = max(0.0, float(params.get("timeout", "0") or 0))
@@ -1802,9 +2512,17 @@ class ScriptRunner:
         self,
         step_expr: str,
         game: Any | None = None,
+        *,
+        snap_back: bool | None = None,
     ) -> bool:
         resolved_game = _resolve_game_for_script(ScriptProfile("", "", ""), game, self._profile_registry) if game is None else game
         evt = Event()
+        use_snap_back = self._snap_back if snap_back is None else bool(snap_back)
+        kind, _ = _parse_step_expression(step_expr)
+        work_hwnd: int | None = None
+        work_pos: tuple[int, int] | None = None
+        if use_snap_back and kind in _INPUT_STEP_KINDS:
+            work_hwnd, work_pos = self._capture_work_focus(resolved_game)
         log_service.info("SCRIPT", f"🛠️ 运行本步动作: {step_expr}")
         try:
             return self.execute_step(step_expr, game=resolved_game, stop_event=evt, depth=0)
@@ -1816,9 +2534,20 @@ class ScriptRunner:
                 detail["error_screenshot"] = screenshot
             log_service.error("SCRIPT", f"单步运行失败: {err_text}", detail)
             raise e
+        finally:
+            if use_snap_back and kind in _INPUT_STEP_KINDS:
+                self._restore_work_focus(work_hwnd, work_pos)
 
-    def _record_outcome(self, script: ScriptProfile, outcome: str, *, step_index: int | None = None,
-                        step: str = "", reason: str = "") -> None:
+    def _record_outcome(
+        self,
+        script: ScriptProfile,
+        outcome: str,
+        *,
+        step_index: int | None = None,
+        step: str = "",
+        reason: str = "",
+        skipped_reasons: list[str] | None = None,
+    ) -> None:
         entry: dict[str, Any] = {"script_id": script.id, "name": script.name, "outcome": outcome}
         if step_index is not None:
             entry["step_index"] = step_index
@@ -1826,6 +2555,9 @@ class ScriptRunner:
             entry["step"] = step
         if reason:
             entry["reason"] = reason
+        if skipped_reasons:
+            entry["skipped_steps"] = len(skipped_reasons)
+            entry["skipped_reasons"] = list(skipped_reasons[:10])
         with self._lock:
             self._current_status.script_outcomes.append(entry)
 
@@ -1835,13 +2567,20 @@ class ScriptRunner:
         game: Any | None = None,
         stop_event: Event | None = None,
         parent_task: TaskProfile | None = None,
+        *,
+        snap_back: bool | None = None,
     ) -> bool:
         resolved_game = _resolve_game_for_script(script, game, self._profile_registry)
         game_desc = f" (所属游戏: {resolved_game.name})" if resolved_game else ""
         evt = stop_event or self._stop_event
+        use_snap_back = self._snap_back if snap_back is None else bool(snap_back)
+        work_hwnd: int | None = None
+        work_pos: tuple[int, int] | None = None
         if parent_task is None:
             evt.clear()
             self._pause_event.set()
+            if use_snap_back:
+                work_hwnd, work_pos = self._capture_work_focus(resolved_game)
 
         if parent_task is None:
             with self._lock:
@@ -1854,6 +2593,7 @@ class ScriptRunner:
                     current_step_index=0,
                     status="running",
                     started_at=time.time(),
+                    snap_back=use_snap_back,
                 )
 
         skipped: tuple[int, str, str] | None = None
@@ -1869,92 +2609,124 @@ class ScriptRunner:
         if self._overlay:
             self._overlay.write(f"正在执行: {script.name}")
 
-        for idx, step_expr in enumerate(script.steps, 1):
-            if not self._wait_if_paused(evt):
-                break
-            if evt.is_set():
-                with self._lock:
-                    self._current_status.is_running = False
-                    self._current_status.status = "stopped"
-                    self._current_status.error_message = "执行已被用户手动中止。"
-                    self._current_status.elapsed_seconds = round(time.time() - self._current_status.started_at, 1)
-                self._release_held_inputs()
-                log_service.warn("SCRIPT", f"脚本「{script.name}」已由用户中止。")
-                self._record_outcome(script, "stopped", step_index=idx, step=step_expr)
-                return False
+        with self._lock:
+            self._skip_stack.append([])
+        try:
+            for idx, step_expr in enumerate(script.steps, 1):
+                if not self._wait_if_paused(evt):
+                    break
+                if evt.is_set():
+                    with self._lock:
+                        self._current_status.is_running = False
+                        self._current_status.status = "stopped"
+                        self._current_status.error_message = "执行已被用户手动中止。"
+                        self._current_status.elapsed_seconds = round(time.time() - self._current_status.started_at, 1)
+                    self._release_held_inputs()
+                    log_service.warn("SCRIPT", f"脚本「{script.name}」已由用户中止。")
+                    self._record_outcome(script, "stopped", step_index=idx, step=step_expr)
+                    return False
 
-            with self._lock:
-                if parent_task is None:
-                    self._current_status.current_step_index = idx
-                    self._current_status.current_step_expr = step_expr
-                    self._current_status.current_step_hint = _get_step_hint(step_expr)
-                else:
-                    self._current_status.current_step_hint = f"执行脚本「{script.name}」({idx}/{len(script.steps)}) - {_get_step_hint(step_expr)}"
-                    self._current_status.current_step_expr = step_expr
-                self._current_status.elapsed_seconds = round(time.time() - self._current_status.started_at, 1)
-
-            log_service.debug("SCRIPT", f"[{idx:02d}/{len(script.steps):02d}] {step_expr}")
-            try:
-                self.execute_step(step_expr, game=resolved_game, stop_event=evt)
-            except SkipScriptException as sse:
-                self._release_held_inputs()
-                log_service.info("SCRIPT", f"⏩ 脚本「{script.name}」在步骤 [{idx}] 触发失败策略【跳过本脚本】: {sse.reason}")
-                if self._overlay:
-                    self._overlay.write(f"跳过脚本: {script.name}")
-                skipped = (idx, step_expr, sse.reason)
-                break
-            except Exception as e:
-                self._release_held_inputs()
-                err_text = str(e)
-                screenshot = _capture_error_snapshot(self._capture_manager)
                 with self._lock:
-                    self._current_status.is_running = False
-                    self._current_status.status = "failed"
                     if parent_task is None:
-                        self._current_status.failed_step_index = idx
-                        self._current_status.failed_step_expr = step_expr
+                        self._current_status.current_step_index = idx
+                        self._current_status.current_step_expr = step_expr
+                        self._current_status.current_step_hint = _get_step_hint(step_expr)
                     else:
-                        self._current_status.failed_step_index = self._current_status.current_step_index
-                        self._current_status.failed_step_expr = f"[{script.id}] {script.name}: {step_expr}"
-                    self._current_status.error_message = err_text
-                    self._current_status.error_screenshot = screenshot
+                        self._current_status.current_step_hint = f"执行脚本「{script.name}」({idx}/{len(script.steps)}) - {_get_step_hint(step_expr)}"
+                        self._current_status.current_step_expr = step_expr
                     self._current_status.elapsed_seconds = round(time.time() - self._current_status.started_at, 1)
-                
-                detail: dict[str, Any] = {"step": step_expr, "error": err_text}
-                if screenshot:
-                    detail["error_screenshot"] = screenshot
-                log_service.error("SCRIPT", f"步骤 [{idx}] 执行失败: {err_text}", detail)
-                self._record_outcome(script, "failed", step_index=idx, step=step_expr, reason=err_text)
-                if self._overlay:
-                    self._overlay.write(f"执行中断: {script.name}")
-                return False
 
-        self._release_held_inputs()
-        if parent_task is None:
+                log_service.debug("SCRIPT", f"[{idx:02d}/{len(script.steps):02d}] {step_expr}")
+                step_kind, _ = _parse_step_expression(step_expr)
+                try:
+                    self.execute_step(step_expr, game=resolved_game, stop_event=evt)
+                except SkipScriptException as sse:
+                    self._release_held_inputs()
+                    log_service.info("SCRIPT", f"⏩ 脚本「{script.name}」在步骤 [{idx}] 触发失败策略【跳过本脚本】: {sse.reason}")
+                    if self._overlay:
+                        self._overlay.write(f"跳过脚本: {script.name}")
+                    skipped = (idx, step_expr, sse.reason)
+                    break
+                except Exception as e:
+                    self._release_held_inputs()
+                    err_text = str(e)
+                    screenshot = _capture_error_snapshot(self._capture_manager)
+                    with self._lock:
+                        self._current_status.is_running = False
+                        self._current_status.status = "failed"
+                        if parent_task is None:
+                            self._current_status.failed_step_index = idx
+                            self._current_status.failed_step_expr = step_expr
+                        else:
+                            self._current_status.failed_step_index = self._current_status.current_step_index
+                            self._current_status.failed_step_expr = f"[{script.id}] {script.name}: {step_expr}"
+                        self._current_status.error_message = err_text
+                        self._current_status.error_screenshot = screenshot
+                        self._current_status.elapsed_seconds = round(time.time() - self._current_status.started_at, 1)
+
+                    detail: dict[str, Any] = {"step": step_expr, "error": err_text}
+                    if screenshot:
+                        detail["error_screenshot"] = screenshot
+                    log_service.error("SCRIPT", f"步骤 [{idx}] 执行失败: {err_text}", detail)
+                    self._record_outcome(script, "failed", step_index=idx, step=step_expr, reason=err_text)
+                    if self._overlay:
+                        self._overlay.write(f"执行中断: {script.name}")
+                    return False
+                if use_snap_back and step_kind in _INPUT_STEP_KINDS:
+                    with self._lock:
+                        holding = bool(self._held_scan_codes or self._held_mouse_buttons)
+                    if not holding:
+                        target_hwnd = work_hwnd if parent_task is None else self._last_work_hwnd
+                        target_pos = work_pos if parent_task is None else self._last_work_pos
+                        self._restore_work_focus(target_hwnd, target_pos)
+
+            self._release_held_inputs()
+            if parent_task is None:
+                with self._lock:
+                    self._current_status.is_running = False
+                    self._current_status.status = "completed"
+                    self._current_status.elapsed_seconds = round(time.time() - self._current_status.started_at, 1)
+
             with self._lock:
-                self._current_status.is_running = False
-                self._current_status.status = "completed"
-                self._current_status.elapsed_seconds = round(time.time() - self._current_status.started_at, 1)
-
-        if skipped is not None:
-            self._record_outcome(script, "skipped", step_index=skipped[0], step=skipped[1], reason=skipped[2])
-            log_service.warn("SCRIPT", f"====== 脚本「{script.name}」在步骤 [{skipped[0]}] 提前结束（跳过），后面的动作没有执行 ======")
-        else:
-            self._record_outcome(script, "completed")
-            log_service.info("SCRIPT", f"====== 脚本「{script.name}」全部动作执行完成 ======")
-        if self._overlay:
-            self._overlay.write(f"{'已跳过' if skipped else '已完成'}: {script.name}")
-        return True
+                step_skips = list(self._skip_stack[-1]) if self._skip_stack else []
+            if skipped is not None:
+                self._record_outcome(
+                    script,
+                    "skipped",
+                    step_index=skipped[0],
+                    step=skipped[1],
+                    reason=skipped[2],
+                    skipped_reasons=step_skips,
+                )
+                log_service.warn("SCRIPT", f"====== 脚本「{script.name}」在步骤 [{skipped[0]}] 提前结束（跳过），后面的动作没有执行 ======")
+            else:
+                self._record_outcome(script, "completed", skipped_reasons=step_skips)
+                if step_skips:
+                    log_service.warn("SCRIPT", f"====== 脚本「{script.name}」执行到底，但中间跳过了 {len(step_skips)} 个未命中的步骤 ======")
+                else:
+                    log_service.info("SCRIPT", f"====== 脚本「{script.name}」全部动作执行完成 ======")
+            if self._overlay:
+                self._overlay.write(f"{'已跳过' if skipped else '已完成'}: {script.name}")
+            return True
+        finally:
+            if use_snap_back and parent_task is None:
+                self._restore_work_focus(work_hwnd, work_pos)
+            with self._lock:
+                if self._skip_stack:
+                    self._skip_stack.pop()
 
     def run_task(
         self,
         task: TaskProfile,
         scripts_map: dict[str, ScriptProfile],
         stop_event: Event | None = None,
+        *,
+        snap_back: bool | None = None,
     ) -> bool:
         evt = stop_event or self._stop_event
         evt.clear()
         self._pause_event.set()
+        use_snap_back = self._snap_back if snap_back is None else bool(snap_back)
         active_items = [item for item in task.scripts if (item.get("enabled", True) if isinstance(item, dict) else True)]
 
         with self._lock:
@@ -1967,6 +2739,7 @@ class ScriptRunner:
                 current_step_index=0,
                 status="running",
                 started_at=time.time(),
+                snap_back=use_snap_back,
             )
 
         log_service.info("TASK", f"====== 开始执行任务流水线「{task.name}」({len(task.scripts)} 个步骤) ======")
@@ -1985,52 +2758,61 @@ class ScriptRunner:
             except Exception:
                 pass
 
-        step_counter = 0
-        for idx, item in enumerate(task.scripts, 1):
-            if evt.is_set():
-                with self._lock:
-                    self._current_status.is_running = False
-                    self._current_status.status = "stopped"
-                    self._current_status.error_message = "执行已被用户手动中止。"
-                    self._current_status.elapsed_seconds = round(time.time() - self._current_status.started_at, 1)
-                log_service.warn("TASK", f"任务「{task.name}」已中止。")
-                return False
-            script_id = item.get("script_id") if isinstance(item, dict) else str(item)
-            enabled = item.get("enabled", True) if isinstance(item, dict) else True
-            if not enabled:
-                log_service.info("TASK", f"流水线步骤 [{idx:02d}] 已跳过: {script_id}")
-                continue
-            script = scripts_map.get(script_id)
-            if not script:
-                log_service.warn("TASK", f"流水线步骤 [{idx:02d}] 引用了不存在的脚本: {script_id}")
-                continue
+        work_hwnd: int | None = None
+        work_pos: tuple[int, int] | None = None
+        if use_snap_back:
+            work_hwnd, work_pos = self._capture_work_focus(game)
 
-            step_counter += 1
+        try:
+            step_counter = 0
+            for idx, item in enumerate(task.scripts, 1):
+                if evt.is_set():
+                    with self._lock:
+                        self._current_status.is_running = False
+                        self._current_status.status = "stopped"
+                        self._current_status.error_message = "执行已被用户手动中止。"
+                        self._current_status.elapsed_seconds = round(time.time() - self._current_status.started_at, 1)
+                    log_service.warn("TASK", f"任务「{task.name}」已中止。")
+                    return False
+                script_id = item.get("script_id") if isinstance(item, dict) else str(item)
+                enabled = item.get("enabled", True) if isinstance(item, dict) else True
+                if not enabled:
+                    log_service.info("TASK", f"流水线步骤 [{idx:02d}] 已跳过: {script_id}")
+                    continue
+                script = scripts_map.get(script_id)
+                if not script:
+                    log_service.warn("TASK", f"流水线步骤 [{idx:02d}] 引用了不存在的脚本: {script_id}")
+                    continue
+
+                step_counter += 1
+                with self._lock:
+                    self._current_status.current_step_index = step_counter
+                    self._current_status.current_step_hint = f"执行脚本「{script.name}」"
+                    self._current_status.current_step_expr = script.id
+                    self._current_status.elapsed_seconds = round(time.time() - self._current_status.started_at, 1)
+
+                success = self.run_script(script, game=game, stop_event=evt, parent_task=task, snap_back=use_snap_back)
+                if not success:
+                    log_service.error("TASK", f"任务流水线「{task.name}」在步骤 [{idx}] 失败并终止。")
+                    return False
+
             with self._lock:
-                self._current_status.current_step_index = step_counter
-                self._current_status.current_step_hint = f"执行脚本「{script.name}」"
-                self._current_status.current_step_expr = script.id
+                self._current_status.is_running = False
+                self._current_status.status = "completed"
                 self._current_status.elapsed_seconds = round(time.time() - self._current_status.started_at, 1)
 
-            success = self.run_script(script, game=game, stop_event=evt, parent_task=task)
-            if not success:
-                log_service.error("TASK", f"任务流水线「{task.name}」在步骤 [{idx}] 失败并终止。")
-                return False
-
-        with self._lock:
-            self._current_status.is_running = False
-            self._current_status.status = "completed"
-            self._current_status.elapsed_seconds = round(time.time() - self._current_status.started_at, 1)
-
-        with self._lock:
-            skipped_names = [item["name"] for item in self._current_status.script_outcomes if item.get("outcome") == "skipped"]
-        if skipped_names:
-            log_service.warn(
-                "TASK",
-                f"====== 任务流水线「{task.name}」跑完了，但有 {len(skipped_names)} 个脚本中途跳过: {'、'.join(skipped_names)} ======",
-            )
-        else:
-            log_service.info("TASK", f"====== 任务流水线「{task.name}」全部步骤执行成功 ======")
-        if self._overlay:
-            self._overlay.write(f"任务完成: {task.name}")
-        return True
+            with self._lock:
+                skipped_names = [item["name"] for item in self._current_status.script_outcomes if item.get("outcome") == "skipped"]
+            if skipped_names:
+                log_service.warn(
+                    "TASK",
+                    f"====== 任务流水线「{task.name}」跑完了，但有 {len(skipped_names)} 个脚本中途跳过: {'、'.join(skipped_names)} ======",
+                )
+            else:
+                log_service.info("TASK", f"====== 任务流水线「{task.name}」全部步骤执行成功 ======")
+            if self._overlay:
+                self._overlay.write(f"任务完成: {task.name}")
+            return True
+        finally:
+            if use_snap_back:
+                self._restore_work_focus(work_hwnd, work_pos)

@@ -1,0 +1,787 @@
+"""独立开源 Parsec 虚拟显示器驱动（parsec-vdd）的一键安装与 IOCTL 管理。
+
+直接通过 Windows DeviceIoControl 控制 WHQL 签名的 ``Root\\Parsec\\VDA`` 驱动，
+无需安装完整 Parsec 客户端，也不会触碰 Sunshine 的 ``Zako Display Adapter``。
+驱动在最后一次心跳（ping）停止约 1 秒后自动拔除虚拟屏，因此由本模块维护
+后台心跳线程并在退出时优雅清理。
+"""
+
+from __future__ import annotations
+
+from collections.abc import Callable
+import ctypes
+from ctypes import wintypes
+from dataclasses import dataclass
+import os
+from pathlib import Path
+import subprocess
+import sys
+from threading import Event, RLock, Thread
+import time
+from urllib.request import Request, urlopen
+
+from gamesight.core.logging_service import log_service
+from gamesight.storage import app_paths
+from gamesight.windowing import MonitorInfo, list_monitors, parse_size, release_cursor_clip
+
+# 官方签名的 Parsec Virtual Display Driver 0.45 独立安装程序
+PARSEC_VDD_DRIVER_URL = "https://builds.parsec.app/vdd/parsec-vdd-0.45.0.0.exe"
+PARSEC_VDD_FILENAME = "parsec-vdd-0.45.0.0.exe"
+PARSEC_VDD_RELEASES_URL = "https://github.com/nomi-san/parsec-vdd/releases"
+
+# {00b41627-04c4-429e-a26e-0265cf50c8fa} (来自 nomi-san/parsec-vdd core/parsec-vdd.h)
+_VDD_ADAPTER_GUID_BYTES = bytes.fromhex("2716b400c4049e42a26e0265cf50c8fa")
+_VDD_IOCTL_ADD = 0x0022E004
+_VDD_IOCTL_REMOVE = 0x0022A008
+_VDD_IOCTL_UPDATE = 0x0022A00C
+_VDD_IOCTL_VERSION = 0x0022E010
+_VDD_MAX_DISPLAYS = 8
+_HEARTBEAT_INTERVAL_SECONDS = 0.08
+_WATCHDOG_INTERVAL_SECONDS = 0.8
+_PROCESS_QUERY_LIMITED_INFORMATION = 0x1000
+_STILL_ACTIVE = 259
+
+
+@dataclass(frozen=True, slots=True)
+class ManagedVddWindow:
+    """记录被 GameSight 移入/托管在独立虚拟屏上的窗口与所属进程。"""
+
+    hwnd: int
+    pid: int | None
+    process_name: str = ""
+    device_name: str = ""
+
+    def json(self) -> dict[str, object]:
+        return {
+            "hwnd": self.hwnd,
+            "pid": self.pid,
+            "process_name": self.process_name,
+            "device_name": self.device_name,
+        }
+
+
+def _get_window_pid(hwnd: int) -> int | None:
+    if sys.platform != "win32" or not hwnd:
+        return None
+    pid = wintypes.DWORD(0)
+    ctypes.windll.user32.GetWindowThreadProcessId(int(hwnd), ctypes.byref(pid))
+    return int(pid.value) or None
+
+
+def _is_window_alive(hwnd: int) -> bool:
+    if sys.platform != "win32" or not hwnd:
+        return False
+    return bool(ctypes.windll.user32.IsWindow(int(hwnd)))
+
+
+def _is_process_alive(pid: int | None) -> bool:
+    if sys.platform != "win32" or not pid:
+        return False
+    kernel32 = ctypes.windll.kernel32
+    handle = kernel32.OpenProcess(_PROCESS_QUERY_LIMITED_INFORMATION, False, int(pid))
+    if not handle:
+        # 部分跨权限或短暂句柄无法打开时，交由 _is_window_alive 兜底判定，避免误拆正在运行的窗口
+        return True
+    try:
+        exit_code = wintypes.DWORD(0)
+        if not kernel32.GetExitCodeProcess(handle, ctypes.byref(exit_code)):
+            return True
+        return int(exit_code.value) == _STILL_ACTIVE
+    finally:
+        kernel32.CloseHandle(handle)
+
+
+def _release_cursor_on_teardown() -> None:
+    try:
+        release_cursor_clip()
+    except Exception as error:
+        log_service.debug("CAPTURE", f"卸载虚拟屏后解除锁鼠略过: {error}")
+
+
+class _Guid(ctypes.Structure):
+    _fields_ = [
+        ("Data1", wintypes.DWORD),
+        ("Data2", wintypes.WORD),
+        ("Data3", wintypes.WORD),
+        ("Data4", ctypes.c_ubyte * 8),
+    ]
+
+
+class _Overlapped(ctypes.Structure):
+    _fields_ = [
+        ("Internal", ctypes.c_void_p),
+        ("InternalHigh", ctypes.c_void_p),
+        ("Offset", wintypes.DWORD),
+        ("OffsetHigh", wintypes.DWORD),
+        ("hEvent", wintypes.HANDLE),
+    ]
+
+
+class _Point(ctypes.Structure):
+    _fields_ = [("x", wintypes.LONG), ("y", wintypes.LONG)]
+
+
+class _DevModePrinter(ctypes.Structure):
+    _fields_ = [
+        ("dmOrientation", ctypes.c_short),
+        ("dmPaperSize", ctypes.c_short),
+        ("dmPaperLength", ctypes.c_short),
+        ("dmPaperWidth", ctypes.c_short),
+        ("dmScale", ctypes.c_short),
+        ("dmCopies", ctypes.c_short),
+        ("dmDefaultSource", ctypes.c_short),
+        ("dmPrintQuality", ctypes.c_short),
+    ]
+
+
+class _DevModeDisplay(ctypes.Structure):
+    _fields_ = [
+        ("dmPosition", _Point),
+        ("dmDisplayOrientation", wintypes.DWORD),
+        ("dmDisplayFixedOutput", wintypes.DWORD),
+    ]
+
+
+class _DevModeUnion(ctypes.Union):
+    _fields_ = [("s1", _DevModePrinter), ("s2", _DevModeDisplay)]
+
+
+class _DevModeW(ctypes.Structure):
+    _anonymous_ = ("u1",)
+    _fields_ = [
+        ("dmDeviceName", wintypes.WCHAR * 32),
+        ("dmSpecVersion", wintypes.WORD),
+        ("dmDriverVersion", wintypes.WORD),
+        ("dmSize", wintypes.WORD),
+        ("dmDriverExtra", wintypes.WORD),
+        ("dmFields", wintypes.DWORD),
+        ("u1", _DevModeUnion),
+        ("dmColor", ctypes.c_short),
+        ("dmDuplex", ctypes.c_short),
+        ("dmYResolution", ctypes.c_short),
+        ("dmTTOption", ctypes.c_short),
+        ("dmCollate", ctypes.c_short),
+        ("dmFormName", wintypes.WCHAR * 32),
+        ("dmLogPixels", wintypes.WORD),
+        ("dmBitsPerPel", wintypes.DWORD),
+        ("dmPelsWidth", wintypes.DWORD),
+        ("dmPelsHeight", wintypes.DWORD),
+        ("dmDisplayFlags", wintypes.DWORD),
+        ("dmDisplayFrequency", wintypes.DWORD),
+        ("dmICMMethod", wintypes.DWORD),
+        ("dmICMIntent", wintypes.DWORD),
+        ("dmMediaType", wintypes.DWORD),
+        ("dmDitherType", wintypes.DWORD),
+        ("dmReserved1", wintypes.DWORD),
+        ("dmReserved2", wintypes.DWORD),
+        ("dmPanningWidth", wintypes.DWORD),
+        ("dmPanningHeight", wintypes.DWORD),
+    ]
+
+
+def _parsec_vdd_guid() -> _Guid:
+    return _Guid.from_buffer_copy(_VDD_ADAPTER_GUID_BYTES)
+
+
+def find_parsec_vdd_device_paths() -> list[str]:
+    """枚举当前系统上已就绪的 Parsec Virtual Display Adapter 设备接口路径。"""
+    if sys.platform != "win32":
+        return []
+    cfgmgr32 = ctypes.windll.cfgmgr32
+    guid = _parsec_vdd_guid()
+    buf_len = wintypes.DWORD(0)
+    res = cfgmgr32.CM_Get_Device_Interface_List_SizeW(ctypes.byref(buf_len), ctypes.byref(guid), None, 0)
+    if res != 0 or buf_len.value <= 1:
+        return []
+    buf = ctypes.create_unicode_buffer(buf_len.value)
+    res = cfgmgr32.CM_Get_Device_Interface_ListW(ctypes.byref(guid), None, buf, buf_len, 0)
+    if res != 0:
+        return []
+    raw = ctypes.wstring_at(buf, buf_len.value)
+    return [item for item in raw.split("\x00") if item]
+
+
+def _open_vdd_handle(device_path: str) -> int:
+    kernel32 = ctypes.windll.kernel32
+    kernel32.CreateFileW.restype = wintypes.HANDLE
+    generic_rw = 0x80000000 | 0x40000000
+    share_rw = 0x00000001 | 0x00000002
+    open_existing = 3
+    flags = 0x00000080 | 0x20000000 | 0x40000000 | 0x80000000
+    handle = int(kernel32.CreateFileW(device_path, generic_rw, share_rw, None, open_existing, flags, None) or 0)
+    invalid = ctypes.c_void_p(-1).value
+    if not handle or handle == invalid:
+        raise OSError("无法打开 Parsec Virtual Display 设备句柄")
+    return handle
+
+
+def _close_vdd_handle(handle: int | None) -> None:
+    if sys.platform == "win32" and handle:
+        ctypes.windll.kernel32.CloseHandle(wintypes.HANDLE(handle))
+
+
+def _vdd_ioctl(handle: int, code: int, data: bytes = b"") -> int:
+    kernel32 = ctypes.windll.kernel32
+    in_buf = (ctypes.c_ubyte * 32)()
+    for idx, byte in enumerate(data[:32]):
+        in_buf[idx] = byte
+    out_val = wintypes.DWORD(0)
+    overlapped = _Overlapped()
+    overlapped.hEvent = kernel32.CreateEventW(None, True, False, None)
+    if not overlapped.hEvent:
+        raise OSError("CreateEventW 失败")
+    try:
+        kernel32.DeviceIoControl(
+            wintypes.HANDLE(handle),
+            wintypes.DWORD(code),
+            ctypes.byref(in_buf),
+            32,
+            ctypes.byref(out_val),
+            ctypes.sizeof(out_val),
+            None,
+            ctypes.byref(overlapped),
+        )
+        transferred = wintypes.DWORD(0)
+        ok = kernel32.GetOverlappedResultEx(
+            wintypes.HANDLE(handle),
+            ctypes.byref(overlapped),
+            ctypes.byref(transferred),
+            5000,
+            False,
+        )
+        if not ok:
+            raise OSError("Parsec VDD DeviceIoControl 超时或失败")
+        return int(out_val.value)
+    finally:
+        kernel32.CloseHandle(overlapped.hEvent)
+
+
+def set_display_mode(device_name: str, width: int, height: int, refresh_rate: int = 60) -> bool:
+    """使用 Win32 ChangeDisplaySettingsExW 设定指定显示器的固定分辨率与刷新率。"""
+    if sys.platform != "win32" or not device_name:
+        return False
+    user32 = ctypes.windll.user32
+    dm = _DevModeW()
+    dm.dmSize = ctypes.sizeof(_DevModeW)
+    if not user32.EnumDisplaySettingsW(device_name, -1, ctypes.byref(dm)):
+        return False
+    dm.dmPelsWidth = int(width)
+    dm.dmPelsHeight = int(height)
+    dm.dmDisplayFrequency = int(refresh_rate)
+    # DM_PELSWIDTH (0x80000) | DM_PELSHEIGHT (0x100000) | DM_DISPLAYFREQUENCY (0x400000)
+    dm.dmFields = 0x80000 | 0x100000 | 0x400000
+    # CDS_UPDATEREGISTRY = 1
+    result = int(user32.ChangeDisplaySettingsExW(device_name, ctypes.byref(dm), None, 1, None))
+    return result == 0
+
+
+class _DisplayDeviceW(ctypes.Structure):
+    _fields_ = [
+        ("cb", wintypes.DWORD),
+        ("DeviceName", wintypes.WCHAR * 32),
+        ("DeviceString", wintypes.WCHAR * 128),
+        ("StateFlags", wintypes.DWORD),
+        ("DeviceID", wintypes.WCHAR * 128),
+        ("DeviceKey", wintypes.WCHAR * 128),
+    ]
+
+
+def _attach_unattached_parsec_display(
+    width: int,
+    height: int,
+    refresh_rate: int = 60,
+    *,
+    active_devices: set[str] | None = None,
+) -> str | None:
+    """主动将 Windows 留在未附加（Disconnected）状态的 Parsec 虚拟屏扩展挂载到桌面右侧。"""
+    if sys.platform != "win32":
+        return None
+    try:
+        from gamesight.platform_windows import enable_per_monitor_dpi_awareness
+
+        enable_per_monitor_dpi_awareness()
+    except Exception:
+        pass
+
+    user32 = ctypes.windll.user32
+    existing = list_monitors()
+    right_edge = max((m.x + m.width for m in existing), default=int(width))
+    skip_devs = {name.lower() for name in (active_devices or set()) if name}
+
+    idx = 0
+    adapter = _DisplayDeviceW()
+    adapter.cb = ctypes.sizeof(_DisplayDeviceW)
+    while user32.EnumDisplayDevicesW(None, idx, ctypes.byref(adapter), 0):
+        idx += 1
+        dev_name = adapter.DeviceName
+        if not dev_name or dev_name.lower() in skip_devs:
+            continue
+        if "parsec" not in adapter.DeviceString.lower():
+            continue
+        # 已附加到桌面的显示器跳过，只处理 Flags 未含 DISPLAY_DEVICE_ATTACHED_TO_DESKTOP (0x1) 的端口
+        if adapter.StateFlags & 0x1:
+            continue
+
+        child = _DisplayDeviceW()
+        child.cb = ctypes.sizeof(_DisplayDeviceW)
+        if not user32.EnumDisplayDevicesW(dev_name, 0, ctypes.byref(child), 0) or child.StateFlags == 0:
+            continue
+
+        dm = _DevModeW()
+        dm.dmSize = ctypes.sizeof(_DevModeW)
+        if not user32.EnumDisplaySettingsW(dev_name, 0, ctypes.byref(dm)):
+            continue
+
+        dm.u1.s2.dmPosition.x = int(right_edge)
+        dm.u1.s2.dmPosition.y = 0
+        dm.dmPelsWidth = int(width)
+        dm.dmPelsHeight = int(height)
+        dm.dmDisplayFrequency = int(refresh_rate)
+        # DM_POSITION (0x20) | DM_PELSWIDTH | DM_PELSHEIGHT | DM_DISPLAYFREQUENCY
+        dm.dmFields = 0x20 | 0x80000 | 0x100000 | 0x400000
+        # CDS_UPDATEREGISTRY (0x1) | CDS_NORESET (0x10000000), 再提交空变更生效拓扑
+        r1 = int(user32.ChangeDisplaySettingsExW(dev_name, ctypes.byref(dm), None, 0x00000001 | 0x10000000, None))
+        r2 = int(user32.ChangeDisplaySettingsExW(None, None, None, 0, None))
+        if r1 == 0 and r2 == 0:
+            log_service.info("CAPTURE", f"🖥️ 已主动扩展激活 Parsec 虚拟屏 {dev_name} ({width}x{height}@{refresh_rate})")
+            return dev_name
+    return None
+
+
+def download_parsec_vdd_installer(cache_dir: Path | None = None, *, timeout: float = 30.0) -> Path:
+    """下载官方签名的 Parsec VDD 安装包并缓存到 var/cache/vdd/。"""
+    target_dir = cache_dir or (app_paths.var_dir / "cache" / "vdd")
+    target_dir.mkdir(parents=True, exist_ok=True)
+    target = target_dir / PARSEC_VDD_FILENAME
+    if target.is_file() and target.stat().st_size > 100_000:
+        header = target.read_bytes()[:2]
+        if header == b"MZ":
+            return target
+    request = Request(PARSEC_VDD_DRIVER_URL, headers={"User-Agent": "GameSight/1.0"})
+    with urlopen(request, timeout=timeout) as response:
+        payload = response.read()
+    if len(payload) < 100_000 or payload[:2] != b"MZ":
+        raise RuntimeError("下载的 Parsec VDD 安装包无效，请检查网络或手动安装。")
+    tmp = target.with_suffix(".exe.tmp")
+    tmp.write_bytes(payload)
+    tmp.replace(target)
+    return target
+
+
+def _run_elevated_installer(installer: Path, timeout_seconds: float) -> None:
+    """在非管理员进程下通过一次 Windows UAC 提权执行静默安装。"""
+    from gamesight.core.script_runner import _process_is_elevated
+
+    if _process_is_elevated() is True:
+        proc = subprocess.run([str(installer), "/S"], capture_output=True, text=True, timeout=timeout_seconds)
+        if proc.returncode != 0:
+            raise RuntimeError(f"Parsec VDD 安装程序返回错误码 {proc.returncode}")
+        return
+
+    class ShellExecuteInfoW(ctypes.Structure):
+        _fields_ = [
+            ("cbSize", wintypes.DWORD),
+            ("fMask", ctypes.c_ulong),
+            ("hwnd", wintypes.HWND),
+            ("lpVerb", wintypes.LPCWSTR),
+            ("lpFile", wintypes.LPCWSTR),
+            ("lpParameters", wintypes.LPCWSTR),
+            ("lpDirectory", wintypes.LPCWSTR),
+            ("nShow", ctypes.c_int),
+            ("hInstApp", wintypes.HINSTANCE),
+            ("lpIDList", ctypes.c_void_p),
+            ("lpClass", wintypes.LPCWSTR),
+            ("hkeyClass", wintypes.HKEY),
+            ("dwHotKey", wintypes.DWORD),
+            ("hIconOrMonitor", wintypes.HANDLE),
+            ("hProcess", wintypes.HANDLE),
+        ]
+
+    info = ShellExecuteInfoW()
+    info.cbSize = ctypes.sizeof(ShellExecuteInfoW)
+    info.fMask = 0x00000040  # SEE_MASK_NOCLOSEPROCESS
+    info.lpVerb = "runas"
+    info.lpFile = str(installer)
+    info.lpParameters = "/S"
+    info.lpDirectory = str(installer.parent)
+    info.nShow = 0
+    if not ctypes.windll.shell32.ShellExecuteExW(ctypes.byref(info)):
+        raise PermissionError("需要管理员权限安装 Parsec 虚拟显示器驱动（UAC 被取消或拒绝）")
+    try:
+        if info.hProcess:
+            wait_ms = max(1000, int(timeout_seconds * 1000))
+            ctypes.windll.kernel32.WaitForSingleObject(info.hProcess, wait_ms)
+    finally:
+        if info.hProcess:
+            ctypes.windll.kernel32.CloseHandle(info.hProcess)
+
+
+class ParsecVddManager:
+    """管理独立 Parsec 虚拟显示器生命周期（含驱动安装、IOCTL 添加/移除、后台心跳与托管进程退出自动卸载）。"""
+
+    def __init__(self, *, watch_interval_seconds: float = _WATCHDOG_INTERVAL_SECONDS) -> None:
+        self._lock = RLock()
+        self._handle: int | None = None
+        self._indices: list[int] = []
+        self._managed_devices: dict[int, set[str]] = {}
+        self._managed_windows: dict[int, ManagedVddWindow] = {}
+        self._had_managed_windows: bool = False
+        self._stop_event = Event()
+        self._ping_thread: Thread | None = None
+        self._watch_stop = Event()
+        self._watch_thread: Thread | None = None
+        self._watch_interval_seconds = max(0.05, float(watch_interval_seconds))
+        self._teardown_listeners: list[Callable[[list[ManagedVddWindow]], None]] = []
+
+    def _ensure_handle(self) -> int:
+        with self._lock:
+            if self._handle:
+                return self._handle
+            paths = find_parsec_vdd_device_paths()
+            if not paths:
+                raise RuntimeError("尚未安装 Parsec 独立虚拟屏驱动（Root\\Parsec\\VDA），请先执行一键安装。")
+            self._handle = _open_vdd_handle(paths[0])
+            return self._handle
+
+    def _ensure_heartbeat(self) -> None:
+        with self._lock:
+            if self._ping_thread is not None and self._ping_thread.is_alive():
+                return
+            self._stop_event.clear()
+            self._ping_thread = Thread(target=self._heartbeat_loop, name="gamesight-parsec-vdd-ping", daemon=True)
+            self._ping_thread.start()
+
+    def _heartbeat_loop(self) -> None:
+        while not self._stop_event.wait(_HEARTBEAT_INTERVAL_SECONDS):
+            with self._lock:
+                handle = self._handle
+                has_displays = bool(self._indices)
+            if not handle or not has_displays:
+                return
+            try:
+                _vdd_ioctl(handle, _VDD_IOCTL_UPDATE)
+            except Exception as error:
+                log_service.debug("CAPTURE", f"Parsec VDD 心跳异常: {error}")
+
+    def status(self) -> dict[str, object]:
+        paths = find_parsec_vdd_device_paths()
+        installed = bool(paths)
+        version: int | None = None
+        if installed:
+            try:
+                handle = self._ensure_handle()
+                version = _vdd_ioctl(handle, _VDD_IOCTL_VERSION)
+            except Exception:
+                version = None
+        with self._lock:
+            active_indices = list(self._indices)
+            managed_windows = [item.json() for item in self._managed_windows.values()]
+        monitors = [m.json() for m in list_monitors()]
+        parsec_monitors = [m for m in monitors if "parsec" in str(m.get("adapter_name", "")).lower()]
+        return {
+            "installed": installed,
+            "device_paths": paths,
+            "driver_version": version,
+            "active_indices": active_indices,
+            "managed_windows": managed_windows,
+            "parsec_monitors": parsec_monitors,
+            "monitors": monitors,
+            "driver_url": PARSEC_VDD_DRIVER_URL,
+            "releases_url": PARSEC_VDD_RELEASES_URL,
+        }
+
+    def install(self, *, cache_dir: Path | None = None, timeout_seconds: float = 60.0) -> dict[str, object]:
+        """一键下载并静默安装开源/官方签名的 Parsec 虚拟显示器驱动。"""
+        if sys.platform != "win32":
+            raise RuntimeError("虚拟显示器驱动仅支持 Windows 10/11")
+        paths = find_parsec_vdd_device_paths()
+        if paths:
+            return {"installed": True, "already_installed": True, **self.status()}
+
+        log_service.info("SYSTEM", "正在下载并静默安装独立虚拟显示器驱动 (parsec-vdd 0.45)...")
+        installer = download_parsec_vdd_installer(cache_dir=cache_dir)
+        _run_elevated_installer(installer, timeout_seconds=timeout_seconds)
+
+        deadline = time.monotonic() + 12.0
+        while time.monotonic() < deadline:
+            paths = find_parsec_vdd_device_paths()
+            if paths:
+                break
+            time.sleep(0.3)
+        if not paths:
+            raise RuntimeError("安装程序已执行，但未检测到 Root\\Parsec\\VDA 设备；可能需要重启系统或检查驱动签名。")
+
+        log_service.info("SYSTEM", "✅ 独立虚拟显示器驱动 (Parsec VDD) 安装就绪，不会干扰 Sunshine 串流屏。")
+        return {"installed": True, "already_installed": False, "installer_path": str(installer), **self.status()}
+
+    def add_display(
+        self,
+        resolution: str = "1920x1080",
+        *,
+        refresh_rate: int = 60,
+        settle_seconds: float = 6.0,
+        auto_install: bool = False,
+    ) -> dict[str, object]:
+        """创建一块独立虚拟屏并固定到指定分辨率（如 1920x1080）。"""
+        width, height = parse_size(resolution)
+        hz = max(30, min(240, int(refresh_rate)))
+
+        if auto_install and not find_parsec_vdd_device_paths():
+            self.install()
+
+        before_devices = {m.device_name for m in list_monitors()}
+        with self._lock:
+            if len(self._indices) >= _VDD_MAX_DISPLAYS:
+                raise RuntimeError(f"虚拟显示器数量已达上限 ({_VDD_MAX_DISPLAYS})")
+            handle = self._ensure_handle()
+            idx = _vdd_ioctl(handle, _VDD_IOCTL_ADD)
+            if idx < 0 or idx > 15:
+                raise RuntimeError(f"Parsec VDD 添加显示器失败 (返回索引: {idx})")
+            _vdd_ioctl(handle, _VDD_IOCTL_UPDATE)
+            self._indices.append(idx)
+            self._ensure_heartbeat()
+
+        deadline = time.monotonic() + max(0.0, float(settle_seconds))
+        auto_attach_attempted = False
+        auto_attach_after = time.monotonic() + min(0.8, max(0.0, float(settle_seconds)) * 0.25)
+        new_monitors: list[MonitorInfo] = []
+        while True:
+            current = list_monitors()
+            new_monitors = [m for m in current if m.device_name and m.device_name not in before_devices]
+            if new_monitors:
+                break
+            if not auto_attach_attempted and time.monotonic() >= auto_attach_after:
+                auto_attach_attempted = True
+                try:
+                    _attach_unattached_parsec_display(width, height, hz, active_devices=before_devices)
+                except Exception as error:
+                    log_service.debug("CAPTURE", f"主动扩展 Parsec 虚拟屏略过: {error}")
+            if time.monotonic() >= deadline:
+                break
+            time.sleep(0.2)
+
+        mode_applied = False
+        for mon in new_monitors:
+            if set_display_mode(mon.device_name, width, height, hz):
+                mode_applied = True
+        if mode_applied:
+            time.sleep(0.25)
+
+        final_monitors = list_monitors()
+        new_dev_names = {
+            m.device_name for m in final_monitors if m.device_name and m.device_name not in before_devices
+        }
+        with self._lock:
+            if new_dev_names:
+                self._managed_devices[idx] = {name.lower() for name in new_dev_names}
+        added_info = [m.json() for m in final_monitors if m.device_name and m.device_name not in before_devices]
+        log_service.info("CAPTURE", f"🖥️ 已创建独立游戏虚拟屏 (index={idx}, 目标={width}x{height}@{hz})")
+        return {
+            "added": True,
+            "vdd_index": idx,
+            "resolution": f"{width}x{height}@{hz}",
+            "mode_applied": mode_applied,
+            "new_monitors": added_info,
+            "monitors": [m.json() for m in final_monitors],
+        }
+
+    def add_teardown_listener(self, listener: Callable[[list[ManagedVddWindow]], None]) -> None:
+        """注册当托管窗口退出触发虚拟屏自动卸载时的清理回调。"""
+        with self._lock:
+            if listener not in self._teardown_listeners:
+                self._teardown_listeners.append(listener)
+
+    def _is_managed_device_name(self, device_name: str, adapter_name: str = "") -> bool:
+        with self._lock:
+            if not self._indices:
+                return False
+            clean_dev = (device_name or "").strip().lower()
+            if clean_dev and any(clean_dev in devs for devs in self._managed_devices.values()):
+                return True
+            if "parsec" in (adapter_name or "").strip().lower():
+                return True
+            return not clean_dev
+
+    def is_managed_monitor(self, monitor: dict[str, object] | MonitorInfo | None) -> bool:
+        """判断目标屏幕是否属于当前 GameSight 挂载托管的 Parsec 虚拟屏。"""
+        if monitor is None:
+            return False
+        if isinstance(monitor, MonitorInfo):
+            device_name = monitor.device_name
+            adapter_name = monitor.adapter_name
+        else:
+            device_name = str(monitor.get("device_name") or "")
+            adapter_name = str(monitor.get("adapter_name") or "")
+        return self._is_managed_device_name(device_name, adapter_name)
+
+    def register_managed_window(
+        self,
+        hwnd: int | None,
+        *,
+        process_name: str = "",
+        device_name: str = "",
+        adapter_name: str = "",
+        pid: int | None = None,
+    ) -> bool:
+        """把移入 GameSight 托管虚拟屏的窗口登记进守护列表；全部退出后自动拔除虚拟屏。"""
+        if not hwnd:
+            return False
+        with self._lock:
+            if not self._indices:
+                return False
+            if device_name and not self._is_managed_device_name(device_name, adapter_name):
+                return False
+            clean_hwnd = int(hwnd)
+            resolved_pid = pid if pid is not None else _get_window_pid(clean_hwnd)
+            self._managed_windows[clean_hwnd] = ManagedVddWindow(
+                hwnd=clean_hwnd,
+                pid=resolved_pid,
+                process_name=(process_name or "").strip(),
+                device_name=(device_name or "").strip(),
+            )
+            self._had_managed_windows = True
+            self._ensure_watchdog()
+        return True
+
+    def _ensure_watchdog(self) -> None:
+        with self._lock:
+            if self._watch_thread is not None and self._watch_thread.is_alive():
+                return
+            self._watch_stop.clear()
+            self._watch_thread = Thread(
+                target=self._watchdog_loop,
+                name="gamesight-parsec-vdd-watchdog",
+                daemon=True,
+            )
+            self._watch_thread.start()
+
+    def _watchdog_loop(self) -> None:
+        while not self._watch_stop.wait(self._watch_interval_seconds):
+            with self._lock:
+                should_continue = bool(self._indices and (self._managed_windows or self._had_managed_windows))
+            if not should_continue:
+                return
+            try:
+                res = self.reconcile_managed_windows()
+                if res.get("auto_removed"):
+                    return
+            except Exception as error:
+                log_service.debug("CAPTURE", f"Parsec VDD 窗口守护异常: {error}")
+
+    def reconcile_managed_windows(self) -> dict[str, object]:
+        """检查已托管窗口/进程存活状态；全部退出时自动卸载由 GameSight 挂载的虚拟屏。"""
+        with self._lock:
+            if not self._indices:
+                self._managed_windows.clear()
+                self._had_managed_windows = False
+                self._watch_stop.set()
+                return {"auto_removed": False, "remaining": 0, "expired": []}
+            entries = list(self._managed_windows.values())
+
+        expired: list[ManagedVddWindow] = []
+        for entry in entries:
+            window_ok = _is_window_alive(entry.hwnd)
+            process_ok = _is_process_alive(entry.pid) if entry.pid else True
+            if not window_ok or not process_ok:
+                expired.append(entry)
+
+        listeners: list[Callable[[list[ManagedVddWindow]], None]] = []
+        removed_info: dict[str, object] | None = None
+        with self._lock:
+            for item in expired:
+                self._managed_windows.pop(item.hwnd, None)
+            remaining = len(self._managed_windows)
+            should_teardown = bool(self._had_managed_windows and remaining == 0 and self._indices)
+            if should_teardown:
+                removed_info = self.remove_display("all")
+                listeners = list(self._teardown_listeners)
+
+        if should_teardown:
+            _release_cursor_on_teardown()
+            names = ", ".join(item.process_name or f"hwnd:{item.hwnd}" for item in expired)
+            log_service.info(
+                "CAPTURE",
+                f"🖥️ 托管窗口/进程已退出 ({names or '目标已关闭'})，已自动卸载 GameSight 虚拟屏。",
+            )
+            for listener in listeners:
+                try:
+                    listener(expired)
+                except Exception as error:
+                    log_service.debug("CAPTURE", f"虚拟屏自动卸载后清理回调略过: {error}")
+            return {
+                "auto_removed": True,
+                "removed_indices": (removed_info or {}).get("removed_indices", []),
+                "remaining": 0,
+                "expired": [item.json() for item in expired],
+            }
+
+        return {
+            "auto_removed": False,
+            "remaining": remaining,
+            "expired": [item.json() for item in expired],
+        }
+
+    def remove_display(self, target: int | str = "all") -> dict[str, object]:
+        """按索引倒序移除独立虚拟屏（或全部移除），不影响 Sunshine 串流屏。"""
+        with self._lock:
+            if not self._handle or not self._indices:
+                return {"removed": False, "reason": "当前没有由 GameSight 挂载的独立虚拟屏", "monitors": [m.json() for m in list_monitors()]}
+            handle = self._handle
+            key = str(target).strip().lower()
+            if key in {"all", "*"}:
+                to_remove = list(reversed(self._indices))
+            else:
+                idx = int(target)
+                if idx not in self._indices:
+                    raise ValueError(f"Unknown active VDD index: {idx}")
+                to_remove = [idx]
+
+            removed_devices: set[str] = set()
+            for idx in to_remove:
+                payload = bytes([(idx >> 8) & 0xFF, idx & 0xFF])
+                _vdd_ioctl(handle, _VDD_IOCTL_REMOVE, payload)
+                _vdd_ioctl(handle, _VDD_IOCTL_UPDATE)
+                if idx in self._indices:
+                    self._indices.remove(idx)
+                removed_devices.update(self._managed_devices.pop(idx, set()))
+
+            if not self._indices:
+                self._managed_windows.clear()
+                self._had_managed_windows = False
+                self._watch_stop.set()
+                self._stop_event.set()
+                _close_vdd_handle(self._handle)
+                self._handle = None
+            elif removed_devices:
+                for hwnd, item in list(self._managed_windows.items()):
+                    if item.device_name.lower() in removed_devices:
+                        self._managed_windows.pop(hwnd, None)
+        log_service.info("CAPTURE", f"🖥️ 已卸载独立虚拟屏: {to_remove}")
+        return {
+            "removed": True,
+            "removed_indices": to_remove,
+            "monitors": [m.json() for m in list_monitors()],
+        }
+
+    def close(self) -> None:
+        """退出时清理所有由本实例创建的虚拟屏并关闭句柄。"""
+        self._watch_stop.set()
+        with self._lock:
+            has_any = bool(self._handle and self._indices)
+        if has_any:
+            try:
+                self.remove_display("all")
+            except Exception:
+                pass
+        with self._lock:
+            self._stop_event.set()
+            self._watch_stop.set()
+            _close_vdd_handle(self._handle)
+            self._handle = None
+            self._indices.clear()
+            self._managed_devices.clear()
+            self._managed_windows.clear()
+            self._had_managed_windows = False
+
+
+parsec_vdd_manager = ParsecVddManager()

@@ -178,11 +178,16 @@ def test_macro_steps_endpoint_exports_the_latest_recording() -> None:
         web_app.macro_runtime = original
 
 
-def test_run_script_and_run_task_endpoints(tmp_path) -> None:
+def test_run_script_and_run_task_endpoints(monkeypatch, tmp_path) -> None:
     original = web_app.profile_registry
     registry = ProfileRegistry(tmp_path / "local.games.json", tmp_path / "local.tasks.json", tmp_path / "local.scripts.json")
     registry.ensure_defaults()
     web_app.profile_registry = registry
+
+    dispatched: list[tuple[str, str]] = []
+    monkeypatch.setattr(web_app.script_runner, "run_script", lambda script, **_k: dispatched.append(("script", script.id)) or True)
+    monkeypatch.setattr(web_app.script_runner, "run_task", lambda task, *_a, **_k: dispatched.append(("task", task.id)) or True)
+
     try:
         script_res = client.post("/api/scripts/browser-baidu-script/run")
         assert script_res.status_code == 200
@@ -209,10 +214,348 @@ def test_logs_endpoints() -> None:
     assert logs_res.status_code == 200
     assert len(logs_res.json()["logs"]) >= 1
 def test_single_step_endpoint() -> None:
-    res = client.post("/api/scripts/step/run", json={"step_expr": "sleep(seconds=0.01)"})
+    res = client.post("/api/scripts/step/run", json={"step_expr": "sleep(seconds=0.01)", "snap_back": True})
     assert res.status_code == 200
     data = res.json()
     assert data["success"] is True
     assert "sleep" in data["step_expr"]
+
+
+def test_snap_back_and_monitors_endpoints() -> None:
+    on_res = client.post("/api/execution/snap-back", json={"enabled": True})
+    assert on_res.status_code == 200
+    assert on_res.json()["snap_back"] is True
+    assert on_res.json()["status"]["snap_back"] is True
+
+    off_res = client.post("/api/execution/snap-back", json={"enabled": False})
+    assert off_res.status_code == 200
+    assert off_res.json()["snap_back"] is False
+
+    vd_res = client.post("/api/execution/virtual-display", json={"enabled": True})
+    assert vd_res.status_code == 200
+    assert vd_res.json()["virtual_display"] is True
+    assert vd_res.json()["status"]["virtual_display"] is True
+    client.post("/api/execution/virtual-display", json={"enabled": False})
+
+    mon_res = client.get("/api/monitors")
+    assert mon_res.status_code == 200
+    assert "monitors" in mon_res.json()
+
+
+def test_vdd_status_and_install_endpoints(monkeypatch) -> None:
+    from gamesight import vdd
+
+    monkeypatch.setattr(vdd, "find_parsec_vdd_device_paths", lambda: [])
+    res = client.get("/api/vdd/status")
+    assert res.status_code == 200
+    assert res.json()["installed"] is False
+
+    monkeypatch.setattr(vdd.parsec_vdd_manager, "install", lambda: {"installed": True, "already_installed": False})
+    install_res = client.post("/api/vdd/install")
+    assert install_res.status_code == 200
+    assert install_res.json()["installed"] is True
+
+
+def test_open_browser_when_ready_waits_for_health_check(monkeypatch) -> None:
+    import time
+    import urllib.request
+    import webbrowser
+
+    opened = []
+    monkeypatch.setattr(webbrowser, "open", lambda url: opened.append(url) or True)
+
+    # 未设置 GAMESIGHT_OPEN_BROWSER 时不弹浏览器
+    monkeypatch.delenv("GAMESIGHT_OPEN_BROWSER", raising=False)
+    web_app._open_browser_when_ready("http://127.0.0.1:8787", timeout_seconds=1.0)
+    time.sleep(0.05)
+    assert opened == []
+
+    # 设置后轮询 /api/health，前两次失败，第三次返回 200 才打开浏览器
+    attempts = {"count": 0}
+
+    class FakeResponse:
+        status = 200
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return False
+
+    class FakeOpener:
+        def open(self, _req, timeout=None):
+            attempts["count"] += 1
+            if attempts["count"] < 3:
+                raise OSError("not ready")
+            return FakeResponse()
+
+    monkeypatch.setenv("GAMESIGHT_OPEN_BROWSER", "1")
+    monkeypatch.setattr(urllib.request, "build_opener", lambda *_args: FakeOpener())
+    web_app._open_browser_when_ready("http://127.0.0.1:8787", timeout_seconds=2.0)
+
+    deadline = time.monotonic() + 2.0
+    while not opened and time.monotonic() < deadline:
+        time.sleep(0.05)
+    assert opened == ["http://127.0.0.1:8787"]
+    assert attempts["count"] == 3
+
+
+def test_move_to_monitor_registers_and_tears_down_stale_capture(monkeypatch) -> None:
+    from gamesight import vdd, windowing
+    from gamesight.capture.sources import CaptureSource
+    from gamesight.core.contracts import Rect
+
+    manager = vdd.parsec_vdd_manager
+    monkeypatch.setattr(vdd, "find_parsec_vdd_device_paths", lambda: [r"\\?\fake-vdd"])
+    monkeypatch.setattr(vdd, "_open_vdd_handle", lambda _path: 999)
+    monkeypatch.setattr(vdd, "_close_vdd_handle", lambda _handle: None)
+    monkeypatch.setattr(vdd, "_vdd_ioctl", lambda *_args: 0)
+    monkeypatch.setattr(manager, "_ensure_heartbeat", lambda: None)
+    monkeypatch.setattr(manager, "_ensure_watchdog", lambda: None)
+    monkeypatch.setattr(vdd, "_release_cursor_on_teardown", lambda: None)
+    monkeypatch.setattr(vdd, "set_display_mode", lambda *_args: True)
+
+    monitor_seq = iter([
+        [windowing.MonitorInfo(0, 0, 0, 1920, 1080, True, r"\\.\DISPLAY1", "Primary")],
+        [
+            windowing.MonitorInfo(0, 0, 0, 1920, 1080, True, r"\\.\DISPLAY1", "Primary"),
+            windowing.MonitorInfo(1, 1920, 0, 1920, 1080, False, r"\\.\DISPLAY16", "Parsec Virtual Display Adapter"),
+        ],
+        [windowing.MonitorInfo(0, 0, 0, 1920, 1080, True, r"\\.\DISPLAY1", "Primary")],
+    ])
+    monkeypatch.setattr(vdd, "list_monitors", lambda: next(monitor_seq, []))
+
+    alive = {"hwnd": True, "pid": True}
+    monkeypatch.setattr(vdd, "_get_window_pid", lambda _hwnd: 8888)
+    monkeypatch.setattr(vdd, "_is_window_alive", lambda _hwnd: alive["hwnd"])
+    monkeypatch.setattr(vdd, "_is_process_alive", lambda _pid: alive["pid"])
+
+    monkeypatch.setattr(
+        windowing,
+        "move_window_to_monitor",
+        lambda hwnd, **_kwargs: {
+            "moved": True,
+            "hwnd": hwnd,
+            "monitor": {
+                "index": 1,
+                "device_name": r"\\.\DISPLAY16",
+                "adapter_name": "Parsec Virtual Display Adapter",
+            },
+        },
+    )
+
+    monkeypatch.setattr(
+        web_app.capture_manager,
+        "_selected",
+        CaptureSource("window:5555", "window", "Chrome", Rect(0, 0, 1280, 720), hwnd=5555, process_name="chrome.exe"),
+    )
+    with web_app.script_runner._lock:
+        web_app.script_runner._current_status.captured_hwnd = 5555
+        web_app.script_runner._current_status.captured_process = "chrome.exe"
+
+    try:
+        manager.add_display("1920x1080", settle_seconds=0.0, auto_install=False)
+        move_res = client.post("/api/windows/move-to-monitor", json={"hwnd": 5555})
+        assert move_res.status_code == 200
+        assert len(manager.status()["managed_windows"]) == 1
+
+        alive["pid"] = False
+        reconciled = manager.reconcile_managed_windows()
+        assert reconciled["auto_removed"] is True
+        assert web_app.capture_manager.selected is None
+        with web_app.script_runner._lock:
+            assert web_app.script_runner._current_status.captured_hwnd is None
+            assert web_app.script_runner._current_status.captured_process == ""
+    finally:
+        manager.close()
+        web_app.capture_manager.clear()
+
+
+def test_capture_status_auto_clears_dead_window_and_clear_resets_selected_first(monkeypatch) -> None:
+    import ctypes
+    from types import SimpleNamespace
+    from gamesight.capture.sources import CaptureSource
+    from gamesight.core.contracts import Rect
+
+    monkeypatch.setattr(web_app.capture_manager, "_selected", CaptureSource("window:1234", "window", "Dead", Rect(0, 0, 100, 100), hwnd=1234))
+
+    class DeadUser32:
+        def IsWindow(self, _hwnd):
+            return 0
+
+    monkeypatch.setattr(web_app.sys, "platform", "win32")
+    monkeypatch.setattr(ctypes, "windll", SimpleNamespace(user32=DeadUser32()))
+
+    # 即使 close() 抛出异常，selected 也已被提前清空
+    monkeypatch.setattr(web_app.capture_manager, "close", lambda: None)
+    res = client.get("/api/capture/status")
+    assert res.status_code == 200
+    assert res.json()["selected"] is None
+    assert web_app.capture_manager.selected is None
+
+
+def test_upsert_game_persists_virtual_display(tmp_path) -> None:
+    from gamesight.storage import app_paths as real_paths
+
+    del real_paths
+    original = web_app.profile_registry
+    registry = ProfileRegistry(tmp_path / "games.json", tmp_path / "tasks.json", tmp_path / "scripts.json")
+    registry.ensure_defaults()
+    web_app.profile_registry = registry
+    try:
+        save_res = client.put(
+            "/api/games",
+            json={"id": "starrail", "name": "星铁", "process_name": "starrail.exe", "virtual_display": True},
+        )
+        assert save_res.status_code == 200
+        assert save_res.json()["game"]["virtual_display"] is True
+        fetched = next(g for g in client.get("/api/games").json()["games"] if g["id"] == "starrail")
+        assert fetched["virtual_display"] is True
+    finally:
+        web_app.profile_registry = original
+
+
+def test_list_game_processes_and_terminate(tmp_path, monkeypatch) -> None:
+    from types import SimpleNamespace
+    import psutil
+    from gamesight.capture.sources import CaptureSource
+    from gamesight.core.contracts import Rect
+    from gamesight.profiles import GameProfile
+    from gamesight.core import script_runner as sr_mod
+    from gamesight import vdd as vdd_mod
+
+    original = web_app.profile_registry
+    registry = ProfileRegistry(tmp_path / "games.json", tmp_path / "tasks.json", tmp_path / "scripts.json")
+    registry.ensure_defaults()
+    registry.upsert_game(GameProfile("starrail", "星铁", process_name="starrail.exe", virtual_display=True))
+    web_app.profile_registry = registry
+
+    fake_source = CaptureSource("window:555", "window", "崩坏：星穹铁道", Rect(1920, 0, 1920, 1080), hwnd=555, process_name="starrail.exe")
+    fake_proc = SimpleNamespace(info={"pid": 52720, "name": "StarRail.exe", "memory_info": SimpleNamespace(rss=512 * 1024 * 1024)})
+    monkeypatch.setattr(psutil, "process_iter", lambda attrs=None: [fake_proc])
+    monkeypatch.setattr(web_app.capture_manager, "sources", lambda: [fake_source])
+    monkeypatch.setattr(web_app.capture_manager, "_selected", fake_source)
+    monkeypatch.setattr(
+        vdd_mod.parsec_vdd_manager,
+        "status",
+        lambda: {"managed_windows": [{"hwnd": 555, "pid": 52720, "process_name": "starrail.exe", "device_name": "\\\\.\\DISPLAY16"}]},
+    )
+
+    reconcile_calls: list[bool] = []
+    monkeypatch.setattr(vdd_mod.parsec_vdd_manager, "reconcile_managed_windows", lambda: reconcile_calls.append(True) or {"removed": []})
+    terminated_names: list[str] = []
+    monkeypatch.setattr(sr_mod, "terminate_process_by_name", lambda name, force=True, tree=True: terminated_names.append(name) or True)
+
+    try:
+        res = client.get("/api/games/processes")
+        assert res.status_code == 200
+        items = res.json()["processes"]
+        starrail_item = next(item for item in items if item["game_id"] == "starrail")
+        assert starrail_item["running"] is True
+        assert starrail_item["pids"] == [52720]
+        assert starrail_item["memory_mb"] == 512.0
+        assert starrail_item["captured"] is True
+        assert starrail_item["on_virtual_display"] is True
+        assert starrail_item["virtual_device"] == "\\\\.\\DISPLAY16"
+
+        term_res = client.post("/api/games/starrail/terminate", json={"force": True, "tree": True})
+        assert term_res.status_code == 200
+        body = term_res.json()
+        assert body["terminated"] is True
+        assert terminated_names == ["starrail.exe"]
+        assert web_app.capture_manager.selected is None
+        assert len(reconcile_calls) == 1
+    finally:
+        web_app.profile_registry = original
+        web_app.capture_manager.clear()
+
+
+def test_system_info_and_update_check(tmp_path, monkeypatch) -> None:
+    import os
+    from gamesight.web import system_ops
+
+    project_dir = tmp_path / "repo"
+    (project_dir / "src" / "gamesight").mkdir(parents=True)
+    (project_dir / "webui" / "src").mkdir(parents=True)
+    (project_dir / "webui" / "dist").mkdir(parents=True)
+    (project_dir / "pyproject.toml").write_text("[project]\nname='gamesight'\n", encoding="utf-8")
+    backend_file = project_dir / "src" / "gamesight" / "mod.py"
+    backend_file.write_text("VALUE = 1\n", encoding="utf-8")
+    front_src = project_dir / "webui" / "src" / "App.tsx"
+    front_src.write_text("export {};\n", encoding="utf-8")
+    dist_idx = project_dir / "webui" / "dist" / "index.html"
+    dist_idx.write_text("<html></html>", encoding="utf-8")
+
+    future_ts = system_ops.SERVER_STARTED_AT + 120.0
+    os.utime(backend_file, (future_ts, future_ts))
+    os.utime(dist_idx, (system_ops.SERVER_STARTED_AT - 20.0, system_ops.SERVER_STARTED_AT - 20.0))
+    os.utime(front_src, (future_ts, future_ts))
+
+    monkeypatch.setattr(system_ops, "_project_dir", lambda: project_dir)
+    monkeypatch.setattr(system_ops, "_DIST_MTIME_AT_BOOT", system_ops.SERVER_STARTED_AT - 20.0)
+
+    info_res = client.get("/api/system/info")
+    assert info_res.status_code == 200
+    info = info_res.json()
+    assert info["boot_id"] == system_ops.BOOT_ID
+    assert info["version"] == "0.1.0"
+
+    upd_res = client.post("/api/system/updates/check")
+    assert upd_res.status_code == 200
+    upd = upd_res.json()
+    assert upd["backend_needs_restart"] is True
+    assert "src/gamesight/mod.py" in upd["backend_changed_files"]
+    assert upd["frontend_needs_rebuild"] is True
+    assert upd["has_any_update"] is True
+
+
+def test_system_restart_blocks_while_running_and_applies_update(tmp_path, monkeypatch) -> None:
+    from types import SimpleNamespace
+    from gamesight.web import system_ops
+
+    project_dir = tmp_path / "repo"
+    (project_dir / "src" / "gamesight").mkdir(parents=True)
+    (project_dir / "webui" / "src").mkdir(parents=True)
+    (project_dir / "webui" / "dist").mkdir(parents=True)
+    dist_idx = project_dir / "webui" / "dist" / "index.html"
+    dist_idx.write_text("<html></html>", encoding="utf-8")
+
+    monkeypatch.setattr(system_ops, "_project_dir", lambda: project_dir)
+    monkeypatch.setattr(system_ops.shutil, "which", lambda name: "C:/nodejs/npm.cmd" if "npm" in name else None)
+    calls: list[list[str]] = []
+
+    def fake_run(args, *, cwd, timeout=15.0):
+        calls.append(list(args))
+        dist_idx.write_text("<html>built</html>", encoding="utf-8")
+        return 0, "built ok", ""
+
+    monkeypatch.setattr(system_ops, "_run_cmd", fake_run)
+    monkeypatch.setattr(web_app.script_runner, "get_status", lambda: SimpleNamespace(is_running=True))
+
+    blocked_res = client.post("/api/system/restart", json={"force": False})
+    assert blocked_res.status_code == 409
+
+    apply_res = client.post(
+        "/api/system/updates/apply",
+        json={"pull_git": False, "rebuild_frontend": True, "restart_after": True},
+    )
+    assert apply_res.status_code == 200
+    body = apply_res.json()
+    assert body["updated"] is True
+    assert body["steps"][0]["step"] == "npm_build"
+    assert body["restart"]["restarting"] is False
+    assert body["restart"]["blocked"] is True
+
+    scheduled: list[bool] = []
+    monkeypatch.setattr(
+        system_ops,
+        "schedule_service_restart",
+        lambda delay_seconds=0.45: scheduled.append(True) or {"restarting": True, "previous_boot_id": system_ops.BOOT_ID},
+    )
+    force_res = client.post("/api/system/restart", json={"force": True})
+    assert force_res.status_code == 200
+    assert force_res.json()["restarting"] is True
+    assert scheduled == [True]
+
 
 

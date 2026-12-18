@@ -134,6 +134,8 @@ def test_only_execution_tools_are_registered() -> None:
         "get_asset_image",
         "crop_asset",
         "capture_crop_asset",
+        "detect_ui_objects",
+        "pick_ui_object",
         "list_capture_sources",
         "get_capture_status",
         "auto_bind_capture",
@@ -144,6 +146,12 @@ def test_only_execution_tools_are_registered() -> None:
         "test_template",
         "read_screen_text",
         "launch_game",
+        "probe_step",
+        "get_game_guide",
+        "update_game_guide",
+        "ask_user",
+        "get_user_answer",
+        "cancel_user_prompt",
     }
 
 
@@ -368,13 +376,17 @@ def test_normal_integrity_mcp_delegates_execution_to_elevated_webui(monkeypatch)
     assert runner.ran == []
 
 
-def test_normal_integrity_mcp_requires_elevated_webui(monkeypatch) -> None:
+def test_normal_integrity_mcp_delegates_to_webui_even_without_admin_and_falls_back_locally(monkeypatch) -> None:
     monkeypatch.setattr(mcp_server, "_is_mcp_console_entrypoint", lambda: True)
     monkeypatch.setattr(mcp_server, "_process_is_elevated", lambda: False)
-    monkeypatch.setattr(mcp_server, "_web_status", lambda **_kwargs: None)
 
-    with pytest.raises(RuntimeError, match="start_webui.bat"):
-        mcp_server._preferred_backend()
+    # 1. WebUI 可连接（哪怕不是管理员权限）时优先委托 WebUI，由执行层按目标窗口实际权限校验
+    monkeypatch.setattr(mcp_server, "_web_status", lambda **_kwargs: ExecutionStatus(status="idle"))
+    assert mcp_server._preferred_backend() == "web"
+
+    # 2. WebUI 未启动/连不上时回退 local，不再一刀切误报“没有管理员权限”
+    monkeypatch.setattr(mcp_server, "_web_status", lambda **_kwargs: None)
+    assert mcp_server._preferred_backend() == "local"
 
 
 class _FakeOpener:
@@ -399,14 +411,19 @@ def test_web_timeout_is_not_reported_as_missing_webui_and_is_not_retried(monkeyp
     assert opener.calls == [7]
 
 
-def test_web_connection_refused_still_asks_for_elevated_webui(monkeypatch) -> None:
+def test_web_connection_refused_reports_real_connection_error(monkeypatch) -> None:
     opener = _FakeOpener(urllib.error.URLError(ConnectionRefusedError("refused")))
     monkeypatch.setattr(mcp_server, "_LOCAL_WEB_OPENER", opener)
     monkeypatch.setattr(mcp_server.time, "sleep", lambda _seconds: None)
 
-    with pytest.raises(RuntimeError, match="start_webui.bat"):
+    with pytest.raises(RuntimeError) as caught:
         mcp_server._web_json("GET", "/api/execution/status")
 
+    msg = str(caught.value)
+    assert "无法连接本地 GameSight WebUI 服务" in msg
+    assert "127.0.0.1:8787" in msg
+    assert "refused" in msg
+    assert "无法连接管理员权限" not in msg
     assert opener.calls == [mcp_server._WEB_TIMEOUT_SECONDS] * 2
 
 
@@ -834,3 +851,127 @@ def test_nonblocking_polling_returns_immediately(monkeypatch) -> None:
     assert result["step_index"] == 3
     assert result["total_steps"] == 5
     assert result["async_continuation"]["poll_args"]["wait_seconds"] == 0.0
+
+
+def test_probe_step_returns_frame_and_ocr_diff(monkeypatch) -> None:
+    import numpy as np
+    from gamesight.core.contracts import Rect
+    from gamesight.vision import ocr
+
+    game = SimpleNamespace(id="starrail", name="星铁", process_name="starrail.exe", ocr_lang="")
+    _registry(monkeypatch, games=[game])
+    monkeypatch.setattr(mcp_server, "_preferred_backend", lambda: "local")
+    monkeypatch.setattr(mcp_server, "_audit", lambda *a, **k: None)
+
+    before_frame = np.zeros((180, 320, 3), dtype=np.uint8)
+    after_frame = np.full((180, 320, 3), 240, dtype=np.uint8)
+    frames = iter([
+        ({"selected": {"id": "window:1"}}, before_frame),
+        ({"selected": {"id": "window:1"}}, after_frame),
+    ])
+    monkeypatch.setattr(mcp_server, "_current_frame", lambda: next(frames))
+
+    ocr_results = iter([
+        [ocr.TextLine("主界面", 0.99, Rect(10, 10, 40, 20))],
+        [ocr.TextLine("星际和平指南", 0.99, Rect(20, 20, 80, 25))],
+    ])
+    monkeypatch.setattr(ocr.TextReader, "read", lambda self, frame, **kwargs: next(ocr_results))
+
+    called_steps = []
+
+    class ProbeRunner:
+        def get_status(self):
+            return ExecutionStatus(status="idle")
+
+        def run_single_step(self, step_expr, game=None, *, snap_back=None):
+            called_steps.append((step_expr, getattr(game, "id", ""), snap_back))
+            return True
+
+    monkeypatch.setattr(mcp_server, "script_runner", ProbeRunner())
+
+    result = mcp_server.probe_step("press_scan_codes(scan_code=F1)", game_id="starrail", settle_seconds=0)
+
+    assert called_steps == [("press_scan_codes(scan_code=F1)", "starrail", True)]
+    assert result["executed"] is True
+    assert result["screen_changed"] is True
+    assert result["change_ratio"] == 1.0
+    assert result["appeared_texts"] == ["星际和平指南"]
+    assert result["disappeared_texts"] == ["主界面"]
+    assert result["view_jpeg"][:2] == b"\xff\xd8"
+
+
+def test_probe_step_rejects_flow_control_and_busy_runner(monkeypatch) -> None:
+    monkeypatch.setattr(mcp_server, "_preferred_backend", lambda: "local")
+    runner = FakeRunner()
+    runner.status = ExecutionStatus(is_running=True, runner_type="task", target_id="t1")
+    monkeypatch.setattr(mcp_server, "script_runner", runner)
+
+    with pytest.raises(ValueError, match="不支持"):
+        mcp_server.probe_step('run_script(script_id="x")')
+
+    with pytest.raises(RuntimeError, match="already active"):
+        mcp_server.probe_step("press_scan_codes(scan_code=Esc)")
+
+
+def test_game_guide_read_and_update(monkeypatch, tmp_path) -> None:
+    game = SimpleNamespace(id="starrail", name="星铁", process_name="starrail.exe")
+    registry = _registry(monkeypatch, games=[game])
+    registry.paths = SimpleNamespace(workspace_dir=tmp_path)
+    monkeypatch.setattr(mcp_server, "_audit", lambda *a, **k: None)
+
+    missing = mcp_server.get_game_guide("starrail")
+    assert missing["exists"] is False
+    assert missing["content"] == ""
+
+    saved = mcp_server.update_game_guide("starrail", "# 星铁交互指南\n- F1 打开指南")
+    assert saved["updated"] is True
+
+    loaded = mcp_server.get_game_guide("starrail")
+    assert loaded["exists"] is True
+    assert "F1 打开指南" in loaded["content"]
+
+
+def test_run_outcome_warns_when_completed_script_skipped_steps() -> None:
+    status = ExecutionStatus(status="completed")
+    outcome, summary = mcp_server._run_outcome(
+        status,
+        [{"script_id": "s1", "name": "领委托", "outcome": "completed", "skipped_steps": 4}],
+    )
+    assert outcome == "succeeded"
+    assert "4 步未命中被 skip" in summary
+
+
+def test_get_run_result_ignores_stale_terminal_status_from_previous_run(monkeypatch, tmp_path) -> None:
+    _registry(
+        monkeypatch,
+        scripts=[SimpleNamespace(id="s2", game_id="starrail", name="刷材料", enabled=True, steps=("sleep(seconds=1)",))],
+    )
+    monkeypatch.setattr(mcp_server, "_RUN_HISTORY", {})
+    monkeypatch.setattr(mcp_server, "_RUN_ORDER", [])
+    monkeypatch.setattr(mcp_server, "_history_file_path", lambda: tmp_path / "history.json")
+    monkeypatch.setattr(mcp_artifacts, "runs_root", lambda base_dir=None: tmp_path)
+    monkeypatch.setattr(mcp_server, "_preferred_backend", lambda: "web")
+    monkeypatch.setattr(mcp_server, "_web_log_cursor", lambda: 10)
+    monkeypatch.setattr(mcp_server, "_audit", lambda *a, **k: None)
+
+    # 上一次运行停在 failed，started_at=1000.0；刚 POST /run 后 50ms 还没切换到新线程的 started_at=2000.0
+    states = iter([
+        ExecutionStatus(is_running=False, target_id="s2", status="failed", started_at=1000.0, error_message="旧错误"),
+        ExecutionStatus(is_running=False, target_id="s2", status="failed", started_at=1000.0, error_message="旧错误"),
+        ExecutionStatus(is_running=True, target_id="s2", status="running", started_at=2000.0, total_steps=1, current_step_index=1),
+        ExecutionStatus(is_running=False, target_id="s2", status="completed", started_at=2000.0, total_steps=1, elapsed_seconds=1.2),
+    ])
+    monkeypatch.setattr(mcp_server, "_backend_status", lambda _b: next(states))
+    monkeypatch.setattr(mcp_server, "_web_json", lambda _m, path, *_a, **_k: {"logs": []} if "/logs" in path else {"started": True})
+
+    started = mcp_server.start_run("s2")
+    # 第一次轮询时服务端还停在上次 started_at=1000.0 的 failed，必须仍视为 running 而非返回旧失败
+    first = mcp_server.get_run_result(started["run_id"], wait_seconds=0)
+    assert first["state"] == "running"
+
+    second = mcp_server.get_run_result(started["run_id"], wait_seconds=0)
+    assert second["state"] == "running"
+
+    done = mcp_server.get_run_result(started["run_id"], wait_seconds=0)
+    assert done["state"] == "completed"
+    assert done["success"] is True

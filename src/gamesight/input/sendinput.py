@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import ctypes
 import sys
+import time
 from ctypes import wintypes
 
 
@@ -72,6 +73,28 @@ class SendInputController:
         dy = round((target_y - top) * 65535 / max(1, height - 1))
         flags = _MOUSE_MOVE | _MOUSE_ABSOLUTE | _MOUSE_VIRTUAL_DESK
         self._send_one(_Input(_INPUT_MOUSE, _InputUnion(mi=_MouseInput(dx, dy, 0, flags, 0, None))))
+
+    def move_relative(self, dx: int, dy: int, *, steps: int = 1, interval_seconds: float = 0.0) -> None:
+        """发送相对鼠标位移（用于 3D 游戏镜头转向，不触发绝对坐标映射）。"""
+        total_dx = int(dx)
+        total_dy = int(dy)
+        if total_dx == 0 and total_dy == 0:
+            return
+        segments = max(1, int(steps))
+        delay = max(0.0, float(interval_seconds))
+        sent_dx = 0
+        sent_dy = 0
+        for idx in range(1, segments + 1):
+            next_dx = round(total_dx * idx / segments)
+            next_dy = round(total_dy * idx / segments)
+            step_dx = next_dx - sent_dx
+            step_dy = next_dy - sent_dy
+            sent_dx = next_dx
+            sent_dy = next_dy
+            if step_dx != 0 or step_dy != 0:
+                self._send_one(_Input(_INPUT_MOUSE, _InputUnion(mi=_MouseInput(step_dx, step_dy, 0, _MOUSE_MOVE, 0, None))))
+            if idx < segments and delay > 0:
+                time.sleep(delay)
 
     def mouse_down(self, button: str) -> None: self._button(button, 0)
     def mouse_up(self, button: str) -> None: self._button(button, 1)

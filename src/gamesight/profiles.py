@@ -55,6 +55,8 @@ class GameProfile:
     window_size: str = ""
     # OCR language of this game client ("" / "auto" = Chinese, English, Japanese).
     ocr_lang: str = ""
+    # 运行时是否自动把窗口移至独立虚拟副屏并从任务栏隐藏（本机本字段存 installations.json）
+    virtual_display: bool = False
 
     def json(self) -> dict[str, object]:
         return asdict(self)
@@ -155,6 +157,7 @@ class ProfileRegistry:
                     str(item.get("reference_resolution", "") or ""),
                     str(local.get("window_size", "") or ""),
                     str(item.get("ocr_lang", "") or ""),
+                    bool(local.get("virtual_display", False)),
                 )
             )
         return result
@@ -226,6 +229,7 @@ class ProfileRegistry:
             "launch_cwd": profile.launch_cwd,
             "launch_wait_seconds": profile.launch_wait_seconds,
             "window_size": profile.window_size,
+            "virtual_display": bool(profile.virtual_display),
         }
         write_json(self.paths.installations_file, {"schema_version": SCHEMA_VERSION, "installations": list(items.values())})
 
@@ -343,6 +347,7 @@ class ProfileRegistry:
             reference_resolution,
             window_size,
             ocr_lang,
+            bool(profile.virtual_display),
         )
         if not self._legacy_mode:
             write_json(
@@ -370,6 +375,7 @@ class ProfileRegistry:
                 normalized.reference_resolution,
                 normalized.window_size,
                 normalized.ocr_lang,
+                normalized.virtual_display,
             )
         games = {item.id: item for item in self.games()}
         games[normalized.id] = normalized

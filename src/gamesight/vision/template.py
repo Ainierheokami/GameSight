@@ -436,3 +436,189 @@ def annotate_match_on_image(
             cv2.drawMarker(annotated, (tx, ty), (0, 255, 255), markerType=cv2.MARKER_CROSS, markerSize=16, thickness=2)
             cv2.circle(annotated, (tx, ty), 4, (0, 0, 255), -1)
     return annotated
+
+
+def _crop_edge_clipping_sides(frame: np.ndarray, x: int, y: int, width: int, height: int) -> list[str]:
+    """检测裁剪框四条边界是否穿过前景图标/文字（线稿边缘击中或前景跨边界延续），从而避免把图标切半。"""
+    if width < 12 or height < 12:
+        return []
+    frame_h, frame_w = frame.shape[:2]
+    pad = max(12, min(40, max(width, height) // 3))
+    rx1, ry1 = max(0, x - pad), max(0, y - pad)
+    rx2, ry2 = min(frame_w, x + width + pad), min(frame_h, y + height + pad)
+    roi = _to_bgr(frame[ry1:ry2, rx1:rx2])
+    # 用局部搜索区域周围像素的中值估算背景底色
+    bg_color = np.median(roi.reshape(-1, 3), axis=0).astype(np.float32)
+
+    crop = _to_bgr(frame[y : y + height, x : x + width])
+    gray = cv2.cvtColor(crop, cv2.COLOR_BGR2GRAY)
+    edges = cv2.Canny(gray, 60, 160) > 0
+    band = max(2, min(4, min(height, width) // 8))
+
+    def _side_clipped(edge_slice: np.ndarray, inner: np.ndarray, outer: np.ndarray | None) -> bool:
+        if float(edge_slice.mean()) >= 0.14:
+            return True
+        if outer is None or inner.size == 0 or outer.size == 0:
+            return False
+        # 若内侧贴边与外侧紧邻像素同时明显偏离背景，说明高亮图标/按钮横跨了这条裁剪线
+        in_fg = np.mean(np.abs(inner.astype(np.float32) - bg_color), axis=2) > 35.0
+        out_fg = np.mean(np.abs(outer.astype(np.float32) - bg_color), axis=2) > 35.0
+        cross_axis = 0 if inner.shape[0] < inner.shape[1] else 1
+        both_fg = in_fg.any(axis=cross_axis) & out_fg.any(axis=cross_axis)
+        return float(both_fg.mean()) >= 0.15
+
+    top_outer = frame[max(0, y - 3) : y, x : x + width] if y >= 2 else None
+    bot_outer = frame[y + height : min(frame_h, y + height + 3), x : x + width] if y + height + 2 <= frame_h else None
+    left_outer = frame[y : y + height, max(0, x - 3) : x] if x >= 2 else None
+    right_outer = frame[y : y + height, x + width : min(frame_w, x + width + 3)] if x + width + 2 <= frame_w else None
+
+    checks = [
+        ("top", _side_clipped(edges[:band, :], crop[:band, :], top_outer)),
+        ("bottom", _side_clipped(edges[-band:, :], crop[-band:, :], bot_outer)),
+        ("left", _side_clipped(edges[:, :band], crop[:, :band], left_outer)),
+        ("right", _side_clipped(edges[:, -band:], crop[:, -band:], right_outer)),
+    ]
+    return [name for name, clipped in checks if clipped]
+
+
+def _suggest_icon_rect(frame: np.ndarray, x: int, y: int, width: int, height: int) -> dict[str, int] | None:
+    """在请求裁剪框周边搜索完整独立的前景图标外接矩形，用于辅助纠偏或自动收紧。"""
+    frame_h, frame_w = frame.shape[:2]
+    pad = max(24, min(80, max(width, height) // 2))
+    rx1 = max(0, x - pad)
+    ry1 = max(0, y - pad)
+    rx2 = min(frame_w, x + width + pad)
+    ry2 = min(frame_h, y + height + pad)
+    roi = _to_bgr(frame[ry1:ry2, rx1:rx2])
+    roi_h, roi_w = roi.shape[:2]
+    if roi_h < 16 or roi_w < 16:
+        return None
+
+    gray = cv2.cvtColor(roi, cv2.COLOR_BGR2GRAY)
+    edges = cv2.Canny(gray, 55, 160)
+    # 轻微膨胀+闭运算把同一图标内的离散笔画/组件连成整块候选，同时保持相邻图标间的空隙不粘连
+    closed = cv2.morphologyEx(edges, cv2.MORPH_CLOSE, np.ones((5, 5), dtype=np.uint8))
+    dilated = cv2.dilate(closed, np.ones((3, 3), dtype=np.uint8), iterations=1)
+    contours, _ = cv2.findContours(dilated, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
+
+    req_cx = (x - rx1) + width / 2.0
+    req_cy = (y - ry1) + height / 2.0
+    req_area = max(1, width * height)
+
+    best_score = float("inf")
+    best_box: tuple[int, int, int, int] | None = None
+    for contour in contours:
+        bx, by, bw, bh = cv2.boundingRect(contour)
+        if bw < 10 or bh < 10:
+            continue
+        if bw >= roi_w * 0.92 and bh >= roi_h * 0.92:
+            continue
+        area = bw * bh
+        if area < max(100, req_area * 0.08):
+            continue
+        bcx = bx + bw / 2.0
+        bcy = by + bh / 2.0
+        dist = float(np.hypot(bcx - req_cx, bcy - req_cy))
+        # 只考虑中心在原请求区域附近范围内的图标，避免跳去另一个按钮
+        max_reach = max(width, height) * 0.85 + 12.0
+        if dist > max_reach:
+            continue
+        size_ratio = max(area / req_area, req_area / area)
+        score = dist + size_ratio * 6.0
+        if score < best_score:
+            best_score = score
+            best_box = (bx, by, bw, bh)
+
+    if best_box is None:
+        return None
+    bx, by, bw, bh = best_box
+    margin = 3
+    sx = max(0, rx1 + bx - margin)
+    sy = max(0, ry1 + by - margin)
+    sx2 = min(frame_w, rx1 + bx + bw + margin)
+    sy2 = min(frame_h, ry1 + by + bh + margin)
+    if sx2 <= sx or sy2 <= sy:
+        return None
+    return {"x": int(sx), "y": int(sy), "width": int(sx2 - sx), "height": int(sy2 - sy)}
+
+
+def analyze_crop_alignment(frame: np.ndarray, x: int, y: int, width: int, height: int) -> dict[str, object]:
+    """检查裁剪框是否切偏/切边，并在局部周围寻找更完整紧致的前景图标框。"""
+    bgr = _to_bgr(frame)
+    clipped_sides = _crop_edge_clipping_sides(bgr, x, y, width, height)
+    suggested = _suggest_icon_rect(bgr, x, y, width, height)
+
+    result: dict[str, object] = {}
+    if clipped_sides:
+        result["clipped_sides"] = clipped_sides
+        result["edge_clipping_warning"] = (
+            f"裁剪框边缘 ({', '.join(clipped_sides)}) 疑似压在图标线条或文字边界上导致切半/截断，请看返回图核对是否完整。"
+        )
+    if suggested is not None:
+        inter_x1 = max(x, suggested["x"])
+        inter_y1 = max(y, suggested["y"])
+        inter_x2 = min(x + width, suggested["x"] + suggested["width"])
+        inter_y2 = min(y + height, suggested["y"] + suggested["height"])
+        inter_area = max(0, inter_x2 - inter_x1) * max(0, inter_y2 - inter_y1)
+        union_area = max(1, width * height + suggested["width"] * suggested["height"] - inter_area)
+        iou = inter_area / union_area
+        center_dx = abs((suggested["x"] + suggested["width"] / 2) - (x + width / 2))
+        center_dy = abs((suggested["y"] + suggested["height"] / 2) - (y + height / 2))
+        if iou < 0.72 or center_dx >= 5 or center_dy >= 5:
+            result["suggested_rect"] = suggested
+    return result
+
+
+def annotate_crop_context(
+    frame: np.ndarray,
+    x: int,
+    y: int,
+    width: int,
+    height: int,
+    *,
+    suggested_rect: dict[str, int] | None = None,
+) -> np.ndarray:
+    """在原图上用红框标出实际裁剪区域，如有建议精修框则同时用青色框标出。"""
+    canvas = _to_bgr(frame).copy()
+    cv2.rectangle(canvas, (x, y), (x + width, y + height), (0, 0, 255), 2)
+    cv2.putText(canvas, f"CROP {width}x{height}", (x, max(16, y - 6)), cv2.FONT_HERSHEY_SIMPLEX, 0.5, (0, 0, 255), 2)
+    if suggested_rect:
+        sx, sy, sw, sh = suggested_rect["x"], suggested_rect["y"], suggested_rect["width"], suggested_rect["height"]
+        cv2.rectangle(canvas, (sx, sy), (sx + sw, sy + sh), (255, 220, 0), 2)
+        cv2.putText(
+            canvas,
+            f"SUGGEST ({sx},{sy} {sw}x{sh})",
+            (sx, min(canvas.shape[0] - 6, sy + sh + 16)),
+            cv2.FONT_HERSHEY_SIMPLEX,
+            0.45,
+            (255, 220, 0),
+            1,
+        )
+    return canvas
+
+
+def encode_crop_preview(crop_bgr: np.ndarray, *, target_max_side: int = 320) -> bytes:
+    """把裁出的小图标放大并加边框，让 Agent 清晰看清裁出来的实际画面。"""
+    bgr = _to_bgr(crop_bgr)
+    h, w = bgr.shape[:2]
+    scale = min(6.0, max(1.0, float(target_max_side) / max(1, w, h)))
+    resized = (
+        cv2.resize(bgr, (max(1, round(w * scale)), max(1, round(h * scale))), interpolation=cv2.INTER_NEAREST)
+        if scale > 1.0
+        else bgr.copy()
+    )
+    bordered = cv2.copyMakeBorder(resized, 24, 6, 6, 6, cv2.BORDER_CONSTANT, value=(28, 32, 42))
+    cv2.putText(
+        bordered,
+        f"Cropped Asset: {w}x{h}px",
+        (6, 17),
+        cv2.FONT_HERSHEY_SIMPLEX,
+        0.48,
+        (120, 255, 160),
+        1,
+    )
+    ok, encoded = cv2.imencode(".jpg", bordered, [int(cv2.IMWRITE_JPEG_QUALITY), 92])
+    if not ok:
+        return b""
+    return encoded.tobytes()
+

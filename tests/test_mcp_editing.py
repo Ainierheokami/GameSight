@@ -60,6 +60,38 @@ def test_validate_script_rejects_unknown_step(monkeypatch, tmp_path) -> None:
     assert "Unsupported step kind" in result["errors"][0]["message"]
 
 
+def test_validate_script_checks_enums_warns_raw_click_and_accepts_closed_loop_steps(monkeypatch, tmp_path) -> None:
+    registry = _registry(tmp_path)
+    monkeypatch.setattr(mcp_server, "profile_registry", registry)
+
+    bad = mcp_server.validate_script(
+        steps=['find_text(text="领取", on_failure="fail", action="tap", scale="huge")'],
+        game_id="demo",
+    )
+    assert bad["valid"] is False
+    messages = [item["message"] for item in bad["errors"]]
+    assert any("Unsupported on_failure" in msg for msg in messages)
+    assert any("Unsupported action" in msg for msg in messages)
+    assert any("Unsupported scale" in msg for msg in messages)
+
+    good = mcp_server.validate_script(
+        steps=[
+            'retry_until(scan_code=F1, until_text="星际和平指南", max_attempts=3)',
+            'find_any(text="领取", region="0.5 0.7 0.5 0.3", on_failure="skip_script")',
+            "input_move_rel(dx=120, dy=0, steps=4)",
+            "hold_key(scan_code=W, seconds=1.0)",
+            "click(x=100, y=200)",
+        ],
+        game_id="demo",
+    )
+    assert good["valid"] is True
+    assert any("裸像素坐标点击" in item["message"] for item in good["warnings"])
+
+    missing_hold = mcp_server.validate_script(steps=["hold_key(seconds=1.0)"], game_id="demo")
+    assert missing_hold["valid"] is False
+    assert "hold_key requires scan_code" in missing_hold["errors"][0]["message"]
+
+
 def test_asset_tools_list_view_and_crop_templates(monkeypatch, tmp_path) -> None:
     registry = _registry(tmp_path)
     asset_dir = registry.paths.assets_dir("demo") / "files"
@@ -177,3 +209,92 @@ def test_get_logs_drops_inline_screenshots(monkeypatch) -> None:
     result = mcp_server.get_logs()
 
     assert len(json.dumps(result, ensure_ascii=False)) < 2000
+
+
+def test_capture_crop_asset_returns_previews_detects_clipping_and_tightens(monkeypatch, tmp_path) -> None:
+    import asyncio
+    import numpy as np
+
+    registry = _registry(tmp_path)
+    monkeypatch.setattr(mcp_server, "profile_registry", registry)
+    frame = np.full((240, 320, 3), 24, dtype=np.uint8)
+    # 在 (100, 70) 放一个清晰的 44x44 亮色图标框
+    frame[70:114, 100:144] = (240, 240, 240)
+    frame[82:102, 112:132] = (40, 120, 245)
+    monkeypatch.setattr(mcp_server, "_current_frame", lambda: ({"selected": {"id": "w"}}, frame))
+
+    # 第一刀故意把左半边切掉：框的右边缘刚好劈在图标中间
+    off_cut = mcp_server.capture_crop_asset("demo", 75, 65, 44, 54, "mail_icon")
+    assert off_cut["preview_jpeg"][:2] == b"\xff\xd8"
+    assert off_cut["context_jpeg"][:2] == b"\xff\xd8"
+    assert "right" in off_cut.get("clipped_sides", [])
+    assert "edge_clipping_warning" in off_cut
+    assert off_cut.get("suggested_rect") is not None
+
+    # 通过 MCP tool 接口调用，验证返回正文 + 裁出预览图 + 上下文红框图
+    mcp_res = asyncio.run(mcp_server._mcp_capture_crop_asset("demo", 90, 60, 70, 65, "mail_icon", auto_tighten=True, overwrite=True))
+    assert len(mcp_res.content) == 3
+    payload = json.loads(mcp_res.content[0].text)
+    assert payload["auto_tightened"] is True
+    assert payload["asset"]["id"] == "mail_icon"
+    rect = payload["final_rect"]
+    assert 94 <= rect["x"] <= 104
+    assert 64 <= rect["y"] <= 74
+    assert 40 <= rect["width"] <= 56
+    assert 40 <= rect["height"] <= 56
+
+
+def test_detect_ui_objects_and_ps_point_pick(monkeypatch, tmp_path) -> None:
+    import asyncio
+    import numpy as np
+
+    registry = _registry(tmp_path)
+    monkeypatch.setattr(mcp_server, "profile_registry", registry)
+    frame = np.full((300, 500, 3), 26, dtype=np.uint8)
+    # 在顶部摆放 3 个间距 16px 的独立图标 (40x40)，避免粘连
+    frame[30:70, 260:300] = (230, 230, 230)
+    frame[38:62, 268:292] = (50, 140, 230)
+
+    frame[30:70, 316:356] = (240, 240, 240)
+    frame[40:60, 326:346] = (60, 210, 90)
+
+    frame[30:70, 372:412] = (235, 235, 235)
+    frame[42:58, 384:400] = (235, 80, 120)
+
+    # 下方摆放一颗独立按钮
+    frame[180:224, 150:280] = (220, 185, 70)
+    monkeypatch.setattr(mcp_server, "_current_frame", lambda: ({"selected": {"id": "w"}}, frame))
+
+    detected = asyncio.run(mcp_server._mcp_detect_ui_objects(region="0.4 0.0 0.6 0.4"))
+    assert len(detected.content) == 2
+    payload = json.loads(detected.content[0].text)
+    assert payload["count"] == 3
+    elements = payload["elements"]
+    # 验证从左到右顺次编排 1, 2, 3 且精确对齐第 2 个图标 (x=316, y=30, 40x40)
+    assert [el["id"] for el in elements] == [1, 2, 3]
+    middle = elements[1]["rect"]
+    assert 312 <= middle["x"] <= 320
+    assert 26 <= middle["y"] <= 34
+    assert 36 <= middle["width"] <= 46
+    assert 36 <= middle["height"] <= 46
+
+    picked_res = asyncio.run(
+        mcp_server._mcp_pick_ui_object(object_id=2, action="crop", game_id="demo", output_name="mail_top_icon")
+    )
+    assert len(picked_res.content) == 3
+    picked_payload = json.loads(picked_res.content[0].text)
+    assert picked_payload["asset"]["path"] == "asset://mail_top_icon"
+    assert picked_payload["picked_object"]["id"] == 2
+
+    inspected = mcp_server.pick_ui_object(object_id=2, action="inspect")
+    assert 330 <= inspected["object"]["center"]["x"] <= 342
+    assert 44 <= inspected["object"]["center"]["y"] <= 56
+
+    # PS 点选吸附模式：故意不瞄准正中心，直接点按钮左上角偏内侧 (165, 192)
+    point_picked = mcp_server.pick_ui_object(x=165, y=192, action="crop", game_id="demo", output_name="btn_ps_picked")
+    assert point_picked["asset"]["path"] == "asset://btn_ps_picked"
+    final_btn = point_picked["final_rect"]
+    assert 144 <= final_btn["x"] <= 156
+    assert 174 <= final_btn["y"] <= 186
+    assert 122 <= final_btn["width"] <= 140
+    assert 38 <= final_btn["height"] <= 54

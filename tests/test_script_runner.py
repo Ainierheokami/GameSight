@@ -214,3 +214,281 @@ def test_find_template_clicks_only_after_position_stabilizes(monkeypatch, tmp_pa
     assert ("move_to", (41, 46)) in controller.calls
     assert ("move_to", (20, 25)) not in controller.calls
     assert ("move_to", (40, 45)) not in controller.calls
+
+
+def test_find_any_falls_back_to_template_when_ocr_misses(monkeypatch, tmp_path: Path) -> None:
+    from gamesight.vision import ocr
+    from gamesight.vision.template import MatchResult, TemplateMatcher
+
+    template_path = tmp_path / "claim_btn.png"
+    template_path.write_bytes(b"placeholder")
+    frame = np.zeros((100, 120, 3), dtype=np.uint8)
+
+    class CaptureFrames:
+        def latest_frame_with_source(self):
+            return frame, None
+
+    monkeypatch.setattr(ocr.TextReader, "read", lambda *_args, **_kwargs: [])
+    monkeypatch.setattr(
+        TemplateMatcher,
+        "locate_best",
+        lambda *_args, **_kwargs: MatchResult(True, 0.94, Rect(20, 30, 40, 20), (40, 40)),
+    )
+
+    controller = FakeController()
+    runner = ScriptRunner(capture_manager=CaptureFrames())
+    runner._controller = controller
+
+    assert runner.execute_step(f'find_any(text="领取", path="{template_path}", action="click")') is True
+    assert ("move_to", (40, 40)) in controller.calls
+
+
+def test_retry_until_is_idempotent_and_retries_until_target_appears(monkeypatch) -> None:
+    from gamesight.vision import ocr
+
+    frame = np.zeros((100, 120, 3), dtype=np.uint8)
+
+    class CaptureFrames:
+        def latest_frame_with_source(self):
+            return frame, None
+
+    controller = FakeController()
+    runner = ScriptRunner(capture_manager=CaptureFrames())
+    runner._controller = controller
+
+    # 1. 目标文字已在画面中 -> 幂等跳过，不触发按键
+    monkeypatch.setattr(
+        ocr.TextReader,
+        "read",
+        lambda *_args, **_kwargs: [ocr.TextLine("星际和平指南", 0.99, Rect(10, 10, 50, 20))],
+    )
+    assert runner.execute_step('retry_until(scan_code=F1, until_text="星际和平指南", max_attempts=3)') is True
+    assert controller.calls == []
+
+    # 2. 初始不在目标界面，第一次按键后未跳转，第二次按键后出现目标文字
+    monkeypatch.setattr(
+        ocr.TextReader,
+        "read",
+        lambda *_args, **_kwargs: (
+            [ocr.TextLine("星际和平指南", 0.99, Rect(10, 10, 50, 20))]
+            if controller.calls.count(("key_down", 59)) >= 2
+            else []
+        ),
+    )
+    assert runner.execute_step('retry_until(scan_code=F1, until_text="星际和平指南", max_attempts=3, interval_seconds=0.2)') is True
+    assert controller.calls.count(("key_down", 59)) == 2
+
+
+def test_run_script_tracks_skipped_steps_count() -> None:
+    runner = ScriptRunner()
+    script = SimpleNamespace(
+        id="skip_counter",
+        game_id="",
+        name="局部跳过脚本",
+        steps=(
+            'find_template(path="missing_a.png", on_failure="skip")',
+            'find_template(path="missing_b.png", on_failure="skip")',
+        ),
+    )
+
+    assert runner.run_script(script, game=SimpleNamespace(process_name="", name="")) is True
+    outcomes = runner.get_status().script_outcomes
+    assert len(outcomes) == 1
+    assert outcomes[0]["outcome"] == "completed"
+    assert outcomes[0]["skipped_steps"] == 2
+    assert len(outcomes[0]["skipped_reasons"]) == 2
+
+
+def test_input_move_rel_and_hold_key_primitives() -> None:
+    class CameraController(FakeController):
+        def move_relative(self, dx: int, dy: int, *, steps: int = 1, interval_seconds: float = 0.0) -> None:
+            self.calls.append(("move_rel", (dx, dy, steps, interval_seconds)))
+
+    controller = CameraController()
+    runner = ScriptRunner()
+    runner._controller = controller
+
+    assert runner.execute_step("input_move_rel(dx=120, dy=-20, steps=4, interval_seconds=0)") is True
+    assert ("move_rel", (120, -20, 4, 0.0)) in controller.calls
+
+    assert runner.execute_step("hold_key(scan_code=W, seconds=0.02)") is True
+    down_idx = controller.calls.index(("key_down", 17))
+    up_idx = controller.calls.index(("key_up", 17))
+    assert down_idx < up_idx
+
+
+def test_snap_back_restores_work_focus_and_f12_triggers_escape(monkeypatch) -> None:
+    from gamesight import windowing
+    from gamesight.core.execution_hotkeys import ExecutionHotkeyManager
+
+    events = []
+    monkeypatch.setattr(windowing, "capture_focus_snapshot", lambda: (7777, (500, 400)))
+    monkeypatch.setattr(
+        windowing,
+        "restore_focus_snapshot",
+        lambda hwnd, pos, activator=None: events.append(("restore", hwnd, pos)) or True,
+    )
+    monkeypatch.setattr(
+        windowing,
+        "escape_to_primary_monitor",
+        lambda **kwargs: events.append(("escape", kwargs.get("preferred_hwnd"), kwargs.get("preferred_pos"))) or {"ok": True},
+    )
+
+    controller = FakeController()
+    runner = ScriptRunner()
+    runner._controller = controller
+
+    assert runner.run_single_step("press_scan_codes(scan_code=Esc)", snap_back=True) is True
+    assert ("restore", 7777, (500, 400)) in events
+
+    # 即使当前没有脚本在运行，按下 F12 停止热键也会触发光标解锁并归位主屏
+    hotkeys = ExecutionHotkeyManager(script_runner=runner)
+    hotkeys._on_stop_triggered()
+    assert ("escape", 7777, (500, 400)) in events
+
+
+def test_move_to_monitor_step_and_auto_virtual_display(monkeypatch) -> None:
+    from gamesight import windowing
+
+    moved_calls = []
+    monkeypatch.setattr(script_runner.sys, "platform", "win32")
+    monkeypatch.setattr(script_runner, "_find_window_by_process", lambda *_: 424242)
+    monkeypatch.setattr(script_runner, "_bring_to_foreground", lambda _hwnd: True)
+    monkeypatch.setattr(
+        windowing,
+        "list_monitors",
+        lambda: [
+            windowing.MonitorInfo(0, 0, 0, 2512, 1232, True, r"\\.\DISPLAY15", "Zako Display Adapter"),
+            windowing.MonitorInfo(1, 2512, 0, 1920, 1080, False, r"\\.\DISPLAY16", "Parsec Virtual Display Adapter"),
+        ],
+    )
+
+    class RectUser32:
+        def GetWindowRect(self, _hwnd, rect_ptr):
+            rect = rect_ptr._obj
+            rect.left, rect.top, rect.right, rect.bottom = 100, 100, 1380, 820
+            return 1
+
+    monkeypatch.setattr(script_runner.ctypes, "windll", SimpleNamespace(user32=RectUser32()))
+    monkeypatch.setattr(
+        windowing,
+        "move_window_to_monitor",
+        lambda hwnd, monitor_index=None, device_name="", hide_from_taskbar=False: (
+            moved_calls.append((hwnd, monitor_index, device_name, hide_from_taskbar))
+            or {"moved": True, "monitor": {"device_name": r"\\.\DISPLAY16", "index": 1}}
+        ),
+    )
+
+    runner = ScriptRunner()
+    runner._controller = FakeController()
+    game = SimpleNamespace(process_name="vivaldi.exe", name="浏览器", virtual_display=True, window_size="")
+
+    assert runner.execute_step("move_to_monitor(hide_from_taskbar=true)", game=game) is True
+    assert moved_calls[-1] == (424242, None, "", True)
+
+    moved_calls.clear()
+    assert runner.execute_step("foreground_window", game=game) is True
+    assert moved_calls[-1] == (424242, None, "", True)
+
+
+def test_click_step_maps_frame_coords_to_virtual_monitor_desktop(monkeypatch) -> None:
+    import numpy as np
+    from gamesight.capture.sources import CaptureSource
+    from gamesight.core.contracts import Rect
+
+    monkeypatch.setattr(script_runner.sys, "platform", "win32")
+
+    class VirtualScreenUser32:
+        def IsWindow(self, hwnd):
+            return 1 if hwnd == 9001 else 0
+
+        def GetClientRect(self, _hwnd, rect_ptr):
+            rect = rect_ptr._obj
+            rect.left, rect.top, rect.right, rect.bottom = 0, 0, 1920, 1080
+            return 1
+
+    monkeypatch.setattr(script_runner.ctypes, "windll", SimpleNamespace(user32=VirtualScreenUser32()))
+    monkeypatch.setattr(
+        script_runner,
+        "_capture_point_to_screen",
+        lambda _hwnd, x, y, _fw, _fh: (2296 + x, 0 + y, (1920, 1080)),
+    )
+
+    class FakeCaptureMgr:
+        selected = CaptureSource("window:9001", "window", "星铁", Rect(2296, 0, 1920, 1080), hwnd=9001, process_name="starrail.exe")
+
+        def latest_frame(self):
+            return np.zeros((1080, 1920, 3), dtype=np.uint8)
+
+    ctrl = FakeController()
+    runner = ScriptRunner(capture_manager=FakeCaptureMgr())
+    runner._controller = ctrl
+
+    # 帧内坐标 (846, 344) 必须自动映射成虚拟屏桌面坐标 (3142, 344)，而不是点到主屏
+    assert runner.execute_step("click(x=846, y=344)") is True
+    assert ("move_to", (3142, 344)) in ctrl.calls
+    assert ("mouse_down", "left") in ctrl.calls
+
+    # 若已传跨屏桌面绝对坐标 (3200, 400)，不重复叠加偏移
+    ctrl.calls.clear()
+    assert runner.execute_step("input_move(x=3200, y=400)") is True
+    assert ("move_to", (3200, 400)) in ctrl.calls
+
+
+def test_ensure_window_on_virtual_display_waits_for_pending_vdd_without_duplicating(monkeypatch) -> None:
+    from gamesight import vdd, windowing
+
+    monkeypatch.setattr(script_runner.sys, "platform", "win32")
+
+    class FakeUser32:
+        def GetWindowRect(self, _hwnd, rect_ptr):
+            rect = rect_ptr._obj
+            rect.left, rect.top, rect.right, rect.bottom = 0, 0, 1280, 720
+            return 1
+
+        def IsWindow(self, _hwnd):
+            return 1
+
+        def GetWindowThreadProcessId(self, _hwnd, pid_ptr):
+            pid_ptr._obj.value = 777
+            return 1
+
+    monkeypatch.setattr(script_runner.ctypes, "windll", SimpleNamespace(user32=FakeUser32()))
+    monkeypatch.setattr(vdd, "find_parsec_vdd_device_paths", lambda: [r"\\?\fake-vdd"])
+    monkeypatch.setattr(vdd, "_close_vdd_handle", lambda _h: None)
+
+    add_calls = []
+    monkeypatch.setattr(vdd.parsec_vdd_manager, "add_display", lambda *a, **k: add_calls.append(a))
+
+    # 模拟此前已添加 index=0 但 Windows 刚刚还在枚举，第 2 次 list_monitors 才看到 DISPLAY16
+    seq = iter([
+        [windowing.MonitorInfo(0, 0, 0, 2296, 1080, True, r"\\.\DISPLAY42", "Zako Display Adapter")],
+        [windowing.MonitorInfo(0, 0, 0, 2296, 1080, True, r"\\.\DISPLAY42", "Zako Display Adapter")],
+        [
+            windowing.MonitorInfo(0, 0, 0, 2296, 1080, True, r"\\.\DISPLAY42", "Zako Display Adapter"),
+            windowing.MonitorInfo(1, 2296, 0, 1920, 1080, False, r"\\.\DISPLAY16", "Parsec Virtual Display Adapter"),
+        ],
+    ])
+    monkeypatch.setattr(windowing, "list_monitors", lambda: next(seq))
+    monkeypatch.setattr(
+        windowing,
+        "move_window_to_monitor",
+        lambda hwnd, **_k: {"moved": True, "hwnd": hwnd, "monitor": {"device_name": r"\\.\DISPLAY16", "adapter_name": "Parsec Virtual Display Adapter", "index": 1}},
+    )
+
+    with vdd.parsec_vdd_manager._lock:
+        vdd.parsec_vdd_manager._indices.append(0)
+        vdd.parsec_vdd_manager._managed_devices[0] = {r"\\.\display16"}
+    monkeypatch.setattr(vdd.parsec_vdd_manager, "_ensure_watchdog", lambda: None)
+
+    try:
+        runner = ScriptRunner()
+        res = runner._ensure_window_on_virtual_display(8888, ensure_vdd=True)
+        assert res and res["moved"] is True
+        assert add_calls == []
+    finally:
+        with vdd.parsec_vdd_manager._lock:
+            vdd.parsec_vdd_manager._indices.clear()
+            vdd.parsec_vdd_manager._managed_devices.clear()
+            vdd.parsec_vdd_manager._managed_windows.clear()
+            vdd.parsec_vdd_manager._had_managed_windows = False

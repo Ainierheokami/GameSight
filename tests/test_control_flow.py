@@ -25,6 +25,41 @@ def test_kill_process_and_close_window():
     assert runner.execute_step('close_window: process_name="non_existent_fake_app.exe"') is True
 
 
+def test_kill_process_exact_name_avoids_prefix_collision(monkeypatch):
+    import os
+    import subprocess
+    import psutil
+
+    killed: list[int] = []
+
+    class FakeProc:
+        def __init__(self, pid: int, name: str) -> None:
+            self.info = {"pid": pid, "name": name}
+            self._pid = pid
+
+        def kill(self) -> None:
+            killed.append(self._pid)
+
+        def terminate(self) -> None:
+            killed.append(self._pid)
+
+    monkeypatch.setattr(subprocess, "run", lambda *args, **kwargs: subprocess.CompletedProcess(args[0], 1))
+    monkeypatch.setattr(
+        psutil,
+        "process_iter",
+        lambda attrs=None: [
+            FakeProc(os.getpid(), "games.exe"),
+            FakeProc(9001, "gamesight-web.exe"),
+            FakeProc(9002, "gamesight-mcp.exe"),
+            FakeProc(9003, "Games.exe"),
+        ],
+    )
+
+    runner = ScriptRunner()
+    assert runner.execute_step('kill_process(process_name="games.exe", wait_seconds=0.01)') is True
+    assert killed == [9003]
+
+
 def test_recursion_protection(tmp_path: Path) -> None:
     paths = AppPaths.for_project(tmp_path)
     registry = ProfileRegistry(paths=paths)

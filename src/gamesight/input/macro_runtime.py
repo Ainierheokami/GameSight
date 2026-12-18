@@ -6,11 +6,18 @@ import ctypes
 import sys
 from dataclasses import asdict, dataclass
 from threading import Event, RLock, Thread, current_thread
-from typing import Callable, Literal
+from typing import Any, Callable, Literal
 
 from gamesight.input.contracts import InputController
 from gamesight.input.hotkeys import HotkeyService
-from gamesight.input.macro import Macro, MacroRecorder, MacroReplayer, macro_to_task_steps
+from gamesight.input.macro import (
+    ClickSnapshot,
+    Macro,
+    MacroRecorder,
+    MacroReplayer,
+    macro_to_semantic_steps,
+    macro_to_task_steps,
+)
 from gamesight.input.sendinput import SendInputController
 
 MacroState = Literal["idle", "recording", "playing"]
@@ -42,14 +49,18 @@ class MacroRuntime:
         controller_factory: Callable[[], InputController] = SendInputController,
         install_input_hooks: bool = True,
         move_interval_ms: int = 16,
+        snapshot_provider: Callable[[int, int], tuple[Any, tuple[int, int]] | None] | None = None,
     ) -> None:
         self._controller_factory = controller_factory
         self._install_input_hooks = install_input_hooks
         self._move_interval_ms = max(1, move_interval_ms)
+        self._snapshot_provider = snapshot_provider
         self._lock = RLock()
         self._state: MacroState = "idle"
         self._recorder: MacroRecorder | None = None
         self._latest: Macro | None = None
+        self._click_snapshots: list[ClickSnapshot] = []
+        self._latest_snapshots: list[ClickSnapshot] = []
         self._revision = 0
         self._last_move_ms = -self._move_interval_ms
         self._keyboard_listener = None
@@ -130,6 +141,8 @@ class MacroRuntime:
                 raise RuntimeError(f"Cannot record while macro state is {self._state}")
             self._recorder = MacroRecorder()
             self._latest = None
+            self._click_snapshots = []
+            self._latest_snapshots = []
             self._last_error = None
             self._last_move_ms = -self._move_interval_ms
             self._mouse_button_states = {"left": False, "right": False, "middle": False}
@@ -151,7 +164,12 @@ class MacroRuntime:
             recorder = self._recorder
             self._recorder = None
             macro = recorder.finish()
-            self._latest = self._without_trailing_click(macro, control_clicks)
+            trimmed = self._without_trailing_click(macro, control_clicks)
+            self._latest = trimmed
+            kept_downs = sum(1 for event in trimmed.events if event.kind == "mouse_down")
+            max_t = trimmed.events[-1].t_ms if trimmed.events else -1
+            self._latest_snapshots = [snap for snap in self._click_snapshots if snap.t_ms <= max_t][:kept_downs]
+            self._click_snapshots = []
             self._revision += 1
             self._state = "idle"
             keyboard_listener, mouse_listener, mouse_poll_thread = self._keyboard_listener, self._mouse_listener, self._mouse_poll_thread
@@ -172,6 +190,31 @@ class MacroRuntime:
         with self._lock:
             macro = self._latest
         return macro_to_task_steps(macro) if macro else []
+
+    def semantic_steps(
+        self,
+        *,
+        ocr_reader: Any | None = None,
+        asset_registrar: Callable[[Any, tuple[int, int], int], str | None] | None = None,
+        min_sleep_seconds: float = 0.35,
+        lang: str = "",
+    ) -> tuple[list[str], int]:
+        """将最近一次录制导出为带视觉定位的语义化脚本步骤，返回 (steps, snapshot_count)。"""
+
+        with self._lock:
+            macro = self._latest
+            snapshots = list(self._latest_snapshots)
+        if not macro:
+            return [], 0
+        steps = macro_to_semantic_steps(
+            macro,
+            snapshots=snapshots,
+            ocr_reader=ocr_reader,
+            asset_registrar=asset_registrar,
+            min_sleep_seconds=min_sleep_seconds,
+            lang=lang,
+        )
+        return steps, len(snapshots)
 
     @staticmethod
     def _without_trailing_click(macro: Macro, control_clicks: tuple[tuple[int, int], ...]) -> Macro:
@@ -303,8 +346,28 @@ class MacroRuntime:
             if self._state != "recording" or self._mouse_button_states[button] == pressed:
                 return
             self._mouse_button_states[button] = pressed
+        snapshot_data = None
+        if pressed and self._snapshot_provider is not None:
+            try:
+                snapshot_data = self._snapshot_provider(x, y)
+            except Exception:
+                snapshot_data = None
         self.record_event("move", (x, y), force=True)
         self.record_event("mouse_down" if pressed else "mouse_up", button)
+        if pressed and snapshot_data is not None:
+            frame, frame_pos = snapshot_data
+            with self._lock:
+                if self._state == "recording" and self._recorder is not None and len(self._click_snapshots) < 60:
+                    t_ms = self._recorder.elapsed_ms()
+                    self._click_snapshots.append(
+                        ClickSnapshot(
+                            t_ms=t_ms,
+                            screen_pos=(x, y),
+                            frame_pos=frame_pos,
+                            frame=frame,
+                            button=button,
+                        )
+                    )
 
     def _capture_scroll(self, x: int, y: int, dx: int, dy: int) -> None:
         self.record_event("move", (round(x), round(y)), force=True)

@@ -20,12 +20,14 @@ from fastapi.staticfiles import StaticFiles
 from threading import Thread
 from typing import Any
 from gamesight import __version__
+from gamesight.web import system_ops
 from gamesight.capture import CaptureManager
 from gamesight.core.capture import capture_screen
 from gamesight.core.contracts import Rect
 from gamesight.core.logging_service import log_service
 from gamesight.core.overlay import LogOverlay
 from gamesight.core.script_runner import ScriptRunner, _bring_to_foreground, _process_is_elevated
+from gamesight.core.user_prompts import user_prompt_broker
 from gamesight.hud import HudSettingsRegistry
 from gamesight.core.overlay import HudStyle
 from gamesight.input.macro_runtime import MacroRuntime
@@ -89,6 +91,9 @@ async def lifespan(_app: FastAPI):
     try:
         yield
     finally:
+        from gamesight.vdd import parsec_vdd_manager
+
+        parsec_vdd_manager.close()
         execution_hotkey_manager.stop()
         macro_runtime.close()
         capture_manager.close()
@@ -101,13 +106,76 @@ app = FastAPI(
     description="Local control surface for GameSight automation.",
     lifespan=lifespan,
 )
+def _macro_click_snapshot(screen_x: int, screen_y: int) -> tuple[np.ndarray, tuple[int, int]] | None:
+    """捕获点击瞬间的游戏帧并把桌面坐标映射到帧内像素坐标。"""
+    import cv2
+
+    frame, source = capture_manager.latest_frame_with_source()
+    if frame is None:
+        return None
+    if frame.ndim == 3 and frame.shape[2] == 4:
+        frame = cv2.cvtColor(frame, cv2.COLOR_BGRA2BGR)
+    else:
+        frame = frame.copy()
+    frame_h, frame_w = frame.shape[:2]
+    hwnd = getattr(source, "hwnd", None) if source is not None else None
+    bounds = getattr(source, "bounds", None) if source is not None else None
+
+    if hwnd and sys.platform == "win32":
+        class Point(ctypes.Structure):
+            _fields_ = [("x", ctypes.c_long), ("y", ctypes.c_long)]
+
+        class ClientRect(ctypes.Structure):
+            _fields_ = [("left", ctypes.c_long), ("top", ctypes.c_long), ("right", ctypes.c_long), ("bottom", ctypes.c_long)]
+
+        pt = Point(int(screen_x), int(screen_y))
+        rect = ClientRect()
+        user32 = ctypes.windll.user32
+        if not user32.ScreenToClient(int(hwnd), ctypes.byref(pt)) or not user32.GetClientRect(int(hwnd), ctypes.byref(rect)):
+            return None
+        client_w = max(1, rect.right - rect.left)
+        client_h = max(1, rect.bottom - rect.top)
+        fx = int(round(pt.x * (frame_w / client_w)))
+        fy = int(round(pt.y * (frame_h / client_h)))
+    elif bounds is not None:
+        fx = int(screen_x) - int(getattr(bounds, "x", 0))
+        fy = int(screen_y) - int(getattr(bounds, "y", 0))
+    else:
+        fx, fy = int(screen_x), int(screen_y)
+
+    if not (0 <= fx < frame_w and 0 <= fy < frame_h):
+        return None
+    return frame, (fx, fy)
+
+
 capture_manager = CaptureManager()
-macro_runtime = MacroRuntime()
+macro_runtime = MacroRuntime(snapshot_provider=_macro_click_snapshot)
 hud_registry = HudSettingsRegistry()
 overlay = LogOverlay(lines=4, style=hud_registry.load())
 osd_registry = OsdRegistry()
 profile_registry = ProfileRegistry()
 script_runner = ScriptRunner(overlay, profile_registry=profile_registry, capture_manager=capture_manager)
+
+
+def _on_vdd_auto_teardown(expired_windows: list[Any]) -> None:
+    """被虚拟屏托管的窗口全部退出后，同步清理已失效的捕获源与 HUD 状态。"""
+    expired_hwnds = {int(getattr(item, "hwnd", 0) or 0) for item in expired_windows}
+    selected = capture_manager.selected
+    if selected is not None and selected.hwnd in expired_hwnds:
+        capture_manager.clear()
+        try:
+            overlay.detach()
+        except Exception:
+            pass
+    with script_runner._lock:
+        if script_runner._current_status.captured_hwnd in expired_hwnds:
+            script_runner._current_status.captured_hwnd = None
+            script_runner._current_status.captured_process = ""
+
+
+from gamesight.vdd import parsec_vdd_manager as _parsec_vdd_manager
+
+_parsec_vdd_manager.add_teardown_listener(_on_vdd_auto_teardown)
 execution_hotkey_manager = ExecutionHotkeyManager(
     config_path=app_paths.config_dir / "execution_hotkeys.json",
     script_runner=script_runner,
@@ -162,6 +230,7 @@ class GameProfileRequest(BaseModel):
     reference_resolution: str = ""
     window_size: str = ""
     ocr_lang: str = ""
+    virtual_display: bool = False
 
 
 class ScriptProfileRequest(BaseModel):
@@ -239,6 +308,52 @@ def macro_steps() -> dict[str, object]:
     return {"revision": status.revision, "steps": macro_runtime.task_steps()}
 
 
+@app.get("/api/macro/semantic-steps")
+def macro_semantic_steps(game_id: str = "", save_templates: bool = True) -> dict[str, object]:
+    """将最近一次录制导出为带 OCR 区域和自动模板的语义化脚本步骤。"""
+    import cv2
+
+    clean_game_id = game_id.strip()
+    lang = ""
+    if clean_game_id:
+        try:
+            lang = str(getattr(_game_profile(clean_game_id), "ocr_lang", "") or "")
+        except HTTPException:
+            clean_game_id = ""
+
+    def register_click_crop(frame: np.ndarray, pos: tuple[int, int], click_index: int) -> str | None:
+        if not save_templates or not clean_game_id:
+            return None
+        frame_h, frame_w = frame.shape[:2]
+        fx, fy = pos
+        half = 32
+        left = max(0, min(frame_w - 1, fx - half))
+        top = max(0, min(frame_h - 1, fy - half))
+        right = min(frame_w, left + 64)
+        bottom = min(frame_h, top + 64)
+        if right - left < 16 or bottom - top < 16:
+            return None
+        success, encoded = cv2.imencode(".png", frame[top:bottom, left:right])
+        if not success:
+            return None
+        record = register_asset(
+            profile_registry.paths,
+            clean_game_id,
+            f"rec_{macro_runtime.status().revision}_{click_index}",
+            encoded.tobytes(),
+            source_size=(frame_w, frame_h),
+            source_rect=(left, top, right - left, bottom - top),
+        )
+        return f"asset://{record['id']}"
+
+    status = macro_runtime.status()
+    steps, snapshot_count = macro_runtime.semantic_steps(
+        asset_registrar=register_click_crop if (save_templates and clean_game_id) else None,
+        lang=lang,
+    )
+    return {"revision": status.revision, "steps": steps, "snapshot_count": snapshot_count}
+
+
 @app.post("/api/macro/record/toggle")
 def toggle_macro_recording(request: MacroRecordToggleRequest | None = None) -> dict[str, object]:
     try:
@@ -279,6 +394,92 @@ def save_game(request: GameProfileRequest) -> dict[str, object]:
     except ValueError as error:
         raise HTTPException(422, str(error)) from error
     return {"game": profile.json()}
+
+
+def _effective_game_process_name(game: GameProfile) -> str:
+    clean = (game.process_name or "").strip()
+    if clean:
+        return clean
+    if game.launch_path:
+        return Path(game.launch_path).name
+    return ""
+
+
+@app.get("/api/games/processes")
+def list_game_processes() -> dict[str, object]:
+    """Return runtime process, window, capture, and virtual-display state for configured games."""
+    import psutil
+    from gamesight.vdd import parsec_vdd_manager
+
+    profile_registry.ensure_defaults()
+    games_list = profile_registry.games()
+
+    procs_by_name: dict[str, list[dict[str, object]]] = {}
+    for proc in psutil.process_iter(["pid", "name", "memory_info"]):
+        try:
+            raw_name = (proc.info.get("name") or "").strip()
+            if not raw_name:
+                continue
+            key = raw_name.lower().removesuffix(".exe")
+            mem = proc.info.get("memory_info")
+            rss_mb = round(float(mem.rss) / (1024 * 1024), 1) if mem else 0.0
+            procs_by_name.setdefault(key, []).append({"pid": int(proc.info["pid"]), "memory_mb": rss_mb})
+        except (psutil.NoSuchProcess, psutil.AccessDenied):
+            continue
+
+    windows = [src.json() for src in capture_manager.sources() if src.kind == "window"]
+    windows_by_name: dict[str, list[dict[str, object]]] = {}
+    for win in windows:
+        w_proc = str(win.get("process_name") or "").strip().lower().removesuffix(".exe")
+        if w_proc:
+            windows_by_name.setdefault(w_proc, []).append(win)
+
+    vdd_info = parsec_vdd_manager.status()
+    managed_windows = vdd_info.get("managed_windows") if isinstance(vdd_info, dict) else []
+    managed_by_hwnd = {
+        int(item["hwnd"]): item
+        for item in (managed_windows or [])
+        if isinstance(item, dict) and item.get("hwnd") is not None
+    }
+    selected_hwnd = capture_manager.selected.hwnd if capture_manager.selected else None
+
+    entries: list[dict[str, object]] = []
+    for g in games_list:
+        target_proc = _effective_game_process_name(g)
+        key = target_proc.lower().removesuffix(".exe") if target_proc else ""
+        matched_procs = procs_by_name.get(key, []) if key else []
+        matched_wins = windows_by_name.get(key, []) if key else []
+        pids = [int(p["pid"]) for p in matched_procs]
+        memory_mb = round(sum(float(p["memory_mb"]) for p in matched_procs), 1)
+
+        vdd_device = ""
+        on_vdd = False
+        captured = False
+        for win in matched_wins:
+            hwnd = int(win["hwnd"])
+            if selected_hwnd is not None and hwnd == selected_hwnd:
+                captured = True
+            managed = managed_by_hwnd.get(hwnd)
+            if managed:
+                on_vdd = True
+                vdd_device = str(managed.get("device_name") or "")
+
+        entries.append(
+            {
+                "game_id": g.id,
+                "name": g.name,
+                "process_name": target_proc,
+                "virtual_display_pref": bool(g.virtual_display),
+                "running": bool(pids or matched_wins),
+                "pids": pids,
+                "memory_mb": memory_mb,
+                "windows": matched_wins,
+                "captured": captured,
+                "on_virtual_display": on_vdd,
+                "virtual_device": vdd_device,
+            }
+        )
+    return {"processes": entries}
 
 
 @app.delete("/api/games/{game_id}")
@@ -503,6 +704,12 @@ def launch_game(game_id: str) -> dict[str, object]:
                     timeout=max(0.0, float(game.launch_wait_seconds)),
                 )
                 held = _hold_window_size(game, source.hwnd)
+                vdd_move: dict[str, object] | None = None
+                if source.hwnd and script_runner._should_use_virtual_display(game):
+                    try:
+                        vdd_move = script_runner._ensure_window_on_virtual_display(source.hwnd, game, ensure_vdd=True)
+                    except Exception as error:
+                        log_service.warn("CAPTURE", f"🖥️ 启动后自动移至虚拟屏略过: {error}")
                 if source.hwnd:
                     _bring_to_foreground(source.hwnd)
                     try:
@@ -512,6 +719,8 @@ def launch_game(game_id: str) -> dict[str, object]:
                 bound = {"capture_bound": True, "selected": source.json()}
                 if held:
                     bound["window_size_lock"] = held
+                if vdd_move:
+                    bound["virtual_display_move"] = vdd_move
             except (LookupError, ValueError) as error:
                 log_service.warn("CAPTURE", f"程序已启动，但自动绑定窗口失败: {error}")
                 bound = {"capture_bound": False, "capture_error": str(error)}
@@ -520,6 +729,55 @@ def launch_game(game_id: str) -> dict[str, object]:
         raise HTTPException(422, str(error)) from error
     except Exception as error:
         raise HTTPException(500, f"Launch failed: {error}") from error
+
+
+class TerminateGameRequest(BaseModel):
+    force: bool = True
+    tree: bool = True
+
+
+@app.post("/api/games/{game_id}/terminate")
+def terminate_game(game_id: str, request: TerminateGameRequest | None = None) -> dict[str, object]:
+    """Terminate a configured game's processes and reclaim any orphaned virtual display."""
+    import time
+    from gamesight.core.script_runner import terminate_process_by_name
+    from gamesight.vdd import parsec_vdd_manager
+
+    game = _game_profile(game_id)
+    target_proc = _effective_game_process_name(game)
+    if not target_proc:
+        raise HTTPException(422, f"游戏「{game.name}」未配置可识别的进程名。")
+
+    force = request.force if request else True
+    tree = request.tree if request else True
+    log_service.info("SYSTEM", f"🛑 WebUI 请求关闭游戏「{game.name}」进程 ({target_proc})...")
+
+    killed = terminate_process_by_name(target_proc, force=force, tree=tree)
+    target_key = target_proc.lower().removesuffix(".exe")
+
+    selected = capture_manager.selected
+    if selected and (selected.process_name or "").lower().removesuffix(".exe") == target_key:
+        capture_manager.clear()
+        try:
+            overlay.detach()
+        except Exception:
+            pass
+    script_runner.clear_captured_process(target_proc) if hasattr(script_runner, "clear_captured_process") else None
+
+    if killed:
+        time.sleep(0.25)
+    vdd_reconcile = parsec_vdd_manager.reconcile_managed_windows()
+    log_service.info(
+        "SYSTEM",
+        f"✅ 游戏「{game.name}」进程处理完成 (terminated={killed})",
+    )
+    return {
+        "game_id": game.id,
+        "name": game.name,
+        "process_name": target_proc,
+        "terminated": killed,
+        "vdd": vdd_reconcile,
+    }
 
 
 @app.get("/api/scripts")
@@ -549,6 +807,7 @@ def delete_script(script_id: str) -> dict[str, object]:
 class StepRunRequest(BaseModel):
     step_expr: str
     game_id: str = ""
+    snap_back: bool | None = None
 
 
 @app.post("/api/scripts/step/run")
@@ -564,7 +823,7 @@ def run_single_step(request: StepRunRequest) -> dict[str, object]:
         except Exception:
             pass
     try:
-        success = script_runner.run_single_step(step_expr, game=game)
+        success = script_runner.run_single_step(step_expr, game=game, snap_back=request.snap_back)
         return {"success": success, "step_expr": step_expr}
     except Exception as e:
         log_service.error("SCRIPT", f"单步调试执行失败: {e}")
@@ -636,6 +895,7 @@ def run_task(task_id: str) -> dict[str, object]:
 def execution_status() -> dict[str, object]:
     return {
         "status": script_runner.get_status().json(),
+        "pending_prompts": user_prompt_broker.pending_snapshots(),
         # The stdio MCP process may run at a lower integrity level than this
         # WebUI service.  Advertising the service integrity lets it safely use
         # this process as the input-injection broker instead of spawning an
@@ -666,6 +926,132 @@ def toggle_pause_execution() -> dict[str, object]:
 def stop_execution() -> dict[str, object]:
     stopped = script_runner.stop()
     return {"stopped": stopped, "status": script_runner.get_status().json()}
+
+
+class SnapBackRequest(BaseModel):
+    enabled: bool = True
+
+
+@app.post("/api/execution/snap-back")
+def set_execution_snap_back(request: SnapBackRequest) -> dict[str, object]:
+    """开启或关闭瞬时借用归还模式（虚拟屏测试时点完立即解除锁鼠并归还主屏焦点）。"""
+    enabled = script_runner.set_snap_back(request.enabled)
+    return {"snap_back": enabled, "status": script_runner.get_status().json()}
+
+
+@app.post("/api/execution/virtual-display")
+def set_execution_virtual_display(request: SnapBackRequest) -> dict[str, object]:
+    """开启或关闭运行时自动把目标窗口移至独立虚拟屏。"""
+    enabled = script_runner.set_virtual_display(request.enabled)
+    return {"virtual_display": enabled, "status": script_runner.get_status().json()}
+
+
+@app.post("/api/execution/escape")
+def escape_execution_focus() -> dict[str, object]:
+    """手动触发解除 ClipCursor 锁鼠并归位焦点到主屏工作窗口。"""
+    return script_runner.escape_focus()
+
+
+@app.get("/api/monitors")
+def monitors() -> dict[str, object]:
+    from gamesight.windowing import list_monitors
+
+    return {"monitors": [item.json() for item in list_monitors()]}
+
+
+class MoveWindowRequest(BaseModel):
+    hwnd: int | None = None
+    monitor_index: int | None = None
+    device_name: str = ""
+    hide_from_taskbar: bool = False
+
+
+@app.post("/api/windows/move-to-monitor")
+def move_window_to_monitor_endpoint(request: MoveWindowRequest) -> dict[str, object]:
+    from gamesight.vdd import parsec_vdd_manager
+    from gamesight.windowing import move_window_to_monitor
+
+    selected = capture_manager.selected
+    target_hwnd = request.hwnd or (selected.hwnd if selected else None)
+    if not target_hwnd:
+        raise HTTPException(422, "未指定窗口句柄且当前未绑定游戏窗口")
+    try:
+        result = move_window_to_monitor(
+            int(target_hwnd),
+            monitor_index=request.monitor_index,
+            device_name=request.device_name,
+            hide_from_taskbar=request.hide_from_taskbar,
+        )
+        mon = result.get("monitor") if isinstance(result, dict) else None
+        if isinstance(mon, dict) and parsec_vdd_manager.is_managed_monitor(mon):
+            proc_name = selected.process_name if (selected and selected.hwnd == int(target_hwnd) and selected.process_name) else ""
+            parsec_vdd_manager.register_managed_window(
+                int(target_hwnd),
+                process_name=proc_name,
+                device_name=str(mon.get("device_name") or ""),
+                adapter_name=str(mon.get("adapter_name") or ""),
+            )
+        return result
+    except ValueError as error:
+        raise HTTPException(422, str(error)) from error
+    except RuntimeError as error:
+        raise HTTPException(409, str(error)) from error
+
+
+class AddVddDisplayRequest(BaseModel):
+    resolution: str = "1920x1080"
+    refresh_rate: int = 60
+    auto_install: bool = True
+
+
+@app.get("/api/vdd/status")
+def get_vdd_status() -> dict[str, object]:
+    from gamesight.vdd import parsec_vdd_manager
+
+    return parsec_vdd_manager.status()
+
+
+@app.post("/api/vdd/install")
+def install_vdd_driver() -> dict[str, object]:
+    """一键下载并静默安装开源/官方签名的 Parsec 独立虚拟显示器驱动。"""
+    from gamesight.vdd import parsec_vdd_manager
+
+    try:
+        return parsec_vdd_manager.install()
+    except PermissionError as error:
+        raise HTTPException(403, str(error)) from error
+    except Exception as error:
+        raise HTTPException(409, str(error)) from error
+
+
+@app.post("/api/vdd/displays")
+def add_vdd_display(request: AddVddDisplayRequest) -> dict[str, object]:
+    from gamesight.vdd import parsec_vdd_manager
+
+    try:
+        return parsec_vdd_manager.add_display(
+            request.resolution,
+            refresh_rate=request.refresh_rate,
+            auto_install=request.auto_install,
+        )
+    except ValueError as error:
+        raise HTTPException(422, str(error)) from error
+    except PermissionError as error:
+        raise HTTPException(403, str(error)) from error
+    except RuntimeError as error:
+        raise HTTPException(409, str(error)) from error
+
+
+@app.delete("/api/vdd/displays/{target}")
+def remove_vdd_display(target: str) -> dict[str, object]:
+    from gamesight.vdd import parsec_vdd_manager
+
+    try:
+        return parsec_vdd_manager.remove_display(target)
+    except ValueError as error:
+        raise HTTPException(422, str(error)) from error
+    except RuntimeError as error:
+        raise HTTPException(409, str(error)) from error
 
 
 class ExecutionHotkeyRequest(BaseModel):
@@ -886,7 +1272,12 @@ def capture_sources() -> dict[str, list[dict[str, object]]]:
 
 @app.get("/api/capture/status")
 def capture_status() -> dict[str, object]:
-    return {"selected": capture_manager.selected.json() if capture_manager.selected else None, "fps": capture_manager.fps, "gpu_accelerated": True}
+    selected = capture_manager.selected
+    if selected is not None and selected.hwnd is not None and sys.platform == "win32":
+        if not ctypes.windll.user32.IsWindow(int(selected.hwnd)):
+            capture_manager.clear()
+            selected = None
+    return {"selected": selected.json() if selected else None, "fps": capture_manager.fps, "gpu_accelerated": True}
 
 
 @app.put("/api/capture/settings")
@@ -1064,6 +1455,190 @@ def save_osd_target(request: OsdTargetRequest) -> dict[str, object]:
     return {"target": target.json()}
 
 
+class AgentPromptCreateRequest(BaseModel):
+    question: str = Field(..., min_length=1, max_length=2000)
+    title: str = "Agent 需要您的确认"
+    options: list[str] = Field(default_factory=list)
+    multi_select: bool = False
+    allow_custom: bool = True
+    default_option: str = ""
+    game_id: str = ""
+    context: str = ""
+    timeout_seconds: float = 300.0
+    wait_seconds: float = 0.0
+
+
+class AgentPromptRespondRequest(BaseModel):
+    selected_options: list[str] = Field(default_factory=list)
+    answer_text: str = ""
+
+
+class AgentPromptCancelRequest(BaseModel):
+    reason: str = "用户或 Agent 取消了本次询问"
+
+
+@app.get("/api/agent/prompts")
+def list_agent_prompts(status: str = "") -> dict[str, object]:
+    return {"prompts": user_prompt_broker.list_prompts(status=status)}
+
+
+@app.post("/api/agent/prompts")
+def create_agent_prompt(request: AgentPromptCreateRequest) -> dict[str, object]:
+    try:
+        prompt = user_prompt_broker.create_prompt(
+            question=request.question,
+            title=request.title,
+            options=request.options,
+            multi_select=request.multi_select,
+            allow_custom=request.allow_custom,
+            default_option=request.default_option,
+            game_id=request.game_id,
+            context=request.context,
+            timeout_seconds=request.timeout_seconds,
+        )
+        wait = max(0.0, min(float(request.wait_seconds or 0.0), 40.0))
+        if wait > 0:
+            prompt = user_prompt_broker.get_prompt(str(prompt["prompt_id"]), wait_seconds=wait)
+    except ValueError as error:
+        raise HTTPException(422, str(error)) from error
+    return {"prompt": prompt}
+
+
+@app.get("/api/agent/prompts/{prompt_id}")
+def get_agent_prompt(prompt_id: str, wait_seconds: float = 0.0) -> dict[str, object]:
+    target = "" if prompt_id.strip().lower() == "latest" else prompt_id
+    try:
+        prompt = user_prompt_broker.get_prompt(target, wait_seconds=wait_seconds)
+    except KeyError as error:
+        raise HTTPException(404, str(error)) from error
+    return {"prompt": prompt}
+
+
+@app.post("/api/agent/prompts/{prompt_id}/respond")
+def respond_agent_prompt(prompt_id: str, request: AgentPromptRespondRequest) -> dict[str, object]:
+    try:
+        prompt = user_prompt_broker.respond(
+            prompt_id,
+            selected_options=request.selected_options,
+            answer_text=request.answer_text,
+        )
+    except KeyError as error:
+        raise HTTPException(404, str(error)) from error
+    except ValueError as error:
+        raise HTTPException(422, str(error)) from error
+    except RuntimeError as error:
+        raise HTTPException(409, str(error)) from error
+    return {"prompt": prompt}
+
+
+@app.post("/api/agent/prompts/{prompt_id}/cancel")
+def cancel_agent_prompt(prompt_id: str, request: AgentPromptCancelRequest | None = None) -> dict[str, object]:
+    target = "" if prompt_id.strip().lower() == "latest" else prompt_id
+    reason = request.reason if request else "用户或 Agent 取消了本次询问"
+    try:
+        prompt = user_prompt_broker.cancel(target, reason=reason)
+    except KeyError as error:
+        raise HTTPException(404, str(error)) from error
+    return {"prompt": prompt}
+
+
+class ApplyUpdatesRequest(BaseModel):
+    pull_git: bool = False
+    rebuild_frontend: bool = True
+    restart_after: bool = False
+    force_restart: bool = False
+
+
+class RestartServiceRequest(BaseModel):
+    force: bool = False
+
+
+@app.get("/api/system/info")
+def system_info() -> dict[str, object]:
+    """返回轻量级运行实例标识信息。"""
+    return system_ops.get_system_info()
+
+
+@app.get("/api/system/updates")
+def get_system_updates(fetch: bool = False) -> dict[str, object]:
+    """检查本地源码、前端构建产物及 Git 更新状态。"""
+    return system_ops.check_for_updates(fetch_remote=fetch)
+
+
+@app.post("/api/system/updates/check")
+def check_system_updates() -> dict[str, object]:
+    """主动拉取 Git 远程元数据并检查前后端更新状态。"""
+    return system_ops.check_for_updates(fetch_remote=True)
+
+
+@app.post("/api/system/updates/apply")
+def apply_system_updates(request: ApplyUpdatesRequest) -> dict[str, object]:
+    """应用更新（可选 git pull 与前端重编译），并按需触发重启。"""
+    try:
+        result = system_ops.apply_updates(
+            pull_git=request.pull_git,
+            rebuild_frontend=request.rebuild_frontend,
+        )
+    except ValueError as error:
+        raise HTTPException(422, str(error)) from error
+    except RuntimeError as error:
+        raise HTTPException(500, str(error)) from error
+
+    if request.restart_after:
+        if script_runner.get_status().is_running and not request.force_restart:
+            result["restart"] = {
+                "restarting": False,
+                "blocked": True,
+                "reason": "当前有脚本或任务正在执行，更新已应用，请停止脚本后手动重启服务。",
+            }
+        else:
+            try:
+                result["restart"] = system_ops.schedule_service_restart()
+            except RuntimeError as error:
+                raise HTTPException(500, str(error)) from error
+    return result
+
+
+@app.post("/api/system/restart")
+def restart_service(request: RestartServiceRequest | None = None) -> dict[str, object]:
+    """优雅关闭当前服务实例并自动重新拉起。"""
+    force = bool(request.force) if request else False
+    if script_runner.get_status().is_running and not force:
+        raise HTTPException(409, "当前有脚本或任务正在运行，请先停止或确认强制重启")
+    try:
+        return system_ops.schedule_service_restart()
+    except RuntimeError as error:
+        raise HTTPException(500, str(error)) from error
+
+
+def _open_browser_when_ready(url: str = "http://127.0.0.1:8787", *, timeout_seconds: float = 30.0) -> None:
+    """后台等待本地服务健康检查就绪后再打开浏览器，避免一启动就弹出无法访问页面。"""
+    import os
+    import time
+    from urllib.request import ProxyHandler, Request, build_opener
+    import webbrowser
+
+    if os.environ.get("GAMESIGHT_OPEN_BROWSER", "").strip().lower() not in {"1", "true", "yes"}:
+        return
+
+    health_url = f"{url.rstrip('/')}/api/health"
+
+    def _wait_and_open() -> None:
+        opener = build_opener(ProxyHandler({}))
+        deadline = time.monotonic() + max(1.0, float(timeout_seconds))
+        while time.monotonic() < deadline:
+            try:
+                with opener.open(Request(health_url, headers={"Connection": "close"}), timeout=1.0) as resp:
+                    if getattr(resp, "status", 0) == 200:
+                        webbrowser.open(url)
+                        return
+            except Exception:
+                pass
+            time.sleep(0.15)
+
+    Thread(target=_wait_and_open, name="gamesight-open-browser", daemon=True).start()
+
+
 def run() -> None:
     """Launch the console on localhost only."""
 
@@ -1072,8 +1647,9 @@ def run() -> None:
     from gamesight import enable_windows_ansi_support
 
     enable_windows_ansi_support()
+    _open_browser_when_ready()
 
-    uvicorn.run(
+    config = uvicorn.Config(
         "gamesight.web.app:app",
         host="127.0.0.1",
         port=8787,
@@ -1082,6 +1658,11 @@ def run() -> None:
         log_level="debug",
         use_colors=True,
     )
+    server = uvicorn.Server(config)
+    system_ops.register_uvicorn_server(server)
+    server.run()
+    if system_ops.is_restart_requested():
+        sys.exit(system_ops.RESTART_EXIT_CODE)
 
 
 if __name__ == "__main__":

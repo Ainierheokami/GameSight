@@ -116,3 +116,25 @@ def test_recording_revision_changes_only_after_a_completed_recording() -> None:
 
     assert runtime.status().revision == 1
     assert runtime.task_steps()[0].startswith("input_move(")
+
+
+def test_runtime_captures_click_snapshots_and_discards_trailing_control_click() -> None:
+    import numpy as np
+
+    frame = np.zeros((200, 300, 3), dtype=np.uint8)
+    runtime = MacroRuntime(
+        controller_factory=FakeController,
+        install_input_hooks=False,
+        snapshot_provider=lambda sx, sy: (frame, (sx - 10, sy - 20)),
+    )
+    runtime.start_recording()
+    button = SimpleNamespace(name="left")
+    runtime._capture_click(110, 120, button, True)
+    runtime._capture_click(110, 120, button, False)
+    runtime._capture_click(800, 600, button, True)
+    runtime._capture_click(800, 600, button, False)
+    runtime.stop_recording(control_clicks=((800, 600),))
+
+    steps, snapshot_count = runtime.semantic_steps(ocr_reader=SimpleNamespace(read=lambda *a, **k: []))
+    assert snapshot_count == 1
+    assert steps == ['click(x=100, y=100, button="left")']

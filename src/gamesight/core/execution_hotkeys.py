@@ -126,3 +126,8 @@ class ExecutionHotkeyManager:
             status = self._script_runner.get_status()
             if status.is_running:
                 self._script_runner.stop()
+            # 无论脚本是否在跑，按下 F12 都顺手解除锁鼠并切回主屏工作窗口
+            try:
+                self._script_runner.escape_focus()
+            except Exception as error:
+                log_service.debug("SYSTEM", f"F12 归位焦点略过: {error}")

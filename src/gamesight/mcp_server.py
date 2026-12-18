@@ -42,23 +42,24 @@ mcp = FastMCP(
     "GameSight",
     instructions=(
         "GameSight 是游戏画面识别 + 键鼠自动化。脚本（script）是一串步骤表达式，任务（task）按顺序跑多个脚本。"
-        "键鼠只能通过脚本执行，没有直接点击/按键的工具。GameSight 跑在游戏所在的那台 Windows 上，"
-        "游戏没开就用 launch_game(game_id) 启动（会自动绑定窗口），不需要也不要去自己的命令行环境里找 exe。\n"
-        "跑现成的：list_runnables 拿 id → start_run(target_id) → 按 async_continuation 轮询 get_run_result，"
-        "terminal=true 就停。结论看 outcome：succeeded 才是全部做完；partial 表示有脚本中途跳过（没做成）；"
-        "failed 表示中断。scripts[] 写着每个脚本的结局和原因，issues[] 是警告和错误原文。\n"
-        "修脚本 / 写新脚本的循环：\n"
-        "1. get_run_result 或 get_logs(level=WARN) 找到失败的步骤和相似度（最高相似度远低于阈值=模板过时，略低=调阈值）；\n"
-        "2. capture_snapshot 看当前画面（带坐标网格，坐标就是原图像素）；需要细看就传 x/y/width/height 放大局部；\n"
-        "按钮上有字时优先写 find_text（OCR 找字，不用素材、不怕分辨率），read_screen_text 看画面上认得出哪些字；\n"
-        "3. 模板过时就 capture_crop_asset 从当前画面裁新模板，再用 test_template 验证能匹配（score 高于阈值）；"
-        "只是分辨率/窗口大小变了不用重裁：找图会按裁剪时的分辨率自动缩放（test_template 的 scale 就是用到的缩放），"
-        "scale 明显不是 1 而 score 仍低，才是界面真变了；\n"
-        "4. step_reference 查步骤写法，validate_script 校验草稿，update_script 写回（自动备份）或 create_script 新建；"
-        "update_task 调整任务里的脚本顺序；\n"
-        "5. start_run 只跑改过的那个脚本验证，看 outcome 和截图，不行再回到 1；改坏了用 rollback_script 回滚。\n"
-        "游戏画面不对（不在要找的界面）时先别改模板，脚本前面的步骤可能没走到。"
-        "截图和模板图以图片内容返回，调用方能直接看到像素。"
+        "GameSight 跑在游戏所在的那台 Windows 上，游戏没开就用 launch_game(game_id) 启动（会自动绑定窗口），"
+        "不需要也不要去自己的命令行环境里找 exe。\n"
+        "跑现成的：list_runnables 拿 id → 先看 get_game_guide(game_id) 了解该游戏的快捷键与已知经验 → "
+        "start_run(target_id) → 按 async_continuation 轮询 get_run_result，terminal=true 就停。"
+        "结论看 outcome：succeeded 才是全部做完；partial 表示有脚本中途跳过（没做成）；failed 表示中断。"
+        "scripts[] 里若有 skipped_steps，说明内部有动作没命中被跳过，要核查是否真做成。\n"
+        "试错与写脚本的黄金循环（不要建一堆 tmp 临时脚本试点击！）：\n"
+        "1. get_run_result / get_logs(level=WARN) 查失败步骤与画面认出的文字；\n"
+        "2. get_game_guide(game_id) 看已有快捷键和区域经验；capture_snapshot 看当前画面；\n"
+        "3. 想试按按键或点一下会怎样：直接用 probe_step(step=..., game_id=...) 做无盘单步试跑，"
+        "它会直接返回动作前后的画面变化率、新出现/消失的文字和最新截图；\n"
+        "4. 写脚本优先用闭环原语减少脆弱延时：\n"
+        "   - 按钮有字优先 find_text（配 region 更快更稳）；图标+文字互补用 find_any；\n"
+        "   - 怕吞键、动画延迟或怕开关按反，用 retry_until(text/path/scan_code, until_text=..., until_gone=...)；\n"
+        "   - 模板过时才 capture_crop_asset 重裁并用 test_template 验证；\n"
+        "5. validate_script 校验通过再 update_script / create_script，调试通的新规律写回 update_game_guide。\n"
+        "遇到需要用户拍板的事项（例如想刷哪类材料、是否消耗药剂/储备体力、或界面遇到需人工接管的验证），"
+        "直接调用 ask_user 在 GameSight WebUI 弹出带选项的交互卡片询问用户，并按 async_continuation 用 get_user_answer 拿到回答后再继续。"
     ),
 )
 
@@ -174,6 +175,20 @@ def _is_timeout(error: BaseException) -> bool:
     return isinstance(reason, TimeoutError) or "timed out" in str(reason or error).lower()
 
 
+def _web_connection_error(method: str, path: str, error: BaseException, timeout: float) -> RuntimeError:
+    if _is_timeout(error):
+        # 服务连上了只是还没处理完：不重试（POST 重发会重复执行），也不要说成没开 WebUI
+        return RuntimeError(
+            f"GameSight WebUI 处理 {method} {path} 超过 {timeout:.0f} 秒还没返回；"
+            "服务在运行，可能还在等待游戏窗口或执行中，可以稍后用 get_capture_status 或 get_run_result 查看结果。"
+        )
+    reason = getattr(error, "reason", None) or error
+    return RuntimeError(
+        f"无法连接本地 GameSight WebUI 服务 ({_WEB_API_BASE}{path})：{reason}。"
+        "请确认 WebUI 服务已启动（如需控制管理员权限游戏，可用 start_webui.bat 启动）。"
+    )
+
+
 def _web_json(
     method: str,
     path: str,
@@ -203,19 +218,14 @@ def _web_json(
             raise RuntimeError(f"GameSight WebUI 请求失败 ({error.code}): {detail}") from error
         except (URLError, TimeoutError, OSError) as error:
             if _is_timeout(error):
-                # 服务连上了只是还没处理完：不重试（POST 重发会重复执行），也不要说成没开 WebUI
-                raise RuntimeError(
-                    f"GameSight WebUI 处理 {method} {path} 超过 {timeout:.0f} 秒还没返回；"
-                    "服务在运行，可能还在等待游戏窗口或执行中，可以稍后用 get_capture_status 或 get_run_result 查看结果。"
-                ) from error
+                raise _web_connection_error(method, path, error, timeout) from error
             last_error = error
             if attempt == 0:
                 time.sleep(0.05)
                 continue
-            raise RuntimeError(
-                "无法连接管理员权限的 GameSight WebUI 服务；请先以管理员身份运行 start_webui.bat。"
-            ) from last_error
-    raise RuntimeError("无法连接管理员权限的 GameSight WebUI 服务；请先以管理员身份运行 start_webui.bat。")
+            raise _web_connection_error(method, path, last_error, timeout) from last_error
+    assert last_error is not None
+    raise _web_connection_error(method, path, last_error, timeout)
 
 
 def _web_bytes(path: str, *, timeout: float = _WEB_TIMEOUT_SECONDS) -> bytes:
@@ -229,21 +239,22 @@ def _web_bytes(path: str, *, timeout: float = _WEB_TIMEOUT_SECONDS) -> bytes:
             detail = error.read().decode("utf-8", errors="replace")
             raise RuntimeError(f"GameSight WebUI 请求失败 ({error.code}): {detail}") from error
         except (URLError, TimeoutError, OSError) as error:
+            if _is_timeout(error):
+                raise _web_connection_error("GET", path, error, timeout) from error
             last_error = error
             if attempt == 0:
                 time.sleep(0.05)
                 continue
-            raise RuntimeError(
-                "无法连接管理员权限的 GameSight WebUI 服务；请先以管理员身份运行 start_webui.bat。"
-            ) from last_error
-    raise RuntimeError("无法连接管理员权限的 GameSight WebUI 服务；请先以管理员身份运行 start_webui.bat。")
+            raise _web_connection_error("GET", path, last_error, timeout) from last_error
+    assert last_error is not None
+    raise _web_connection_error("GET", path, last_error, timeout)
 
 
-def _web_status(*, require_elevated: bool = True) -> ExecutionStatus | None:
+def _web_status(*, require_elevated: bool = False, raise_on_error: bool = False) -> ExecutionStatus | None:
     try:
         response = _web_json("GET", "/api/execution/status")
     except (RuntimeError, Exception):
-        if require_elevated:
+        if raise_on_error or require_elevated:
             raise
         return None
     if require_elevated and response.get("process_elevated") is not True:
@@ -261,39 +272,25 @@ def _preferred_backend() -> str:
     """Select execution backend.
 
     When running under a standalone MCP server process:
-    - If WebUI is running on 127.0.0.1:8787, prioritize delegating to WebUI (web broker)
-      so that task executions are shared across WebUI and MCP, and survive MCP process reloads.
-    - If WebUI is offline and the process has normal integrity, guide user to start WebUI as admin.
-    - Otherwise, fallback to local script_runner.
-    When running in tests or embedded Python (non-standalone MCP entrypoint), default to 'local'.
+    - If WebUI is reachable on 127.0.0.1:8787, delegate to WebUI (web broker)
+      so executions and capture sources are shared across WebUI and MCP.
+    - If WebUI is offline, fall back to local script_runner instead of failing
+      with a false elevation error; actual elevated target windows are still
+      checked accurately by ``_ensure_input_access`` when sending input.
+    When running in tests or embedded Python, default to 'local'.
     """
     if not _is_mcp_console_entrypoint():
         return "local"
 
-    web_stat = _web_status(require_elevated=False)
-    if web_stat is not None:
-        capability = _web_json("GET", "/api/execution/status")
-        if capability.get("process_elevated") is True:
-            return "web"
-        if _process_is_elevated() is not False:
-            return "web"
-        raise RuntimeError(
-            "检测到的 GameSight WebUI 未以管理员权限运行（或仍是旧版本）；"
-            "请关闭并以管理员身份重新运行 start_webui.bat。"
-        )
-
-    if _process_is_elevated() is False:
-        raise RuntimeError(
-            "GameSight MCP 当前是普通权限，无法直接控制需要管理员权限的游戏；"
-            "请先以管理员身份运行 start_webui.bat，再重试任务。"
-        )
+    if _web_status(require_elevated=False, raise_on_error=False) is not None:
+        return "web"
 
     return "local"
 
 
 def _backend_status(backend: str) -> ExecutionStatus:
     if backend == "web":
-        status = _web_status()
+        status = _web_status(require_elevated=False, raise_on_error=True)
         assert status is not None
         return status
     return script_runner.get_status()
@@ -356,6 +353,7 @@ def _async_continuation(state: str, run_id: str, *, terminal: bool) -> dict[str,
 
 _KNOWN_STEP_KINDS = {
     "foreground_window",
+    "move_to_monitor",
     "wait_window",
     "attach_hud",
     "detach_hud",
@@ -374,13 +372,17 @@ _KNOWN_STEP_KINDS = {
     "click",
     "input_click",
     "input_move",
+    "input_move_rel",
     "input_mouse_down",
     "input_mouse_up",
     "input_scroll",
     "input_key_down",
     "input_key_up",
+    "hold_key",
     "find_template",
     "find_text",
+    "find_any",
+    "retry_until",
     "if_text",
     "if_not_text",
     "wait_ocr",
@@ -391,6 +393,16 @@ _KNOWN_STEP_KINDS = {
     "while_template",
     "while_not_template",
 }
+
+_VALID_ON_FAILURE = {"abort", "skip_script", "skip", "continue", "ignore", "exit_script", "abort_script"}
+_VALID_ACTIONS = {"click", "click_left", "double_click", "right_click", "click_right", "move", "none"}
+_VALID_ANCHORS = {
+    "center", "top_left", "top", "top_center", "top_right",
+    "left", "left_center", "right", "right_center",
+    "bottom_left", "bottom", "bottom_center", "bottom_right",
+}
+_VALID_SCALES = {"auto", "off", "wide"}
+_VALID_MATCH_MODES = {"contains", "exact", "regex"}
 
 
 _STEP_REFERENCE: dict[str, object] = {
@@ -420,6 +432,17 @@ _STEP_REFERENCE: dict[str, object] = {
             "use": "用 OCR 在画面里找文字并点它（只点匹配到的那几个字）。不怕分辨率、背景和颜色变化，也不用裁素材；"
             "按钮上有字时优先用它，图标再用 find_template。给 region 只认一块会快很多。",
         },
+        "find_any": {
+            "params": "text=\"领取|Claim\", path=\"asset://btn1|asset://btn2\"（多模板可用 | 分隔）, region=\"...\", "
+            "confidence=0.85, action=click, timeout_seconds=0, on_failure=abort",
+            "use": "文字与模板联合定位：先尝试 OCR 找 text，未命中再用 path 里的备用模板兜底，最抗微调和红点干扰。",
+        },
+        "retry_until": {
+            "params": "text=\"...\" 或 path=\"asset://...\" 或 scan_code=Esc, until_text=\"...\" / until_path=\"...\" / until_gone=true, "
+            "until_region=\"...\", max_attempts=3, interval_seconds=1.2, region=\"...\", confidence=0.85, on_failure=abort",
+            "use": "闭环重试动作直到目标状态达成：首轮先检查目标状态是否已在（已满足则跳过不误按），未满足则点击或按键并等待跳转，"
+            "最多重试 max_attempts 次。适合防止吞键、动画未就绪或开关型按键按反。",
+        },
         "if_text / if_not_text": {
             "params": "text, match, region, lang, min_score, timeout=0, then_script, else_script, on_failure=continue",
             "use": "按画面里有没有某段文字分支执行子脚本。",
@@ -438,10 +461,12 @@ _STEP_REFERENCE: dict[str, object] = {
         "sleep": {"params": "seconds=1.0", "use": "等待"},
         "press_scan_codes": {"params": "scan_code=Esc（键名或扫描码）", "use": "按一下键"},
         "input_key_down / input_key_up": {"params": "scan_code=Alt", "use": "按住 / 松开键，配对使用"},
+        "hold_key": {"params": "scan_code=W, seconds=1.0", "use": "按住某键保持 seconds 秒后自动松开（中断或暂停时也会安全释放，适合跑图移动）"},
         "press_chord": {"params": "keys=\"ctrl+shift+a\"", "use": "组合键"},
         "type_text": {"params": "text=\"...\"", "use": "输入文字"},
         "click / input_click": {"params": "x, y, button=left", "use": "按坐标点击（界面会变时优先用 find_text / find_template）"},
         "input_move": {"params": "x, y", "use": "移动鼠标"},
+        "input_move_rel": {"params": "dx=0, dy=0, steps=1, interval_seconds=0.01", "use": "相对位移鼠标（3D 游戏转视角用，steps>1 时分步平滑移动）"},
         "input_mouse_down / input_mouse_up": {"params": "button=left", "use": "按下 / 松开鼠标"},
         "input_scroll": {"params": "dx=0, dy=-3", "use": "滚轮"},
         "launch_process": {
@@ -450,12 +475,18 @@ _STEP_REFERENCE: dict[str, object] = {
         },
         "wait_window": {"params": "process_name, timeout_seconds", "use": "等游戏窗口出现"},
         "foreground_window": {"params": "process_name", "use": "把游戏窗口切到前台"},
+        "move_to_monitor": {
+            "params": "process_name, monitor_index, device_name, hide_from_taskbar=true, ensure_vdd=false",
+            "use": "把目标窗口移至独立扩展虚拟屏（自动避开主屏与串流屏，可选从任务栏隐藏）",
+        },
         "bind_capture / attach_hud / detach_hud": {"params": "process_name", "use": "绑定捕获源 / 显示或关闭 HUD"},
         "check_process / is_running": {"params": "process_name", "use": "检查进程是否在运行"},
         "kill_process / close_process / close_window": {"params": "process_name, force=true, tree=true", "use": "关闭游戏"},
     },
     "examples": [
         "foreground_window",
+        "retry_until(scan_code=F1, until_text=\"星际和平指南\", max_attempts=3, interval_seconds=1.5)",
+        "find_any(text=\"领取\", path=\"asset://lingqu_btn_1920\", region=\"0.55 0.7 0.45 0.3\", timeout_seconds=8, on_failure=\"skip_script\")",
         "find_template(path=\"asset://crop_046836\", confidence=0.85, action=\"click\", timeout_seconds=15, on_failure=\"abort\")",
         "find_text(text=\"领取\", region=\"0.55 0.7 0.45 0.3\", timeout_seconds=10, on_failure=\"skip_script\")",
         "sleep(seconds=1)",
@@ -463,11 +494,12 @@ _STEP_REFERENCE: dict[str, object] = {
         "while_template(path=\"asset://crop_388259\", script_id=\"starrail_script_05\", max_iterations=10)",
     ],
     "tips": [
-        "按钮上有字就用 find_text，不用裁模板；read_screen_text 能列出画面上认得出的所有文字和位置。",
+        "优先用 probe_step 试跑单步并看前后变化，不要为试点击创建一堆 tmp 脚本。",
+        "优先使用游戏快捷键 + retry_until（如 F1 打开指南），比 Esc 再找图标少两跳状态且幂等防按反。",
+        "按钮上有字就用 find_text 或 find_any，不用硬编码 click(x, y)。",
         "模板要裁界面上稳定不变的部分（按钮文字、图标），别带会变的数字和背景。",
         "相似度一般在 0.9 以上才稳；最高相似度只有 0.3~0.6 说明模板和画面对不上，要重裁，不是调阈值。",
-        "界面切换后先 sleep 或给 find_template 一个 timeout_seconds，别在动画中途找图。",
-        "调试新脚本时 on_failure 用 abort，跑通后再按需要改成 skip_script。",
+        "调试新脚本时 on_failure 用 abort，跑通后再按需要改成 skip_script（尽量少用只跳单步的 skip）。",
     ],
 }
 
@@ -540,15 +572,69 @@ def _validate_step_list(steps: list[str], game_id: str = "") -> dict[str, object
                 errors.append({"index": index, "step": step, "message": "Template step requires path"})
             elif _resolve_template_path(path, game=game, profile_registry=profile_registry) is None:
                 warnings.append({"index": index, "step": step, "message": f"Template asset not found: {path}"})
+        if kind == "find_any":
+            raw_text = params.get("text", "").strip()
+            raw_path = params.get("path", "").strip()
+            if not raw_text and not raw_path:
+                errors.append({"index": index, "step": step, "message": "find_any requires text or path"})
+            for part in [p.strip() for p in raw_path.split("|") if p.strip()]:
+                if _resolve_template_path(part, game=game, profile_registry=profile_registry) is None:
+                    warnings.append({"index": index, "step": step, "message": f"Template asset not found: {part}"})
+        if kind == "retry_until":
+            raw_text = params.get("text", "").strip()
+            raw_path = params.get("path", "").strip()
+            scan_code = params.get("scan_code", params.get("key", "")).strip()
+            until_text = params.get("until_text", "").strip()
+            until_path = params.get("until_path", "").strip()
+            if not raw_text and not raw_path and not scan_code:
+                errors.append({"index": index, "step": step, "message": "retry_until requires text, path, or scan_code"})
+            if scan_code and not until_text and not until_path and not raw_text and not raw_path:
+                errors.append({"index": index, "step": step, "message": "retry_until with scan_code requires until_text or until_path"})
+            for raw_item in (raw_path, until_path):
+                for part in [p.strip() for p in raw_item.split("|") if p.strip()]:
+                    if _resolve_template_path(part, game=game, profile_registry=profile_registry) is None:
+                        warnings.append({"index": index, "step": step, "message": f"Template asset not found: {part}"})
         if kind in {"find_text", "if_text", "if_not_text"} and not params.get("text", "").strip():
             errors.append({"index": index, "step": step, "message": f"{kind} requires text"})
-        if kind in {"find_text", "if_text", "if_not_text", "wait_ocr"} and params.get("region", "").strip():
+        if kind in {"find_text", "find_any", "retry_until", "if_text", "if_not_text", "wait_ocr"}:
             from gamesight.vision.ocr import parse_region
 
-            try:
-                parse_region(params["region"], (1920, 1080))
-            except ValueError as error:
-                errors.append({"index": index, "step": step, "message": str(error)})
+            for region_key in ("region", "until_region"):
+                raw_region = params.get(region_key, "").strip()
+                if raw_region:
+                    try:
+                        parse_region(raw_region, (1920, 1080))
+                    except ValueError as error:
+                        errors.append({"index": index, "step": step, "message": str(error)})
+        if "on_failure" in params and params["on_failure"].strip().lower() not in _VALID_ON_FAILURE:
+            errors.append(
+                {
+                    "index": index,
+                    "step": step,
+                    "message": f"Unsupported on_failure: {params['on_failure']} (use abort, skip_script, or skip)",
+                }
+            )
+        if "action" in params and params["action"].strip().lower() not in _VALID_ACTIONS:
+            errors.append({"index": index, "step": step, "message": f"Unsupported action: {params['action']}"})
+        if "anchor" in params and params["anchor"].strip().lower() not in _VALID_ANCHORS:
+            errors.append({"index": index, "step": step, "message": f"Unsupported anchor: {params['anchor']}"})
+        if "scale" in params and params["scale"].strip().lower() not in _VALID_SCALES:
+            errors.append({"index": index, "step": step, "message": f"Unsupported scale: {params['scale']}"})
+        for match_key in ("match", "until_match"):
+            if match_key in params and params[match_key].strip().lower() not in _VALID_MATCH_MODES:
+                errors.append({"index": index, "step": step, "message": f"Unsupported {match_key}: {params[match_key]}"})
+        if kind in {"click", "input_click"}:
+            warnings.append(
+                {
+                    "index": index,
+                    "step": step,
+                    "message": "裸像素坐标点击受分辨率和界面弹窗影响大，建议改用 find_text / find_any / find_template",
+                }
+            )
+        if kind == "hold_key":
+            raw_code = params.get("scan_code", params.get("key", "")).strip()
+            if not raw_code:
+                errors.append({"index": index, "step": step, "message": "hold_key requires scan_code"})
         if kind == "run_script":
             child_id = params.get("script_id", "").strip()
             if not child_id:
@@ -965,6 +1051,8 @@ def crop_asset(
     width: int,
     height: int,
     output_name: str,
+    *,
+    overwrite: bool = False,
 ) -> dict[str, object]:
     """Crop an existing template image and register the result as a new asset."""
 
@@ -973,9 +1061,9 @@ def crop_asset(
         raise ValueError("Crop coordinates and dimensions must be positive")
     from PIL import Image as PILImage
     from io import BytesIO
-    from gamesight.storage import register_asset
-
-    from gamesight.storage import template_metadata
+    import cv2
+    from gamesight.storage import register_asset, template_metadata
+    from gamesight.vision.template import annotate_crop_context, encode_crop_preview
 
     parent_meta = template_metadata(source)
     parent_rect = parent_meta.get("source_rect")
@@ -994,6 +1082,7 @@ def crop_asset(
         # A crop of a crop keeps the frame size it was originally cut at.
         source_size=parent_meta.get("source_size"),
         source_rect=(parent_rect[0] + x, parent_rect[1] + y, width, height) if parent_rect else None,
+        overwrite=overwrite,
     )
     _audit(
         "crop_asset",
@@ -1002,7 +1091,129 @@ def crop_asset(
         output=record["id"],
         rectangle={"x": x, "y": y, "width": width, "height": height},
     )
-    return {"asset": {**record, "path": f"asset://{record['id']}"}, "source": asset_ref}
+    preview_jpeg = b""
+    context_jpeg = b""
+    parent_bgr = cv2.imread(str(source), cv2.IMREAD_COLOR)
+    if parent_bgr is not None:
+        preview_jpeg = encode_crop_preview(parent_bgr[y : y + height, x : x + width])
+        annotated = annotate_crop_context(parent_bgr, x, y, width, height)
+        pad = max(32, max(width, height))
+        context_jpeg, _info = _view_image(
+            annotated,
+            x=max(0, x - pad),
+            y=max(0, y - pad),
+            width=width + pad * 2,
+            height=height + pad * 2,
+            grid=True,
+        )
+    return {
+        "asset": {**record, "path": f"asset://{record['id']}"},
+        "source": asset_ref,
+        "preview_jpeg": preview_jpeg,
+        "context_jpeg": context_jpeg,
+    }
+
+
+def _crop_frame_to_asset(
+    frame,
+    game_id: str,
+    x: int,
+    y: int,
+    width: int,
+    height: int,
+    output_name: str,
+    *,
+    auto_tighten: bool = False,
+    overwrite: bool = False,
+    audit_action: str = "capture_crop_asset",
+) -> dict[str, object]:
+    """在指定全分辨率帧上执行裁剪、对齐诊断、资产登记与双图可视化生成。"""
+
+    if width <= 0 or height <= 0 or x < 0 or y < 0:
+        raise ValueError("Crop coordinates and dimensions must be positive")
+    game = _game_for_id(game_id)
+    if game is None:
+        raise ValueError(f"Unknown game id: {game_id}")
+    import cv2
+    from gamesight.storage import register_asset
+    from gamesight.vision.template import (
+        analyze_crop_alignment,
+        annotate_crop_context,
+        encode_crop_preview,
+        template_quality_warning,
+    )
+
+    frame_h, frame_w = frame.shape[:2]
+    req_rect = {"x": int(x), "y": int(y), "width": int(width), "height": int(height)}
+    right, bottom = int(x) + int(width), int(y) + int(height)
+    if right > frame_w or bottom > frame_h:
+        raise ValueError(f"Crop rectangle exceeds frame bounds {frame_w}x{frame_h}")
+
+    alignment = analyze_crop_alignment(frame, int(x), int(y), int(width), int(height))
+    final_x, final_y, final_w, final_h = int(x), int(y), int(width), int(height)
+    auto_tightened = False
+    if auto_tighten and isinstance(alignment.get("suggested_rect"), dict):
+        sug = alignment["suggested_rect"]
+        sx, sy, sw, sh = int(sug["x"]), int(sug["y"]), int(sug["width"]), int(sug["height"])
+        if sw >= 10 and sh >= 10 and sx >= 0 and sy >= 0 and sx + sw <= frame_w and sy + sh <= frame_h:
+            final_x, final_y, final_w, final_h = sx, sy, sw, sh
+            auto_tightened = True
+            alignment = analyze_crop_alignment(frame, final_x, final_y, final_w, final_h)
+
+    final_right, final_bottom = final_x + final_w, final_y + final_h
+    patch = frame[final_y:final_bottom, final_x:final_right]
+    success, encoded = cv2.imencode(".png", patch)
+    if not success:
+        raise RuntimeError("Unable to encode the cropped template")
+    record = register_asset(
+        profile_registry.paths,
+        game.id,
+        output_name,
+        encoded.tobytes(),
+        source_size=(frame_w, frame_h),
+        source_rect=(final_x, final_y, final_w, final_h),
+        overwrite=overwrite,
+    )
+    _audit(
+        audit_action,
+        game_id=game.id,
+        output=record["id"],
+        rectangle={"x": final_x, "y": final_y, "width": final_w, "height": final_h},
+    )
+
+    warning = template_quality_warning(patch)
+    suggested_for_draw = alignment.get("suggested_rect") if isinstance(alignment.get("suggested_rect"), dict) else None
+    annotated = annotate_crop_context(
+        frame,
+        final_x,
+        final_y,
+        final_w,
+        final_h,
+        suggested_rect=suggested_for_draw,
+    )
+    pad = max(48, max(final_w, final_h))
+    context_jpeg, _ctx_info = _view_image(
+        annotated,
+        x=max(0, final_x - pad),
+        y=max(0, final_y - pad),
+        width=final_w + pad * 2,
+        height=final_h + pad * 2,
+        grid=True,
+    )
+    preview_jpeg = encode_crop_preview(patch)
+    next_hint = "请直接查看返回的裁出图和红框上下文图：若歪了或切边，请按青框 suggested_rect 用 overwrite=true 重裁；确认完整后调 test_template 验证。"
+    return {
+        "asset": {**record, "path": f"asset://{record['id']}"},
+        "frame_size": {"width": frame_w, "height": frame_h},
+        "requested_rect": req_rect,
+        "final_rect": {"x": final_x, "y": final_y, "width": final_w, "height": final_h},
+        "auto_tightened": auto_tightened,
+        **alignment,
+        **({"template_warning": warning} if warning else {}),
+        "next": next_hint,
+        "preview_jpeg": preview_jpeg,
+        "context_jpeg": context_jpeg,
+    }
 
 
 def capture_crop_asset(
@@ -1012,48 +1223,24 @@ def capture_crop_asset(
     width: int,
     height: int,
     output_name: str,
+    *,
+    auto_tighten: bool = False,
+    overwrite: bool = False,
 ) -> dict[str, object]:
     """Crop the current full-resolution game frame and register it as a new template asset."""
 
-    if width <= 0 or height <= 0 or x < 0 or y < 0:
-        raise ValueError("Crop coordinates and dimensions must be positive")
-    game = _game_for_id(game_id)
-    if game is None:
-        raise ValueError(f"Unknown game id: {game_id}")
-    import cv2
-    from gamesight.storage import register_asset
-
     _status, frame = _current_frame()
-    frame_h, frame_w = frame.shape[:2]
-    right, bottom = x + width, y + height
-    if right > frame_w or bottom > frame_h:
-        raise ValueError(f"Crop rectangle exceeds frame bounds {frame_w}x{frame_h}")
-    success, encoded = cv2.imencode(".png", frame[y:bottom, x:right])
-    if not success:
-        raise RuntimeError("Unable to encode the cropped template")
-    record = register_asset(
-        profile_registry.paths,
-        game.id,
+    return _crop_frame_to_asset(
+        frame,
+        game_id,
+        x,
+        y,
+        width,
+        height,
         output_name,
-        encoded.tobytes(),
-        source_size=(frame_w, frame_h),
-        source_rect=(x, y, width, height),
+        auto_tighten=auto_tighten,
+        overwrite=overwrite,
     )
-    _audit(
-        "capture_crop_asset",
-        game_id=game.id,
-        output=record["id"],
-        rectangle={"x": x, "y": y, "width": width, "height": height},
-    )
-    from gamesight.vision.template import template_quality_warning
-
-    warning = template_quality_warning(frame[y:bottom, x:right])
-    return {
-        "asset": {**record, "path": f"asset://{record['id']}"},
-        "frame_size": {"width": frame_w, "height": frame_h},
-        **({"template_warning": warning} if warning else {}),
-        "next": "用 test_template 验证这个素材在当前画面能匹配，再写进脚本。",
-    }
 
 
 def _capture_backend() -> str:
@@ -1079,11 +1266,14 @@ def get_capture_status() -> dict[str, object]:
 
     if _capture_backend() == "web":
         return _web_json("GET", "/api/capture/status")
-    return {
+    result: dict[str, object] = {
         "selected": capture_manager.selected.json() if capture_manager.selected else None,
         "fps": capture_manager.fps,
         "gpu_accelerated": True,
     }
+    if _is_mcp_console_entrypoint():
+        result["webui_connected"] = False
+    return result
 
 
 def auto_bind_capture(
@@ -1167,19 +1357,28 @@ def _draw_grid(image, *, origin_x: int, origin_y: int, scale: float):
 
     height, width = image.shape[:2]
     span = max(width, height) / scale
-    step = 50 if span <= 800 else 100 if span <= 2000 else 200
+    step = 25 if span <= 500 else 50 if span <= 900 else 100 if span <= 2000 else 200
     first_x = ((origin_x + step - 1) // step) * step
     first_y = ((origin_y + step - 1) // step) * step
-    for value in range(first_x, origin_x + int(width / scale) + 1, step):
+
+    def _put_label(text: str, lx: int, ly: int) -> None:
+        cv2.putText(image, text, (lx, ly), cv2.FONT_HERSHEY_SIMPLEX, 0.38, (0, 0, 0), 3)
+        cv2.putText(image, text, (lx, ly), cv2.FONT_HERSHEY_SIMPLEX, 0.38, (0, 255, 255), 1)
+
+    for idx_x, value in enumerate(range(first_x, origin_x + int(width / scale) + 1, step)):
         x = int(round((value - origin_x) * scale))
         cv2.line(image, (x, 0), (x, height - 1), (0, 255, 255), 1)
-        cv2.putText(image, str(value), (x + 2, 14), cv2.FONT_HERSHEY_SIMPLEX, 0.4, (0, 0, 0), 3)
-        cv2.putText(image, str(value), (x + 2, 14), cv2.FONT_HERSHEY_SIMPLEX, 0.4, (0, 255, 255), 1)
-    for value in range(first_y, origin_y + int(height / scale) + 1, step):
+        if x + 28 < width:
+            _put_label(str(value), x + 2, 13)
+            if height > 220 and idx_x % 2 == 0:
+                _put_label(str(value), x + 2, height - 5)
+    for idx_y, value in enumerate(range(first_y, origin_y + int(height / scale) + 1, step)):
         y = int(round((value - origin_y) * scale))
         cv2.line(image, (0, y), (width - 1, y), (0, 255, 255), 1)
-        cv2.putText(image, str(value), (2, max(12, y - 3)), cv2.FONT_HERSHEY_SIMPLEX, 0.4, (0, 0, 0), 3)
-        cv2.putText(image, str(value), (2, max(12, y - 3)), cv2.FONT_HERSHEY_SIMPLEX, 0.4, (0, 255, 255), 1)
+        if y >= 13:
+            _put_label(str(value), 2, y - 3)
+            if width > 320 and idx_y % 2 == 0:
+                _put_label(str(value), max(2, width - 38), y - 3)
     return image
 
 
@@ -1391,6 +1590,175 @@ def check_template(
     }
 
 
+_PICKER_LOCK = threading.Lock()
+_PICKER_SESSIONS: dict[str, dict[str, object]] = {}
+_PICKER_SESSION_LIMIT = 10
+
+
+def _resolve_picker_region(frame_shape: tuple[int, ...], region: str, x: int, y: int, width: int, height: int):
+    from gamesight.core.contracts import Rect
+    from gamesight.vision.ocr import parse_region
+
+    frame_h, frame_w = int(frame_shape[0]), int(frame_shape[1])
+    if width > 0 and height > 0:
+        left = max(0, int(x))
+        top = max(0, int(y))
+        right = min(frame_w, left + int(width))
+        bottom = min(frame_h, top + int(height))
+        if right <= left or bottom <= top:
+            raise ValueError(f"Region is outside the frame {frame_w}x{frame_h}")
+        return Rect(left, top, right - left, bottom - top)
+    if (region or "").strip():
+        return parse_region(region, (frame_w, frame_h))
+    return None
+
+
+def detect_ui_objects(
+    game_id: str = "",
+    region: str = "",
+    x: int = 0,
+    y: int = 0,
+    width: int = 0,
+    height: int = 0,
+    include_ocr: bool = False,
+    max_objects: int = 45,
+) -> dict[str, object]:
+    """类似 PS 对象选择器：在全帧或指定区域内识别独立图标/按钮并标上 [1..N] 编号。"""
+
+    from gamesight.vision.object_picker import detect_ui_objects as _detect_objects
+    from gamesight.vision.object_picker import render_object_picker_image
+
+    game = _game_for_id(game_id) if game_id.strip() else None
+    status, frame = _current_frame()
+    area = _resolve_picker_region(frame.shape, region, x, y, width, height)
+
+    ocr_lines_payload: list[dict[str, object]] = []
+    if include_ocr:
+        from gamesight.vision.ocr import text_reader
+
+        use_lang = str(getattr(game, "ocr_lang", "") or "") if game else ""
+        try:
+            ocr_lines_payload = [line.json() for line in text_reader.read(frame, region=area, lang=use_lang)]
+        except Exception:
+            ocr_lines_payload = []
+
+    objects = _detect_objects(
+        frame,
+        region=area,
+        max_objects=max_objects,
+        ocr_lines=ocr_lines_payload,
+    )
+    view_bytes, view_info = render_object_picker_image(frame, objects, region=area)
+    session_id = f"pick-{datetime.now().strftime('%H%M%S-%f')}"
+    with _PICKER_LOCK:
+        _PICKER_SESSIONS[session_id] = {
+            "frame": frame.copy(),
+            "objects": {obj.object_id: obj for obj in objects},
+            "selected": status.get("selected"),
+        }
+        _PICKER_SESSIONS["latest"] = _PICKER_SESSIONS[session_id]
+        while len(_PICKER_SESSIONS) > _PICKER_SESSION_LIMIT + 1:
+            oldest = next((key for key in _PICKER_SESSIONS if key != "latest"), None)
+            if oldest is None:
+                break
+            _PICKER_SESSIONS.pop(oldest, None)
+
+    return {
+        "session_id": session_id,
+        "count": len(objects),
+        "elements": [obj.json() for obj in objects],
+        "selected": status.get("selected"),
+        **view_info,
+        "next": "看图挑出目标编号 [id]，调 pick_ui_object(object_id=id, action=\"crop\", game_id=..., output_name=...) 直接精确切图；也可直接用 action=\"click\" 试点击。",
+        "view_jpeg": view_bytes,
+    }
+
+
+def pick_ui_object(
+    object_id: int = 0,
+    action: str = "crop",
+    game_id: str = "",
+    output_name: str = "",
+    *,
+    x: int = -1,
+    y: int = -1,
+    pad: int = 2,
+    overwrite: bool = False,
+    session_id: str = "latest",
+) -> dict[str, object]:
+    """按对象选择器编号（或 PS 点选坐标 x,y）精确裁下图标素材、点击或查看坐标。"""
+
+    from gamesight.vision.object_picker import DetectedUiObject, select_object_at_point
+
+    clean_action = (action or "crop").strip().lower()
+    if clean_action not in {"crop", "click", "inspect"}:
+        raise ValueError("action 必须是 crop、click 或 inspect")
+
+    target_obj: DetectedUiObject | None = None
+    frame = None
+    if int(object_id) > 0:
+        with _PICKER_LOCK:
+            sess = _PICKER_SESSIONS.get((session_id or "latest").strip() or "latest")
+        if not sess:
+            raise ValueError("还没有对象选择器会话：请先调用 detect_ui_objects 扫描画面生成编号，或传 x / y 使用 PS 点选吸附。")
+        objects_map = sess["objects"]
+        target_obj = objects_map.get(int(object_id))
+        if target_obj is None:
+            known = sorted(objects_map.keys())
+            raise ValueError(f"Unknown object_id: {object_id}; 可选编号: {known}")
+        frame = sess["frame"]
+    elif int(x) >= 0 and int(y) >= 0:
+        _status, frame = _current_frame()
+        target_obj = select_object_at_point(frame, int(x), int(y))
+        if target_obj is None:
+            raise RuntimeError(f"在点 ({x}, {y}) 附近未找到可贴边吸附的独立 UI 对象，可先调用 detect_ui_objects 扫描。")
+    else:
+        raise ValueError("请提供 detect_ui_objects 返回的 object_id，或提供待吸附目标中心坐标 x, y")
+
+    frame_h, frame_w = frame.shape[:2]
+    margin = max(0, min(32, int(pad)))
+    cx1 = max(0, target_obj.x - margin)
+    cy1 = max(0, target_obj.y - margin)
+    cx2 = min(frame_w, target_obj.x + target_obj.width + margin)
+    cy2 = min(frame_h, target_obj.y + target_obj.height + margin)
+    cw, ch = cx2 - cx1, cy2 - cy1
+
+    if clean_action == "inspect":
+        return {
+            "object": target_obj.json(),
+            "padded_rect": {"x": cx1, "y": cy1, "width": cw, "height": ch},
+            "click_step": f"click(x={target_obj.center_x}, y={target_obj.center_y})",
+        }
+    if clean_action == "click":
+        probe = probe_step(f"click(x={target_obj.center_x}, y={target_obj.center_y})", game_id=game_id)
+        return {
+            "object": target_obj.json(),
+            **probe,
+        }
+
+    if not game_id.strip():
+        raise ValueError("action='crop' 时必须传 game_id")
+    final_name = (output_name or "").strip() or (
+        safe_id(target_obj.text, "") if target_obj.text else ""
+    ) or f"obj_{target_obj.object_id}_{target_obj.kind}"
+    cropped = _crop_frame_to_asset(
+        frame,
+        game_id,
+        cx1,
+        cy1,
+        cw,
+        ch,
+        final_name,
+        auto_tighten=False,
+        overwrite=overwrite,
+        audit_action="pick_ui_object",
+    )
+    return {
+        "picked_object": target_obj.json(),
+        **cropped,
+    }
+
+
 def read_screen_text(
     game_id: str = "",
     text: str = "",
@@ -1444,6 +1812,186 @@ def read_screen_text(
             for hit in hits
         ]
     return result
+
+
+_PROBE_FORBIDDEN_KINDS = {
+    "run_script",
+    "loop",
+    "while_template",
+    "while_not_template",
+    "if_template",
+    "if_not_template",
+    "if_text",
+    "if_not_text",
+    "launch_process",
+    "kill_process",
+    "close_process",
+    "close_window",
+    "wait_window",
+}
+_GUIDE_MAX_CHARS = 20000
+
+
+def _game_guide_path(game_id: str) -> Path:
+    game = _game_for_id(game_id)
+    if game is None:
+        known = ", ".join(item.id for item in profile_registry.games()) or "(none)"
+        raise ValueError(f"Unknown game id: {game_id}; games: {known}")
+    paths = profile_registry.paths
+    if hasattr(paths, "game_dir") and callable(paths.game_dir):
+        return Path(paths.game_dir(game.id)) / "guide.md"
+    return Path(paths.workspace_dir) / "games" / safe_id(game.id, "game") / "guide.md"
+
+
+def get_game_guide(game_id: str) -> dict[str, object]:
+    """Read the persistent UI interaction guide (hotkeys, regions, reset rules) for a game."""
+
+    guide_path = _game_guide_path(game_id)
+    if not guide_path.is_file():
+        return {
+            "game_id": game_id.strip(),
+            "exists": False,
+            "path": str(guide_path),
+            "content": "",
+            "hint": "该游戏还没有交互知识卡；调试出稳定的快捷键、按钮 region 或回到主界面的方法后，用 update_game_guide 记下来。",
+        }
+    content = guide_path.read_text(encoding="utf-8")
+    return {
+        "game_id": game_id.strip(),
+        "exists": True,
+        "path": str(guide_path),
+        "content": content,
+    }
+
+
+def update_game_guide(game_id: str, content: str) -> dict[str, object]:
+    """Save or update the persistent UI interaction guide (guide.md) for a game."""
+
+    text = (content or "").strip()
+    if len(text) > _GUIDE_MAX_CHARS:
+        raise ValueError(f"Guide content exceeds {_GUIDE_MAX_CHARS} characters")
+    guide_path = _game_guide_path(game_id)
+    guide_path.parent.mkdir(parents=True, exist_ok=True)
+    tmp_path = guide_path.with_suffix(".md.tmp")
+    tmp_path.write_text(text + ("\n" if text else ""), encoding="utf-8")
+    tmp_path.replace(guide_path)
+    _audit("update_game_guide", game_id=game_id.strip(), chars=len(text))
+    return {
+        "game_id": game_id.strip(),
+        "updated": True,
+        "path": str(guide_path),
+        "chars": len(text),
+    }
+
+
+def _frame_change_ratio(before_frame, after_frame) -> float:
+    import cv2
+    import numpy as np
+
+    if before_frame is None or after_frame is None:
+        return 0.0
+    a = cv2.cvtColor(cv2.resize(before_frame, (320, 180), interpolation=cv2.INTER_AREA), cv2.COLOR_BGR2GRAY)
+    b = cv2.cvtColor(cv2.resize(after_frame, (320, 180), interpolation=cv2.INTER_AREA), cv2.COLOR_BGR2GRAY)
+    diff = np.abs(a.astype(np.int16) - b.astype(np.int16))
+    return round(float((diff > 15).mean()), 4)
+
+
+def _safe_ocr_lines(frame, lang: str = "") -> list[str]:
+    try:
+        from gamesight.vision.ocr import text_reader
+
+        return [line.text for line in text_reader.read(frame, lang=lang)]
+    except Exception:
+        return []
+
+
+def _diff_text_lines(before_lines: list[str], after_lines: list[str]) -> tuple[list[str], list[str]]:
+    from gamesight.vision.ocr import normalize_text
+
+    before_norm = {normalize_text(item) for item in before_lines if normalize_text(item)}
+    after_norm = {normalize_text(item) for item in after_lines if normalize_text(item)}
+    appeared = [item for item in after_lines if normalize_text(item) and normalize_text(item) not in before_norm]
+    disappeared = [item for item in before_lines if normalize_text(item) and normalize_text(item) not in after_norm]
+    return appeared[:25], disappeared[:25]
+
+
+def probe_step(
+    step: str,
+    game_id: str = "",
+    settle_seconds: float = 0.8,
+    snap_back: bool = True,
+) -> dict[str, object]:
+    """Execute one atomic step without saving any script, and return before/after frame and OCR diff."""
+
+    clean_step = (step or "").strip()
+    if not clean_step:
+        raise ValueError("step cannot be empty")
+    kind, _params = _parse_step_expression(clean_step)
+    if kind in _PROBE_FORBIDDEN_KINDS:
+        raise ValueError(f"probe_step 不支持流程控制或进程启停步骤「{kind}」，请写进脚本后用 start_run 执行。")
+    validation = _validate_step_list([clean_step], game_id)
+    if not validation["valid"]:
+        raise ValueError(json.dumps(validation, ensure_ascii=False))
+
+    backend = _preferred_backend()
+    current = _backend_status(backend)
+    if current.is_running:
+        raise RuntimeError(f"Execution already active ({current.runner_type}:{current.target_id}); call stop_run first.")
+
+    game = _game_for_id(game_id) if game_id.strip() else None
+    use_lang = str(getattr(game, "ocr_lang", "") or "") if game else ""
+
+    status, before_frame = _current_frame()
+    before_texts = _safe_ocr_lines(before_frame, use_lang)
+
+    if backend == "web":
+        run_resp = _web_json(
+            "POST",
+            "/api/scripts/step/run",
+            {
+                "step_expr": clean_step,
+                "game_id": game.id if game else game_id.strip(),
+                "snap_back": snap_back,
+            },
+            timeout=25.0,
+        )
+        executed = bool(run_resp.get("success", True))
+    else:
+        executed = bool(script_runner.run_single_step(clean_step, game=game, snap_back=snap_back))
+
+    settle = max(0.0, min(5.0, float(settle_seconds)))
+    if settle > 0:
+        time.sleep(settle)
+
+    _after_status, after_frame = _current_frame()
+    after_texts = _safe_ocr_lines(after_frame, use_lang)
+    change_ratio = _frame_change_ratio(before_frame, after_frame)
+    appeared, disappeared = _diff_text_lines(before_texts, after_texts)
+    screen_changed = change_ratio >= 0.02 or bool(appeared) or bool(disappeared)
+    view_bytes, info = _view_image(after_frame, grid=True)
+
+    _audit(
+        "probe_step",
+        step=clean_step,
+        game_id=game.id if game else game_id.strip(),
+        executed=executed,
+        screen_changed=screen_changed,
+        change_ratio=change_ratio,
+    )
+    return {
+        "step": clean_step,
+        "executed": executed,
+        "settle_seconds": settle,
+        "screen_changed": screen_changed,
+        "change_ratio": change_ratio,
+        "appeared_texts": appeared,
+        "disappeared_texts": disappeared,
+        "after_texts": after_texts[:30],
+        "validation_warnings": validation["warnings"],
+        "selected": status.get("selected"),
+        **info,
+        "view_jpeg": view_bytes,
+    }
 
 
 def list_runnables() -> dict[str, object]:
@@ -1548,6 +2096,7 @@ def start_run(
             "target_id": target_id,
             "target_name": profile.name,
             "queued_at": time.time(),
+            "prev_started_at": float(current.started_at or 0.0),
             "log_since_id": log_since_id,
             "backend": backend,
             "result": None,
@@ -1674,7 +2223,14 @@ def _observe(run_id: str) -> dict[str, object]:
             "elapsed_seconds": status.elapsed_seconds,
             "async_continuation": _async_continuation("running", run_id, terminal=False),
         }
-    if matched and status.status in _TERMINAL_STATES:
+    prev_started_at = float(meta.get("prev_started_at", 0.0) or 0.0)
+    queued_at = float(meta.get("queued_at", 0.0) or 0.0)
+    is_fresh_status = (
+        status.started_at > prev_started_at + 1e-6
+        if prev_started_at > 0
+        else status.started_at >= queued_at - 2.0
+    )
+    if matched and status.status in _TERMINAL_STATES and (is_fresh_status or status.started_at == 0.0):
         built = _build_terminal_result(run_id, meta, status)
         meta["result"] = built
         _remember_run(run_id, meta)
@@ -1724,6 +2280,11 @@ def _run_outcome(status: ExecutionStatus, scripts: list[dict[str, object]]) -> t
     if skipped:
         names = "、".join(str(item.get("name") or item.get("script_id")) for item in skipped)
         return "partial", f"跑完了，但 {len(skipped)} 个脚本中途跳过没做成：{names}。不能说全部完成。"
+    step_skipped = [item for item in scripts if int(item.get("skipped_steps") or 0) > 0]
+    if step_skipped:
+        total_skips = sum(int(item.get("skipped_steps") or 0) for item in step_skipped)
+        names = "、".join(str(item.get("name") or item.get("script_id")) for item in step_skipped)
+        return "succeeded", f"全部脚本执行到了最后一步，但 {names} 中间有 {total_skips} 步未命中被 skip，请核查实际效果。"
     return "succeeded", "全部脚本都执行到了最后一步。"
 
 
@@ -1958,7 +2519,10 @@ async def _mcp_get_asset_image(game_id: str, asset_ref: str) -> CallToolResult:
     return CallToolResult(content=[_json_text(metadata), Image(path=path).to_image_content()])
 
 
-@mcp.tool(name="crop_asset", description="从已有模板图里再裁一块，注册成新素材（坐标是那张模板图内的像素）。")
+@mcp.tool(
+    name="crop_asset",
+    description="从已有模板图里再裁一块并注册成素材（坐标是那张模板图内的像素），会直接返回裁出的实图和上下文红框供确认。",
+)
 async def _mcp_crop_asset(
     game_id: str,
     asset_ref: str,
@@ -1967,17 +2531,28 @@ async def _mcp_crop_asset(
     width: int,
     height: int,
     output_name: str,
-) -> dict[str, object]:
-    return await anyio.to_thread.run_sync(
-        lambda: crop_asset(game_id, asset_ref, x, y, width, height, output_name)
+    overwrite: bool = False,
+) -> CallToolResult:
+    result = await anyio.to_thread.run_sync(
+        lambda: crop_asset(game_id, asset_ref, x, y, width, height, output_name, overwrite=overwrite)
     )
+    preview = result.pop("preview_jpeg", b"")
+    context = result.pop("context_jpeg", b"")
+    content: list[object] = [_json_text(result)]
+    if preview:
+        content.append(_jpeg_content(preview))
+    if context:
+        content.append(_jpeg_content(context))
+    return CallToolResult(content=content)
 
 
 @mcp.tool(
     name="capture_crop_asset",
     description=(
-        "从当前游戏画面（原始分辨率，和脚本找图用的同一帧）裁一块注册成新模板素材。"
-        "坐标照抄 capture_snapshot 网格上的数字。裁完用 test_template 验证。"
+        "从当前游戏画面（原始分辨率）裁一块注册成模板素材。"
+        "会返回【裁出实图】+【带红框/青色建议框和25px精细网格的上下文图】供一眼核对是否切准；"
+        "传 auto_tighten=true 可自动吸附到区域内的独立前景图标框；发现切偏可用 overwrite=true 直接同名重裁覆盖。"
+        "强烈建议先用 capture_snapshot(x, y, width=400, height=300) 局部放大数清 25px 网格后再裁。"
     ),
 )
 async def _mcp_capture_crop_asset(
@@ -1987,10 +2562,29 @@ async def _mcp_capture_crop_asset(
     width: int,
     height: int,
     output_name: str,
-) -> dict[str, object]:
-    return await anyio.to_thread.run_sync(
-        lambda: capture_crop_asset(game_id, x, y, width, height, output_name)
+    auto_tighten: bool = False,
+    overwrite: bool = False,
+) -> CallToolResult:
+    result = await anyio.to_thread.run_sync(
+        lambda: capture_crop_asset(
+            game_id,
+            x,
+            y,
+            width,
+            height,
+            output_name,
+            auto_tighten=auto_tighten,
+            overwrite=overwrite,
+        )
     )
+    preview = result.pop("preview_jpeg", b"")
+    context = result.pop("context_jpeg", b"")
+    content: list[object] = [_json_text(result)]
+    if preview:
+        content.append(_jpeg_content(preview))
+    if context:
+        content.append(_jpeg_content(context))
+    return CallToolResult(content=content)
 
 
 @mcp.tool(
@@ -2020,6 +2614,91 @@ async def _mcp_test_template(
         content.append(_jpeg_content(view))
     if overview:
         content.append(_jpeg_content(overview))
+    return CallToolResult(content=content)
+
+
+@mcp.tool(
+    name="detect_ui_objects",
+    description=(
+        "【PS 式对象选择器第一步】扫描当前画面（或指定 region/坐标区域）上的独立图标、按钮和文字块，"
+        "沿前景轮廓贴边框出并标上从左到右的 [1], [2], [3]... 编号。"
+        "比目测数像素网格精准得多：看到编号后直接调 pick_ui_object(object_id=...) 即可一像素不差地切图或点击。"
+        "region 为画面比例「x y 宽 高」（如右上角 '0.65 0 0.35 0.2'），局部扫描能把小图标放大看得更清楚。"
+    ),
+)
+async def _mcp_detect_ui_objects(
+    game_id: str = "",
+    region: str = "",
+    x: int = 0,
+    y: int = 0,
+    width: int = 0,
+    height: int = 0,
+    include_ocr: bool = False,
+    max_objects: int = 45,
+) -> CallToolResult:
+    result = await anyio.to_thread.run_sync(
+        lambda: detect_ui_objects(
+            game_id=game_id,
+            region=region,
+            x=x,
+            y=y,
+            width=width,
+            height=height,
+            include_ocr=include_ocr,
+            max_objects=max_objects,
+        )
+    )
+    view = result.pop("view_jpeg", b"")
+    content: list[object] = [_json_text(result)]
+    if view:
+        content.append(_jpeg_content(view))
+    return CallToolResult(content=content)
+
+
+@mcp.tool(
+    name="pick_ui_object",
+    description=(
+        "【PS 式对象选择器第二步】支持两种方式精准选取图标/按钮：\n"
+        "1) 传 object_id（来自 detect_ui_objects 图上的 [编号]），复用同一原帧零误差贴边裁剪或点击；\n"
+        "2) 直接传大概点坐标 (x, y) 使用 PS 点选吸附模式（GrabCut+轮廓生长），点击到图标附近即可自动锁定完整外接框。\n"
+        "action='crop' 直接注册成 asset:// 素材并返回裁出预览图+红框对照图；action='click' 用对象中心调 probe_step 试点击；"
+        "action='inspect' 只查精确坐标。"
+    ),
+)
+async def _mcp_pick_ui_object(
+    object_id: int = 0,
+    action: str = "crop",
+    game_id: str = "",
+    output_name: str = "",
+    x: int = -1,
+    y: int = -1,
+    pad: int = 2,
+    overwrite: bool = False,
+    session_id: str = "latest",
+) -> CallToolResult:
+    result = await anyio.to_thread.run_sync(
+        lambda: pick_ui_object(
+            object_id=object_id,
+            action=action,
+            game_id=game_id,
+            output_name=output_name,
+            x=x,
+            y=y,
+            pad=pad,
+            overwrite=overwrite,
+            session_id=session_id,
+        )
+    )
+    preview = result.pop("preview_jpeg", b"")
+    context = result.pop("context_jpeg", b"")
+    view = result.pop("view_jpeg", b"")
+    content: list[object] = [_json_text(result)]
+    if preview:
+        content.append(_jpeg_content(preview))
+    if context:
+        content.append(_jpeg_content(context))
+    if view:
+        content.append(_jpeg_content(view))
     return CallToolResult(content=content)
 
 
@@ -2106,6 +2785,45 @@ async def _mcp_capture_snapshot(
 
 
 @mcp.tool(
+    name="get_game_guide",
+    description="读取某个游戏的持久交互知识卡（guide.md：全局快捷键、常见按钮 region、安全退回主界面方法与已知坑点）。写或修脚本前先读一次。",
+)
+async def _mcp_get_game_guide(game_id: str) -> dict[str, object]:
+    return await anyio.to_thread.run_sync(lambda: get_game_guide(game_id))
+
+
+@mcp.tool(
+    name="update_game_guide",
+    description="更新某个游戏的持久交互知识卡（guide.md），把验证有效的快捷键、按钮 region 和状态流转规律沉淀下来，避免下次重复踩坑。",
+)
+async def _mcp_update_game_guide(game_id: str, content: str) -> dict[str, object]:
+    return await anyio.to_thread.run_sync(lambda: update_game_guide(game_id, content))
+
+
+@mcp.tool(
+    name="probe_step",
+    description=(
+        "无盘单步探针：不创建临时脚本，直接试跑一条原子步骤（如 press_scan_codes、find_text、find_any、retry_until），"
+        "默认开启 snap_back=true（执行后立即解除锁鼠并把焦点归还主屏工作窗口，适合虚拟屏后台测试）；"
+        "等待界面稳定后返回画面变化率 screen_changed、新出现/消失的 OCR 文字（appeared_texts / disappeared_texts）和动作后带网格截图。"
+        "调试交互跳转时优先用它，别建一堆 tmp 脚本。"
+    ),
+)
+async def _mcp_probe_step(
+    step: str,
+    game_id: str = "",
+    settle_seconds: float = 0.8,
+    snap_back: bool = True,
+) -> CallToolResult:
+    result = await anyio.to_thread.run_sync(lambda: probe_step(step, game_id, settle_seconds, snap_back))
+    view = result.pop("view_jpeg", b"")
+    content: list[object] = [_json_text(result)]
+    if view:
+        content.append(_jpeg_content(view))
+    return CallToolResult(content=content)
+
+
+@mcp.tool(
     name="start_run",
     description=(
         "启动一个脚本或任务（target_id 必须是 list_runnables 里 scripts[] / tasks[] 的 id）。"
@@ -2150,6 +2868,161 @@ async def _mcp_get_run_result(run_id: str = "", wait_seconds: float = 0) -> Call
         except Exception:
             pass
     return CallToolResult(content=content)
+
+
+def _format_user_prompt_result(prompt: dict[str, object]) -> dict[str, object]:
+    prompt_id = str(prompt.get("prompt_id", ""))
+    state = str(prompt.get("state", "pending"))
+    terminal = bool(prompt.get("terminal", False))
+    result: dict[str, object] = {
+        **prompt,
+        "answered": state == "answered",
+        "async_continuation": (
+            {
+                "state": state,
+                "terminal": True,
+                "poll_key": f"gamesight-prompt:{prompt_id}",
+            }
+            if terminal
+            else {
+                "state": "pending",
+                "terminal": False,
+                "poll_key": f"gamesight-prompt:{prompt_id}",
+                "poll_tool": "get_user_answer",
+                "poll_args": {"prompt_id": prompt_id, "wait_seconds": 25.0},
+                "retry_after": 1.0,
+            }
+        ),
+    }
+    return result
+
+
+def _require_web_for_user_prompt() -> None:
+    if _capture_backend() != "web":
+        raise RuntimeError(
+            "当前未连接到 GameSight WebUI 服务 (http://127.0.0.1:8787)，"
+            "无法在网页端弹出交互询问窗口。请先启动 WebUI 控制台后重试。"
+        )
+
+
+def ask_user(
+    question: str,
+    options: list[str] | None = None,
+    title: str = "Agent 需要您的确认",
+    multi_select: bool = False,
+    allow_custom: bool = True,
+    default_option: str = "",
+    game_id: str = "",
+    context: str = "",
+    timeout_seconds: float = 300.0,
+    wait_seconds: float = 25.0,
+) -> dict[str, object]:
+    """Raise an interactive question in GameSight WebUI and wait up to 40s for the user's answer."""
+
+    _require_web_for_user_prompt()
+    wait = max(0.0, min(float(wait_seconds), _MAX_WAIT_SECONDS))
+    payload = {
+        "question": question,
+        "title": title,
+        "options": list(options or []),
+        "multi_select": bool(multi_select),
+        "allow_custom": bool(allow_custom),
+        "default_option": default_option,
+        "game_id": game_id,
+        "context": context,
+        "timeout_seconds": float(timeout_seconds),
+        "wait_seconds": wait,
+    }
+    resp = _web_json("POST", "/api/agent/prompts", payload, timeout=wait + 10.0)
+    prompt = resp.get("prompt")
+    if not isinstance(prompt, dict):
+        raise RuntimeError(f"WebUI 返回提问结果异常: {resp}")
+    _audit("ask_user", prompt_id=prompt.get("prompt_id"), state=prompt.get("state"))
+    return _format_user_prompt_result(prompt)
+
+
+def get_user_answer(prompt_id: str = "", wait_seconds: float = 25.0) -> dict[str, object]:
+    """Poll or wait for the user's answer to a previously created WebUI prompt."""
+
+    _require_web_for_user_prompt()
+    wait = max(0.0, min(float(wait_seconds), _MAX_WAIT_SECONDS))
+    target = quote((prompt_id or "").strip() or "latest", safe="")
+    query = urlencode({"wait_seconds": f"{wait:.2f}"})
+    resp = _web_json("GET", f"/api/agent/prompts/{target}?{query}", timeout=wait + 10.0)
+    prompt = resp.get("prompt")
+    if not isinstance(prompt, dict):
+        raise RuntimeError(f"WebUI 返回提问状态异常: {resp}")
+    return _format_user_prompt_result(prompt)
+
+
+def cancel_user_prompt(prompt_id: str = "", reason: str = "Agent 取消了本次询问") -> dict[str, object]:
+    """Cancel a pending user prompt in WebUI."""
+
+    _require_web_for_user_prompt()
+    target = quote((prompt_id or "").strip() or "latest", safe="")
+    resp = _web_json("POST", f"/api/agent/prompts/{target}/cancel", {"reason": reason})
+    prompt = resp.get("prompt")
+    if not isinstance(prompt, dict):
+        raise RuntimeError(f"WebUI 返回取消结果异常: {resp}")
+    _audit("cancel_user_prompt", prompt_id=prompt.get("prompt_id"))
+    return _format_user_prompt_result(prompt)
+
+
+@mcp.tool(
+    name="ask_user",
+    description=(
+        "在 GameSight WebUI 中向人类用户弹出交互式询问卡片（支持单选/多选快捷选项与自由文本回复），并等待回答。"
+        "适用场景：不确定用户要刷哪类材料、理智不足是否喝药、或画面遇到需要用户确认/人工接管的状况。"
+        "单次最长阻塞 wait_seconds（最多 40s，默认 25s）：若用户提前回复立刻返回 selected_options / answer_text；"
+        "若超时仍为 state=\"pending\"，请按 async_continuation 继续调用 get_user_answer 等待回答。"
+    ),
+)
+async def _mcp_ask_user(
+    question: str,
+    options: list[str] | None = None,
+    title: str = "Agent 需要您的确认",
+    multi_select: bool = False,
+    allow_custom: bool = True,
+    default_option: str = "",
+    game_id: str = "",
+    context: str = "",
+    timeout_seconds: float = 300.0,
+    wait_seconds: float = 25.0,
+) -> dict[str, object]:
+    return await anyio.to_thread.run_sync(
+        lambda: ask_user(
+            question=question,
+            options=options,
+            title=title,
+            multi_select=multi_select,
+            allow_custom=allow_custom,
+            default_option=default_option,
+            game_id=game_id,
+            context=context,
+            timeout_seconds=timeout_seconds,
+            wait_seconds=wait_seconds,
+        )
+    )
+
+
+@mcp.tool(
+    name="get_user_answer",
+    description=(
+        "查询并等待用户在 GameSight WebUI 中对 ask_user 提问的回答（wait_seconds 最多 40s）。"
+        "返回 terminal=true 且 state=\"answered\" 时可读取 selected_options 与 answer_text；"
+        "state=\"cancelled\" 或 \"expired\" 表示用户跳过或提问已超时过期。"
+    ),
+)
+async def _mcp_get_user_answer(prompt_id: str = "", wait_seconds: float = 25.0) -> dict[str, object]:
+    return await anyio.to_thread.run_sync(lambda: get_user_answer(prompt_id=prompt_id, wait_seconds=wait_seconds))
+
+
+@mcp.tool(
+    name="cancel_user_prompt",
+    description="主动取消正在 GameSight WebUI 挂起的 Agent 提问卡片（例如任务已改道或不再需要用户输入）。",
+)
+async def _mcp_cancel_user_prompt(prompt_id: str = "", reason: str = "Agent 取消了本次询问") -> dict[str, object]:
+    return await anyio.to_thread.run_sync(lambda: cancel_user_prompt(prompt_id=prompt_id, reason=reason))
 
 
 def main() -> None:

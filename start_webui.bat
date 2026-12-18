@@ -57,19 +57,31 @@ if defined UV (
 echo [4/4] 正在启动 GameSight Web 控制台...
 echo.
 echo ===================================================
-echo   访问地址: http://127.0.0.1:8787
+echo   访问地址: http://127.0.0.1:8787 (服务就绪后自动打开)
 echo   按 Ctrl+C 或直接关闭本窗口可停止服务
 echo ===================================================
 echo.
 
-start "" "http://127.0.0.1:8787"
+set "GAMESIGHT_OPEN_BROWSER=1"
+set "GAMESIGHT_MANAGED_BY_BAT=1"
 
+:run_service
 if exist "%~dp0.venv\Scripts\gamesight-web.exe" (
     "%~dp0.venv\Scripts\gamesight-web.exe"
 ) else if exist "%~dp0.venv\Scripts\python.exe" (
     "%~dp0.venv\Scripts\python.exe" -c "from gamesight.web.app import run; run()"
 ) else (
     python -c "from gamesight.web.app import run; run()"
+)
+
+if "%ERRORLEVEL%"=="75" (
+    echo.
+    echo ===================================================
+    echo [重启] 收到 WebUI 重启指令，正在快速重新启动服务...
+    echo ===================================================
+    set "GAMESIGHT_OPEN_BROWSER=0"
+    timeout /t 1 /nobreak >nul
+    goto :run_service
 )
 
 echo.

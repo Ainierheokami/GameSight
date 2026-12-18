@@ -192,8 +192,8 @@ class CaptureManager:
     def clear(self) -> None:
         """Release the active capture session and forget its selected source."""
 
-        self.close()
         self._selected = None
+        self.close()
 
     def configure(self, fps: int) -> int:
         self.fps = max(1, min(120, int(fps)))
