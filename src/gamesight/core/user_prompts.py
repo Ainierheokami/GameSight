@@ -88,6 +88,7 @@ class UserPromptBroker:
         self._cond = threading.Condition()
         self._prompts: dict[str, UserPromptRecord] = {}
         self._order: list[str] = []
+        self._shutting_down = False
 
     def _prune_locked(self) -> None:
         now = time.monotonic()
@@ -195,7 +196,7 @@ class UserPromptBroker:
             while True:
                 now = time.monotonic()
                 record.refresh_expiry(now)
-                if record.state in _TERMINAL_STATES or now >= deadline:
+                if record.state in _TERMINAL_STATES or now >= deadline or self._shutting_down:
                     return record.json(now)
                 # 以较短间隔兼顾超时到期唤醒与响应即时唤醒
                 slice_wait = min(deadline - now, max(0.05, record.expires_at_mono - now), 1.0)
@@ -259,6 +260,12 @@ class UserPromptBroker:
 
         log_service.info("MCP", f"🚫 提问已取消 [{record.prompt_id}]: {snapshot.get('cancel_reason')}")
         return snapshot
+
+    def shutdown_waiters(self) -> None:
+        """服务关闭或重启前立即唤醒所有长轮询等待线程，避免阻塞 Uvicorn 退出。"""
+        with self._cond:
+            self._shutting_down = True
+            self._cond.notify_all()
 
     def list_prompts(self, status: str = "") -> list[dict[str, object]]:
         clean_status = (status or "").strip().lower()

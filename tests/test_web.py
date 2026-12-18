@@ -559,4 +559,43 @@ def test_system_restart_blocks_while_running_and_applies_update(tmp_path, monkey
     assert scheduled == [True]
 
 
+def test_restart_watchdog_breaks_uvicorn_hang_and_exits_with_75(monkeypatch) -> None:
+    from types import SimpleNamespace
+    import time as _time
+    import gamesight.web.system_ops as system_ops
+    from gamesight.core.user_prompts import UserPromptBroker
+
+    system_ops.reset_restart_state_for_tests()
+    try:
+        fake_server = SimpleNamespace(should_exit=False, force_exit=False)
+        exit_codes: list[int] = []
+        hooks_called: list[bool] = []
+        broker = UserPromptBroker()
+        broker.create_prompt(question="测试卡住阻塞的长轮询?")
+
+        system_ops.register_uvicorn_server(fake_server)
+        system_ops.register_shutdown_hook(broker.shutdown_waiters)
+        system_ops.register_shutdown_hook(lambda: hooks_called.append(True))
+        monkeypatch.setenv("GAMESIGHT_MANAGED_BY_BAT", "1")
+        monkeypatch.setattr(system_ops, "_FORCE_EXIT_FN", lambda code: exit_codes.append(code))
+
+        # 若 server.should_exit 没能在时限内让进程结束，看门狗必须设 force_exit 并按 75 退出
+        system_ops.schedule_service_restart(delay_seconds=0.1, force_exit_timeout_seconds=0.25)
+
+        deadline = _time.monotonic() + 2.5
+        while _time.monotonic() < deadline and not exit_codes:
+            _time.sleep(0.05)
+
+        assert fake_server.should_exit is True
+        assert fake_server.force_exit is True
+        assert hooks_called
+        assert exit_codes == [system_ops.RESTART_EXIT_CODE]
+        # 验证 get_prompt 也被立即唤醒不会死锁
+        res = broker.get_prompt(wait_seconds=10.0)
+        assert res["state"] == "pending"
+    finally:
+        system_ops.reset_restart_state_for_tests()
+
+
+
 

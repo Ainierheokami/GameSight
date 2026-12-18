@@ -127,6 +127,27 @@ def _collect_stealth_snapshot(cfg: StealthBarConfig):
 stealth_status_bar.set_state_collector(_collect_stealth_snapshot)
 
 
+def _pre_restart_cleanup() -> None:
+    """服务退出/重启前快速唤醒阻塞请求并停止后台守护与虚拟屏。"""
+    from gamesight.vdd import parsec_vdd_manager
+
+    for fn in (
+        user_prompt_broker.shutdown_waiters,
+        stamina_scheduler.stop,
+        stealth_status_bar.stop,
+        execution_hotkey_manager.stop,
+        capture_manager.close,
+        parsec_vdd_manager.close,
+    ):
+        try:
+            fn()
+        except Exception:
+            pass
+
+
+system_ops.register_shutdown_hook(_pre_restart_cleanup)
+
+
 @asynccontextmanager
 async def lifespan(_app: FastAPI):
     _patch_windows_proactor()
@@ -2140,6 +2161,8 @@ def run() -> None:
         access_log=False,
         log_level="debug",
         use_colors=True,
+        timeout_graceful_shutdown=2,
+        timeout_keep_alive=2,
     )
     server = uvicorn.Server(config)
     system_ops.register_uvicorn_server(server)

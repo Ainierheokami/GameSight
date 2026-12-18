@@ -11,7 +11,7 @@ import subprocess
 import sys
 import threading
 import time
-from typing import Any
+from typing import Any, Callable
 import uuid
 
 from gamesight import __version__
@@ -29,6 +29,9 @@ _UVICORN_SERVER: Any = None
 _RESTART_REQUESTED = False
 _RESTART_SCHEDULED = False
 _DIST_MTIME_AT_BOOT: float | None = None
+_SHUTDOWN_HOOKS: list[Callable[[], None]] = []
+_WATCHDOG_CANCEL = threading.Event()
+_FORCE_EXIT_FN: Callable[[int], None] = os._exit
 
 _SKIP_SCAN_DIRS = {".git", ".venv", "venv", "node_modules", "__pycache__", "dist", "workspace", ".pytest_cache"}
 
@@ -62,6 +65,13 @@ def register_uvicorn_server(server: Any) -> None:
         _UVICORN_SERVER = server
 
 
+def register_shutdown_hook(hook: Callable[[], None]) -> None:
+    """注册服务重启/退出前的快速收尾回调，用于提前打断阻塞任务及释放外部设备。"""
+    with _STATE_LOCK:
+        if hook not in _SHUTDOWN_HOOKS:
+            _SHUTDOWN_HOOKS.append(hook)
+
+
 def is_restart_requested() -> bool:
     """返回当前进程是否因重启请求而退出。"""
     with _STATE_LOCK:
@@ -70,11 +80,14 @@ def is_restart_requested() -> bool:
 
 def reset_restart_state_for_tests() -> None:
     """仅供单元测试重置状态。"""
-    global _UVICORN_SERVER, _RESTART_REQUESTED, _RESTART_SCHEDULED
+    global _UVICORN_SERVER, _RESTART_REQUESTED, _RESTART_SCHEDULED, _FORCE_EXIT_FN
+    _WATCHDOG_CANCEL.set()
     with _STATE_LOCK:
         _UVICORN_SERVER = None
         _RESTART_REQUESTED = False
         _RESTART_SCHEDULED = False
+        _SHUTDOWN_HOOKS.clear()
+        _FORCE_EXIT_FN = os._exit
 
 
 def _latest_mtime(paths: list[Path], *, suffixes: tuple[str, ...] | None = None) -> tuple[float, list[tuple[float, Path]]]:
@@ -396,7 +409,11 @@ def _spawn_detached_fallback_restarter(*, target_pid: int, project_dir: Path) ->
     )
 
 
-def schedule_service_restart(*, delay_seconds: float = 0.45) -> dict[str, Any]:
+def schedule_service_restart(
+    *,
+    delay_seconds: float = 0.45,
+    force_exit_timeout_seconds: float = 3.5,
+) -> dict[str, Any]:
     """标记当前服务进入优雅退出流程，并安排以原权限无缝拉起新实例。"""
     global _RESTART_REQUESTED, _RESTART_SCHEDULED
     with _STATE_LOCK:
@@ -404,12 +421,15 @@ def schedule_service_restart(*, delay_seconds: float = 0.45) -> dict[str, Any]:
         _RESTART_REQUESTED = True
         _RESTART_SCHEDULED = True
         server = _UVICORN_SERVER
+        hooks = list(_SHUTDOWN_HOOKS)
+        force_exit_fn = _FORCE_EXIT_FN
 
     managed_by_bat = os.environ.get("GAMESIGHT_MANAGED_BY_BAT", "").strip() == "1"
     mode = "launcher_loop" if managed_by_bat else "detached_spawner"
     log_service.info("SYSTEM", f"收到 WebUI 重启请求（模式={mode}，当前 boot_id={BOOT_ID}），即将优雅重启服务...")
 
     if not already:
+        _WATCHDOG_CANCEL.clear()
         if not managed_by_bat:
             try:
                 _spawn_detached_fallback_restarter(target_pid=os.getpid(), project_dir=_project_dir())
@@ -419,18 +439,49 @@ def schedule_service_restart(*, delay_seconds: float = 0.45) -> dict[str, Any]:
                     _RESTART_SCHEDULED = False
                 raise RuntimeError(f"无法拉起独立重启守护进程：{exc}") from exc
 
+        def _run_hooks() -> None:
+            for hook in hooks:
+                try:
+                    hook()
+                except Exception:
+                    pass
+
         def _trigger_shutdown() -> None:
             time.sleep(max(0.1, float(delay_seconds)))
+            _run_hooks()
+            target_exit_code = RESTART_EXIT_CODE if managed_by_bat else 0
             if server is not None:
                 try:
                     server.should_exit = True
+                except Exception:
+                    try:
+                        signal.raise_signal(signal.SIGTERM)
+                    except Exception:
+                        force_exit_fn(target_exit_code)
+                        return
+
+                # 看门狗兜底：若优雅停机超时仍卡在连接或后台线程上，先强制标 force_exit 再直接退出交还给守护循环
+                timeout = max(0.2, float(force_exit_timeout_seconds))
+                if _WATCHDOG_CANCEL.wait(timeout=timeout):
                     return
+                try:
+                    server.force_exit = True
                 except Exception:
                     pass
+                log_service.warn(
+                    "SYSTEM",
+                    f"优雅停机超过 {timeout:.1f}s 仍未结束（可能存在挂起连接或长任务），执行快速兜底退出以便立即重启...",
+                )
+                _run_hooks()
+                time.sleep(0.25)
+                if not _WATCHDOG_CANCEL.is_set():
+                    force_exit_fn(target_exit_code)
+                return
+
             try:
                 signal.raise_signal(signal.SIGTERM)
             except Exception:
-                os._exit(RESTART_EXIT_CODE if managed_by_bat else 0)
+                force_exit_fn(target_exit_code)
 
         threading.Thread(target=_trigger_shutdown, name="gamesight-restart-trigger", daemon=True).start()
 
