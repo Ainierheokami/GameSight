@@ -9,7 +9,12 @@ from gamesight.combat.models import (
     CombatTriggerRule,
     HudIndicatorSpec,
 )
-from gamesight.combat.perception import CombatPerception, IndicatorReading, annotate_indicators_preview
+from gamesight.combat.perception import (
+    CombatPerception,
+    IndicatorReading,
+    annotate_indicators_preview,
+    evaluate_condition_expr,
+)
 from gamesight.combat.registry import CombatProfileRegistry
 
 __all__ = [
@@ -25,6 +30,7 @@ __all__ = [
     "HudIndicatorSpec",
     "IndicatorReading",
     "annotate_indicators_preview",
+    "evaluate_condition_expr",
     "get_combat_adapter",
     "list_combat_adapters",
     "quantize_macro_to_rotation",

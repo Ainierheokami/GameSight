@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from dataclasses import asdict, dataclass
+import re
 import time
 from typing import Any, Callable
 
@@ -64,21 +65,96 @@ def _compare(score: float, threshold: float, comparator: str) -> bool:
     return score >= threshold
 
 
-def _hsv_mask_ratio(roi_bgr: np.ndarray, spec: HudIndicatorSpec) -> float:
+def _hsv_binary_mask(roi_bgr: np.ndarray, spec: HudIndicatorSpec) -> np.ndarray:
     hsv = cv2.cvtColor(roi_bgr, cv2.COLOR_BGR2HSV)
     if spec.color_preset == "custom" and len(spec.hsv_lower) == 3 and len(spec.hsv_upper) == 3:
         lower = np.array(spec.hsv_lower, dtype=np.uint8)
         upper = np.array(spec.hsv_upper, dtype=np.uint8)
-        mask = cv2.inRange(hsv, lower, upper)
-        return float(np.count_nonzero(mask)) / float(max(1, mask.size))
+        return cv2.inRange(hsv, lower, upper)
     if spec.color_preset == "red":
         mask1 = cv2.inRange(hsv, np.array((0, 90, 100), dtype=np.uint8), np.array((10, 255, 255), dtype=np.uint8))
         mask2 = cv2.inRange(hsv, np.array((168, 90, 100), dtype=np.uint8), np.array((179, 255, 255), dtype=np.uint8))
-        mask = cv2.bitwise_or(mask1, mask2)
-        return float(np.count_nonzero(mask)) / float(max(1, mask.size))
+        return cv2.bitwise_or(mask1, mask2)
     low_t, high_t = _HSV_PRESETS.get(spec.color_preset, _HSV_PRESETS["gold"])
-    mask = cv2.inRange(hsv, np.array(low_t, dtype=np.uint8), np.array(high_t, dtype=np.uint8))
+    return cv2.inRange(hsv, np.array(low_t, dtype=np.uint8), np.array(high_t, dtype=np.uint8))
+
+
+def _hsv_mask_ratio(roi_bgr: np.ndarray, spec: HudIndicatorSpec) -> float:
+    mask = _hsv_binary_mask(roi_bgr, spec)
     return float(np.count_nonzero(mask)) / float(max(1, mask.size))
+
+
+def _bar_fill_ratio(roi_bgr: np.ndarray, spec: HudIndicatorSpec) -> float:
+    """横向能量条/技力条填充比例（逐列投影检测有效亮色列，抗背景噪点与分格间隙）。"""
+    mask = _hsv_binary_mask(roi_bgr, spec)
+    col_fractions = np.count_nonzero(mask, axis=0) / float(max(1, mask.shape[0]))
+    filled_cols = col_fractions >= 0.28
+    return float(np.count_nonzero(filled_cols)) / float(max(1, filled_cols.size))
+
+
+_COND_CMP_RE = re.compile(r"^([a-zA-Z0-9_:-]+)\s*(>=|<=|>|<|==)\s*([0-9]+(?:\.[0-9]+)?)$")
+
+
+def evaluate_single_condition(
+    token: str,
+    readings: dict[str, IndicatorReading],
+    blackboard: dict[str, float] | None = None,
+    *,
+    now: float | None = None,
+) -> bool:
+    """评估单条条件：支持 ind_id、!ind_id、ind_id>=0.66、flag:name、!flag:name。"""
+    expr = token.strip()
+    if not expr:
+        return True
+    ts = time.monotonic() if now is None else float(now)
+    flags = blackboard or {}
+
+    if expr.startswith("!"):
+        return not evaluate_single_condition(expr[1:], readings, flags, now=ts)
+
+    if expr.lower().startswith("flag:"):
+        fname = expr[5:].strip()
+        expiry = flags.get(fname)
+        return expiry is not None and expiry > ts
+
+    m = _COND_CMP_RE.match(expr)
+    if m:
+        ind_id, op, val_str = m.group(1), m.group(2), m.group(3)
+        r = readings.get(ind_id)
+        if r is None:
+            return False
+        target = float(val_str)
+        if op == ">=":
+            return r.score >= target
+        if op == "<=":
+            return r.score <= target
+        if op == ">":
+            return r.score > target
+        if op == "<":
+            return r.score < target
+        return abs(r.score - target) < 1e-4
+
+    r = readings.get(expr)
+    return bool(r.active) if r is not None else False
+
+
+def evaluate_condition_expr(
+    expr: str,
+    readings: dict[str, IndicatorReading],
+    blackboard: dict[str, float] | None = None,
+    *,
+    now: float | None = None,
+) -> bool:
+    """评估支持 && 与 || 组合的条件表达式，如 'ult_gilberta && ult_rossi && sp_bar>=0.34'。"""
+    clean = (expr or "").strip()
+    if not clean:
+        return True
+    ts = time.monotonic() if now is None else float(now)
+    for or_branch in clean.split("||"):
+        parts = [p.strip() for p in re.split(r"&&|&", or_branch) if p.strip()]
+        if parts and all(evaluate_single_condition(p, readings, blackboard, now=ts) for p in parts):
+            return True
+    return False
 
 
 class CombatPerception:
@@ -198,6 +274,25 @@ class CombatPerception:
             self._ocr_cache[spec.id] = (ts, reading)
             return reading
 
+        if spec.kind == "bar_fill":
+            score = round(_bar_fill_ratio(roi_bgr, spec), 4)
+            active = _compare(score, spec.threshold, spec.comparator)
+            if spec.segments > 0:
+                bars = round(score * spec.segments, 2)
+                detail = f"能量进度 {bars:.1f}/{spec.segments} 格 ({score * 100:.0f}%)"
+            else:
+                detail = f"进度条填充 {score * 100:.1f}%"
+            return IndicatorReading(
+                id=spec.id,
+                label=spec.label or spec.id,
+                kind=spec.kind,
+                region=spec.region,
+                active=active,
+                score=score,
+                threshold=spec.threshold,
+                detail=detail,
+            )
+
         # 默认 hsv_ratio
         score = round(_hsv_mask_ratio(roi_bgr, spec), 4)
         active = _compare(score, spec.threshold, spec.comparator)
@@ -241,7 +336,14 @@ def annotate_indicators_preview(
         r = readings.get(spec.id)
         color = (34, 197, 94) if (r and r.active) else (100, 116, 139)
         cv2.rectangle(canvas, (x, y), (x + w, y + h), color, 2)
-        tag = f"{spec.id}: {r.score:.2f}{' [ON]' if (r and r.active) else ''}" if r else spec.id
+        if spec.kind == "bar_fill" and spec.segments > 1 and w >= spec.segments * 4:
+            for seg_i in range(1, spec.segments):
+                sx = x + int(round(w * seg_i / spec.segments))
+                cv2.line(canvas, (sx, y), (sx, y + h), (255, 255, 255), 1)
+        if r and spec.kind == "bar_fill" and spec.segments > 0:
+            tag = f"{spec.id}: {r.score * spec.segments:.1f}/{spec.segments}"
+        else:
+            tag = f"{spec.id}: {r.score:.2f}{' [ON]' if (r and r.active) else ''}" if r else spec.id
         ty = max(18, y - 6)
         cv2.putText(canvas, tag, (x + 2, ty), cv2.FONT_HERSHEY_SIMPLEX, 0.52, color, 2, cv2.LINE_AA)
     h, w = canvas.shape[:2]

@@ -294,3 +294,69 @@ def test_combat_and_asset_web_endpoints(tmp_path: Path) -> None:
         assert q_res.json()["combat_steps"] == ['cast_slot(2, "skill")', "combo_link()"]
     finally:
         web_app.profile_registry = original_registry
+
+
+def test_bar_fill_state_gates_and_sijueluojie_sync_burst(tmp_path: Path) -> None:
+    paths = AppPaths.for_project(tmp_path)
+    paths.game_dir("game_02").mkdir(parents=True, exist_ok=True)
+    (paths.game_dir("game_02") / "game.json").write_text('{"id": "game_02", "name": "终末地"}', encoding="utf-8")
+
+    reg = CombatProfileRegistry(paths=paths)
+    profile = reg.ensure_sijueluojie_preset("game_02")
+    assert profile is not None and profile.id == "endfield_sijueluojie"
+
+    # 1. 验证 bar_fill 横向技力条在填充 2/3 宽度时的得分精准性
+    perception = CombatPerception(paths=paths, game_id="game_02", ocr_provider=lambda *_a: (True, "ok"))
+    sp_spec = next(i for i in profile.indicators if i.id == "sp_bar")
+    bar_frame = np.zeros((300, 600, 3), dtype=np.uint8)
+    # 在 sp_bar 区域 (x: 0.39..0.61 -> 234..366, y: 0.885..0.907 -> 265..272) 左 2/3 涂金色
+    x1, x2_two_thirds = 234, 234 + int((366 - 234) * 0.67)
+    bar_frame[265:273, x1:x2_two_thirds] = (20, 200, 240)
+    sp_reading = perception.evaluate_indicator(bar_frame, sp_spec)
+    assert 0.62 <= sp_reading.score <= 0.72
+    assert "3 格" in sp_reading.detail
+
+    # 2. 验证「洁尔佩塔 + 洛茜双大协同等待」：
+    #    第1帧：只有 1 格技力 + 仅洛茜大招亮(洁哥未亮) -> 不触发双大爆发，wait_until 继续攒技力
+    #    第3帧后：技力 >= 2 格 + 洁哥和洛茜双大同时亮起 -> 释放洁哥大招(4) -> E -> 洛茜大招(3) -> E
+    frame_idx = {"n": 0}
+
+    def dynamic_frame() -> np.ndarray:
+        frame_idx["n"] += 1
+        canvas = np.zeros((400, 800, 3), dtype=np.uint8)
+        if frame_idx["n"] < 3:
+            # 仅填充 1.1 格技力 (约 36%) + 仅 洛茜(3号位) 亮起，洁哥(4号位) 暗
+            canvas[354:363, 312 : 312 + int(176 * 0.36)] = (20, 200, 240)
+            canvas[338:368, 692:728] = (230, 230, 230)
+        else:
+            # 技力充到 2.2 格 (73%) + 洁哥(4号位) 与 洛茜(3号位) 双双亮起
+            canvas[354:363, 312 : 312 + int(176 * 0.73)] = (20, 200, 240)
+            canvas[338:368, 692:728] = (230, 230, 230)
+            canvas[338:368, 740:776] = (230, 230, 230)
+        return canvas
+
+    executed: list[str] = []
+    # 只测试循环与触发协同效果（将 max_loops 设小、去掉起手长延时快速跑完）
+    profile.opener_steps = []
+    profile.loop_steps = [
+        'wait_until(cond="sp_bar>=0.66", timeout=1.5, while_waiting="basic_attack(0.3)")',
+        'if_state(cond="sp_bar>=0.34", then="cast_char(\\"诀\\", \\"skill\\"); combo_link()", else="basic_attack(0.4)")',
+    ]
+    profile.completion.min_loops = 1
+    profile.completion.max_loops = 2
+
+    engine = CombatEngine(
+        paths=paths,
+        frame_provider=dynamic_frame,
+        step_executor=lambda expr: executed.append(expr) or True,
+        ocr_provider=lambda _roi, pat, _lang: ("击败" in pat, "alive" if "击败" in pat else "none"),
+    )
+    telemetry = engine.run(profile, timeout_seconds=10.0)
+    assert telemetry.trigger_counts.get("burst_gilberta_then_rossi", 0) >= 1
+    # 确认释放顺序：4(洁尔佩塔长按大招) 必定早于 3(洛茜长按大招)！
+    idx_gilberta = next(i for i, e in enumerate(executed) if 'hold_key(scan_code="4"' in e)
+    idx_rossi = next(i for i, e in enumerate(executed) if 'hold_key(scan_code="3"' in e)
+    assert idx_gilberta < idx_rossi
+    # 且按条件放出诀(1号位)战技
+    assert any('press_scan_codes(scan_code="1")' == e for e in executed)
+

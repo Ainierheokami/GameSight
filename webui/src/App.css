@@ -4427,16 +4427,56 @@ body.is-marquee-active * {
   gap: 10px;
 }
 
+.combat-rule-card {
+  border-radius: 8px;
+  background: #fff;
+  border: 1px solid var(--line);
+  padding: 8px;
+  display: grid;
+  gap: 8px;
+}
+
 .combat-rule-row,
 .combat-ind-edit-row {
   display: flex;
   flex-wrap: wrap;
   gap: 6px;
   align-items: center;
+}
+
+.combat-ind-edit-row {
   padding: 8px;
   border-radius: 8px;
   background: #fff;
   border: 1px solid var(--line);
+}
+
+.combat-rule-sync-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  font-size: 11px;
+  color: var(--muted);
+  padding-top: 6px;
+  border-top: 1px dashed var(--line);
+}
+
+.sync-cond-pill {
+  padding: 3px 8px;
+  border-radius: 999px;
+  border: 1px solid var(--line);
+  background: #f1f5f9;
+  color: #475569;
+  font-size: 11px;
+  box-shadow: none;
+}
+
+.sync-cond-pill.active {
+  border-color: #6366f1;
+  background: #e0e7ff;
+  color: #3730a3;
+  font-weight: 600;
 }
 
 .combat-completion-grid {

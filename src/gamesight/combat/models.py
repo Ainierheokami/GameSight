@@ -12,11 +12,11 @@ class HudIndicatorSpec:
 
     id: str
     label: str = ""
-    # "hsv_ratio" | "luma_threshold" | "template" | "ocr_text"
+    # "hsv_ratio" | "bar_fill" | "luma_threshold" | "template" | "ocr_text"
     kind: str = "hsv_ratio"
     # 比例区域 "x y w h"
     region: str = "0.0 0.0 1.0 1.0"
-    # hsv_ratio 预设颜色 ("gold" | "cyan" | "green" | "red" | "white" | "bright" | "custom")
+    # hsv_ratio / bar_fill 预设颜色 ("gold" | "cyan" | "green" | "red" | "white" | "bright" | "custom")
     color_preset: str = "gold"
     # custom HSV 范围 [h_min, s_min, v_min, h_max, s_max, v_max] (OpenCV 0-179, 0-255, 0-255)
     hsv_lower: list[int] = field(default_factory=list)
@@ -28,6 +28,8 @@ class HudIndicatorSpec:
     pattern: str = ""
     # OCR 节流间隔，避免每帧阻塞跑文字识别
     check_interval_seconds: float = 0.9
+    # bar_fill 专用：能量/技力格数（如终末地 3 格技力设为 3），0 表示纯连续百分比
+    segments: int = 0
 
     @classmethod
     def from_dict(cls, data: dict[str, Any]) -> "HudIndicatorSpec":
@@ -43,6 +45,7 @@ class HudIndicatorSpec:
             comparator=str(data.get("comparator", "gte")).strip().lower() or "gte",
             pattern=str(data.get("pattern", "")).strip(),
             check_interval_seconds=max(0.05, float(data.get("check_interval_seconds", 0.9))),
+            segments=max(0, int(data.get("segments", 0) or 0)),
         )
 
     def json(self) -> dict[str, Any]:
@@ -51,7 +54,7 @@ class HudIndicatorSpec:
 
 @dataclass(slots=True)
 class CombatTriggerRule:
-    """高优先级反应式插轴规则（例如连携技亮起、终结技满能或残血保命）。"""
+    """高优先级反应式插轴规则（支持单一条件与多人协同合轴条件 require_all / require_any / 状态锁）。"""
 
     id: str
     name: str = ""
@@ -62,9 +65,17 @@ class CombatTriggerRule:
     cooldown_seconds: float = 1.5
     steps: list[str] = field(default_factory=list)
     enabled: bool = True
+    # 多条件协同门控（例：["ult_gilberta", "ult_rossi", "sp_bar>=0.34"] 表示三者同时满足才触发合轴爆发）
+    require_all: list[str] = field(default_factory=list)
+    require_any: list[str] = field(default_factory=list)
+    # 触发后写入的状态标记 {flag_name: ttl_seconds} 与清除的状态标记
+    set_flags: dict[str, float] = field(default_factory=dict)
+    reset_flags: list[str] = field(default_factory=list)
 
     @classmethod
     def from_dict(cls, data: dict[str, Any]) -> "CombatTriggerRule":
+        raw_set_flags = data.get("set_flags") or {}
+        set_flags = {str(k).strip(): max(0.1, float(v)) for k, v in raw_set_flags.items() if str(k).strip()} if isinstance(raw_set_flags, dict) else {}
         return cls(
             id=str(data.get("id", "")).strip() or "trigger",
             name=str(data.get("name", "")).strip(),
@@ -74,6 +85,10 @@ class CombatTriggerRule:
             cooldown_seconds=max(0.0, float(data.get("cooldown_seconds", 1.5))),
             steps=[str(s) for s in (data.get("steps") or []) if str(s).strip()],
             enabled=bool(data.get("enabled", True)),
+            require_all=[str(x).strip() for x in (data.get("require_all") or []) if str(x).strip()],
+            require_any=[str(x).strip() for x in (data.get("require_any") or []) if str(x).strip()],
+            set_flags=set_flags,
+            reset_flags=[str(x).strip() for x in (data.get("reset_flags") or []) if str(x).strip()],
         )
 
     def json(self) -> dict[str, Any]:

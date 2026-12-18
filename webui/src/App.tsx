@@ -204,7 +204,7 @@ type CharacterCatalogEntry = {
 type HudIndicatorSpec = {
   id: string;
   label: string;
-  kind: "hsv_ratio" | "luma_threshold" | "template" | "ocr_text";
+  kind: "hsv_ratio" | "bar_fill" | "luma_threshold" | "template" | "ocr_text";
   region: string;
   color_preset: string;
   hsv_lower?: number[];
@@ -213,6 +213,7 @@ type HudIndicatorSpec = {
   comparator: "gte" | "lte";
   pattern: string;
   check_interval_seconds: number;
+  segments?: number;
 };
 type CombatTriggerRule = {
   id: string;
@@ -223,6 +224,10 @@ type CombatTriggerRule = {
   cooldown_seconds: number;
   steps: string[];
   enabled: boolean;
+  require_all?: string[];
+  require_any?: string[];
+  set_flags?: Record<string, number>;
+  reset_flags?: string[];
 };
 type CombatSquadSlot = {
   slot: number;
@@ -1151,6 +1156,49 @@ const describeCombatStep = (
         avatarUrl: "",
         durationSec: sec,
         editableKind: "sleep",
+      };
+    }
+
+    if (fn === "wait_until") {
+      const condM = clean.match(/cond\s*=\s*["']([^"']+)["']/i);
+      const condTxt = condM?.[1] || args[0] || "条件";
+      return {
+        title: `⏳ 蓄力等待 [${condTxt}]`,
+        subtitle: "期间持续普攻攒能量/技力，一旦就绪立即继续",
+        badge: "状态等待",
+        tone: "combo",
+        avatarUrl: "",
+        durationSec: null,
+        editableKind: null,
+      };
+    }
+
+    if (fn === "if_state") {
+      const condM = clean.match(/cond\s*=\s*["']([^"']+)["']/i);
+      const thenM = clean.match(/then\s*=\s*["']([^"']+)["']/i);
+      const condTxt = condM?.[1] || args[0] || "条件";
+      const thenTxt = thenM?.[1] || "执行分支";
+      return {
+        title: `🔋 状态门控 [${condTxt}] ➔ ${thenTxt}`,
+        subtitle: "满足条件才释放该组技能，否则按 else 兜底普攻",
+        badge: "门控",
+        tone: "skill",
+        avatarUrl: "",
+        durationSec: null,
+        editableKind: null,
+      };
+    }
+
+    if (fn === "set_flag") {
+      const nameM = clean.match(/name\s*=\s*["']([^"']+)["']/i);
+      return {
+        title: `🏷️ 标记战斗状态 [${nameM?.[1] || args[0] || "flag"}]`,
+        subtitle: "供后续技能与协同触发规则判定",
+        badge: "状态",
+        tone: "utility",
+        avatarUrl: "",
+        durationSec: null,
+        editableKind: null,
       };
     }
   }
@@ -4246,6 +4294,32 @@ export default function App() {
                             <button type="button" className="skill-chip utility" onClick={() => addCombatStep("sleep(seconds=0.5)")}>
                               ⏱️ ＋ 等待 0.5s
                             </button>
+                            <button
+                              type="button"
+                              className="skill-chip combo"
+                              onClick={() => addCombatStep('wait_until(cond="sp_bar>=0.34", timeout=3.5, while_waiting="basic_attack(0.5)")')}
+                              title="边普攻攒技力边等满 1 格后释放下一技能"
+                            >
+                              ⏳ ＋ 等1格技力
+                            </button>
+                            <button
+                              type="button"
+                              className="skill-chip combo"
+                              onClick={() => addCombatStep('wait_until(cond="sp_bar>=0.66", timeout=4.5, while_waiting="basic_attack(0.6)")')}
+                              title="攒满 2 格技力后再一起开爆发"
+                            >
+                              ⏳ ＋ 等2格技力合轴
+                            </button>
+                            <button
+                              type="button"
+                              className="skill-chip skill"
+                              onClick={() =>
+                                addCombatStep('if_state(cond="sp_bar>=0.34", then="cast_slot(1, \\"skill\\"); combo_link()", else="basic_attack(0.8)")')
+                              }
+                              title="有技力放 1 号位技能+连携，没技力改打普攻"
+                            >
+                              🔋 ＋ 条件放1号位
+                            </button>
                             <div className="combat-quick-char-add">
                               <input
                                 value={quickCharName}
@@ -4379,8 +4453,11 @@ export default function App() {
                             ＋ 新增插轴规则
                           </button>
                         </div>
-                        {combatProfile.triggers.map((rule, rIdx) => (
-                          <div className="combat-rule-row" key={rule.id}>
+                        {combatProfile.triggers.map((rule, rIdx) => {
+                          const reqAll = rule.require_all || [];
+                          return (
+                          <div className="combat-rule-card" key={rule.id}>
+                          <div className="combat-rule-row">
                             <label className="combat-hold-check">
                               <input
                                 type="checkbox"
@@ -4410,10 +4487,11 @@ export default function App() {
                                 setCombatProfile({ ...combatProfile, triggers: next });
                               }}
                             >
+                              <option value="">(使用下方合轴多条件)</option>
                               {combatProfile.indicators.map((ind) => (
                                 <option key={ind.id} value={ind.id}>{ind.label || ind.id}</option>
                               ))}
-                              {!combatProfile.indicators.some((i) => i.id === rule.indicator_id) && (
+                              {rule.indicator_id && !combatProfile.indicators.some((i) => i.id === rule.indicator_id) && (
                                 <option value={rule.indicator_id}>{rule.indicator_id}</option>
                               )}
                             </select>
@@ -4438,7 +4516,19 @@ export default function App() {
                                 };
                                 setCombatProfile({ ...combatProfile, triggers: next });
                               }}
-                              placeholder="执行动作如 combo_link()"
+                              placeholder="多步协同动作，如 cast_char(&quot;洁尔佩塔&quot;, &quot;ultimate&quot;); combo_link()"
+                              style={{ flex: 1, minWidth: 220 }}
+                            />
+                            <input
+                              type="number"
+                              value={rule.priority}
+                              onChange={(e) => {
+                                const next = [...combatProfile.triggers];
+                                next[rIdx] = { ...rule, priority: Number(e.target.value) || 100 };
+                                setCombatProfile({ ...combatProfile, triggers: next });
+                              }}
+                              title="优先级（越大越先）"
+                              style={{ width: 62 }}
                             />
                             <input
                               type="number"
@@ -4450,7 +4540,7 @@ export default function App() {
                                 setCombatProfile({ ...combatProfile, triggers: next });
                               }}
                               title="冷却秒数"
-                              style={{ width: 68 }}
+                              style={{ width: 64 }}
                             />
                             <button
                               type="button"
@@ -4465,7 +4555,30 @@ export default function App() {
                               ✕
                             </button>
                           </div>
-                        ))}
+                          <div className="combat-rule-sync-bar">
+                            <span>🤝 协同等待前提（require_all · 全部同时就绪才一起放）：</span>
+                            {combatProfile.indicators.map((ind) => {
+                              const checked = reqAll.includes(ind.id);
+                              return (
+                                <button
+                                  type="button"
+                                  key={ind.id}
+                                  className={`sync-cond-pill ${checked ? "active" : ""}`}
+                                  onClick={() => {
+                                    const nextAll = checked ? reqAll.filter((x) => x !== ind.id) : [...reqAll, ind.id];
+                                    const next = [...combatProfile.triggers];
+                                    next[rIdx] = { ...rule, require_all: nextAll };
+                                    setCombatProfile({ ...combatProfile, triggers: next });
+                                  }}
+                                >
+                                  {checked ? "✓ " : ""}{ind.label || ind.id}
+                                </button>
+                              );
+                            })}
+                          </div>
+                          </div>
+                          );
+                        })}
                         <div className="combat-completion-grid">
                           <label>
                             胜利/结束指标 ID
@@ -4598,6 +4711,7 @@ export default function App() {
                               }}
                             >
                               <option value="hsv_ratio">HSV 色块占比</option>
+                              <option value="bar_fill">能量/技力进度条</option>
                               <option value="luma_threshold">亮度均值</option>
                               <option value="template">图像模板</option>
                               <option value="ocr_text">节流 OCR 文字</option>
@@ -4611,7 +4725,8 @@ export default function App() {
                               }}
                               placeholder="比例 x y w h"
                             />
-                            {ind.kind === "hsv_ratio" ? (
+                            {(ind.kind === "hsv_ratio" || ind.kind === "bar_fill") ? (
+                              <>
                               <select
                                 value={ind.color_preset}
                                 onChange={(e) => {
@@ -4627,6 +4742,23 @@ export default function App() {
                                 <option value="white">纯白(white)</option>
                                 <option value="bright">高亮(bright)</option>
                               </select>
+                              {ind.kind === "bar_fill" && (
+                                <input
+                                  type="number"
+                                  min="0"
+                                  max="12"
+                                  value={ind.segments || 0}
+                                  onChange={(e) => {
+                                    const next = [...combatProfile.indicators];
+                                    next[iIdx] = { ...ind, segments: Math.max(0, Number(e.target.value) || 0) };
+                                    setCombatProfile({ ...combatProfile, indicators: next });
+                                  }}
+                                  title="分格数（如终末地 3 格技力条填 3）"
+                                  placeholder="格"
+                                  style={{ width: 54 }}
+                                />
+                              )}
+                              </>
                             ) : (
                               <input
                                 value={ind.pattern}

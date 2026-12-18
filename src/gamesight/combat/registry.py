@@ -99,12 +99,24 @@ class CombatProfileRegistry:
         return True
 
     def ensure_endfield_default(self, game_id: str = "game_02") -> CombatProfile | None:
-        """若存在终末地工作区目录但尚未建立任何战斗档案，则生成标准默认档案。"""
+        """若存在终末地工作区目录但尚未建立任何战斗档案，则生成标准默认档案及祀诀洛洁配队轴。"""
         game_dir = self.paths.game_dir(game_id)
         if not (game_dir / "game.json").is_file():
             return None
+        adapter = EndfieldCombatAdapter()
         existing = self.list_profiles(game_id)
-        if existing:
-            return existing[0]
-        default_profile = EndfieldCombatAdapter().build_default_profile(game_id=game_id)
-        return self.upsert(default_profile)
+        if not existing:
+            default_profile = self.upsert(adapter.build_default_profile(game_id=game_id))
+            self.upsert(adapter.build_sijueluojie_profile(game_id=game_id))
+            return default_profile
+        return existing[0]
+
+    def ensure_sijueluojie_preset(self, game_id: str = "game_02") -> CombatProfile | None:
+        """补充或获取终末地「祀诀洛洁」预设档案。"""
+        game_dir = self.paths.game_dir(game_id)
+        if not (game_dir / "game.json").is_file():
+            return None
+        existing = self.get(game_id, "endfield_sijueluojie")
+        if existing is not None:
+            return existing
+        return self.upsert(EndfieldCombatAdapter().build_sijueluojie_profile(game_id=game_id))
