@@ -27,6 +27,11 @@ from gamesight.core.contracts import Rect
 from gamesight.core.logging_service import log_service
 from gamesight.core.overlay import LogOverlay
 from gamesight.core.script_runner import ScriptRunner, _bring_to_foreground, _process_is_elevated
+from gamesight.core.stealth_bar import (
+    StealthBarConfig,
+    compute_stealth_snapshot,
+    stealth_status_bar,
+)
 from gamesight.core.user_prompts import user_prompt_broker
 from gamesight.hud import HudSettingsRegistry
 from gamesight.core.overlay import HudStyle
@@ -83,18 +88,52 @@ def _patch_windows_proactor() -> None:
 _patch_windows_proactor()
 
 
+def _collect_stealth_snapshot(cfg: StealthBarConfig):
+    from gamesight.vdd import parsec_vdd_manager
+    from gamesight.windowing import get_input_control_probe
+
+    vdd_info = parsec_vdd_manager.status()
+    vdd_active = bool(vdd_info.get("active_indices"))
+    managed_hwnds = {int(w["hwnd"]) for w in (vdd_info.get("managed_windows") or []) if w.get("hwnd")}
+    selected = capture_manager.selected
+    if selected is not None and selected.hwnd is not None and vdd_active:
+        managed_hwnds.add(int(selected.hwnd))
+
+    probe = get_input_control_probe(managed_hwnds if managed_hwnds else None)
+    exec_status = script_runner.get_status()
+    waiting_user = bool(user_prompt_broker.pending_snapshots())
+    return compute_stealth_snapshot(
+        config=cfg,
+        vdd_active=vdd_active,
+        virtual_display_enabled=bool(exec_status.virtual_display),
+        script_running=bool(exec_status.is_running and not exec_status.is_paused),
+        script_paused=bool(exec_status.is_paused),
+        snap_back=bool(exec_status.snap_back),
+        input_borrowing=stealth_status_bar.input_borrowing_active(),
+        cursor_clipped=bool(probe.get("cursor_clipped")),
+        foreground_on_managed=bool(probe.get("foreground_on_managed")),
+        waiting_user_prompt=waiting_user,
+        agent_heartbeat_active=stealth_status_bar.agent_heartbeat_active(),
+    )
+
+
+stealth_status_bar.set_state_collector(_collect_stealth_snapshot)
+
+
 @asynccontextmanager
 async def lifespan(_app: FastAPI):
     _patch_windows_proactor()
     enable_per_monitor_dpi_awareness()
     macro_runtime.start()
     execution_hotkey_manager.start()
+    stealth_status_bar.start()
     log_service.info("SYSTEM", f"GameSight 服务已启动 (v{__version__})，端口 8787 就绪。")
     try:
         yield
     finally:
         from gamesight.vdd import parsec_vdd_manager
 
+        stealth_status_bar.stop()
         parsec_vdd_manager.close()
         execution_hotkey_manager.stop()
         macro_runtime.close()
@@ -1471,6 +1510,45 @@ def clear_logs() -> dict[str, object]:
 
 
 
+
+
+class StealthBarSettingsRequest(BaseModel):
+    mode: str = "auto"
+    position: str = "top_right"
+    opacity: int = 88
+
+
+class StealthActivityRequest(BaseModel):
+    source: str = "mcp"
+    ttl_seconds: float = 5.0
+
+
+@app.get("/api/settings/stealth-bar")
+def get_stealth_bar_settings() -> dict[str, object]:
+    snap = stealth_status_bar.collect_now()
+    return {"settings": stealth_status_bar.config.json(), "snapshot": snap.json()}
+
+
+@app.put("/api/settings/stealth-bar")
+def save_stealth_bar_settings(request: StealthBarSettingsRequest) -> dict[str, object]:
+    saved = stealth_status_bar.configure(
+        StealthBarConfig(mode=request.mode, position=request.position, opacity=request.opacity)
+    )
+    snap = stealth_status_bar.collect_now()
+    return {"settings": saved.json(), "snapshot": snap.json()}
+
+
+@app.get("/api/stealth-bar/status")
+def stealth_bar_status() -> dict[str, object]:
+    snap = stealth_status_bar.collect_now()
+    return {"config": stealth_status_bar.config.json(), "snapshot": snap.json()}
+
+
+@app.post("/api/stealth-bar/activity")
+def report_stealth_bar_activity(request: StealthActivityRequest) -> dict[str, object]:
+    stealth_status_bar.mark_agent_activity(request.source, ttl_seconds=request.ttl_seconds)
+    snap = stealth_status_bar.collect_now()
+    return {"ok": True, "snapshot": snap.json()}
 
 
 @app.get("/api/hud/settings")

@@ -112,6 +112,34 @@ def release_cursor_clip() -> bool:
     return bool(ctypes.windll.user32.ClipCursor(None))
 
 
+def get_input_control_probe(managed_hwnds: set[int] | None = None) -> dict[str, object]:
+    """检测当前光标是否被锁在游戏内或前台焦点是否正落在托管游戏窗口上（零侵入只读查询）。"""
+    if sys.platform != "win32":
+        return {"cursor_clipped": False, "foreground_on_managed": False, "foreground_hwnd": None}
+    user32 = ctypes.windll.user32
+    fg_hwnd = int(user32.GetForegroundWindow() or 0) or None
+    fg_managed = bool(fg_hwnd and managed_hwnds and fg_hwnd in managed_hwnds)
+
+    clipped = False
+    try:
+        clip_rect = wintypes.RECT()
+        if user32.GetClipCursor(ctypes.byref(clip_rect)):
+            virt_w = int(user32.GetSystemMetrics(78) or 0)  # SM_CXVIRTUALSCREEN
+            virt_h = int(user32.GetSystemMetrics(79) or 0)  # SM_CYVIRTUALSCREEN
+            clip_w = max(0, int(clip_rect.right - clip_rect.left))
+            clip_h = max(0, int(clip_rect.bottom - clip_rect.top))
+            if virt_w > 0 and virt_h > 0 and (clip_w < virt_w - 8 or clip_h < virt_h - 8):
+                clipped = True
+    except Exception:
+        clipped = False
+
+    return {
+        "cursor_clipped": clipped,
+        "foreground_on_managed": fg_managed,
+        "foreground_hwnd": fg_hwnd,
+    }
+
+
 def capture_focus_snapshot() -> tuple[int | None, tuple[int, int] | None]:
     """记录当前前台窗口句柄与鼠标桌面坐标，供动作完成后立即归还。"""
     if sys.platform != "win32":

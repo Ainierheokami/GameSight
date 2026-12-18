@@ -886,10 +886,22 @@ class ScriptRunner:
             with self._lock:
                 self._last_work_hwnd = prev_hwnd
                 self._last_work_pos = prev_pos
+        try:
+            from gamesight.core.stealth_bar import stealth_status_bar
+
+            stealth_status_bar.mark_input_borrowing(True, hold_seconds=2.5)
+        except Exception:
+            pass
         return prev_hwnd, prev_pos
 
     def _restore_work_focus(self, prev_hwnd: int | None, prev_pos: tuple[int, int] | None) -> None:
         """解除游戏锁鼠并将焦点与鼠标瞬间归还给原工作窗口。"""
+        try:
+            from gamesight.core.stealth_bar import stealth_status_bar
+
+            stealth_status_bar.mark_input_borrowing(False)
+        except Exception:
+            pass
         if prev_hwnd is None and prev_pos is None:
             return
         from gamesight.windowing import restore_focus_snapshot

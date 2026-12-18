@@ -304,10 +304,31 @@ def _web_log_cursor() -> int:
     return 0
 
 
+def _notify_stealth_bar_activity(action: str) -> None:
+    if os.environ.get("GAMESIGHT_MCP_SERVER") != "1":
+        return
+
+    def _ping() -> None:
+        try:
+            req = Request(
+                f"{_WEB_API_BASE}/api/stealth-bar/activity",
+                data=json.dumps({"source": f"mcp:{action}", "ttl_seconds": 6.0}).encode("utf-8"),
+                headers={"Content-Type": "application/json", "Connection": "close"},
+                method="POST",
+            )
+            with _NO_PROXY_OPENER.open(req, timeout=0.35):
+                pass
+        except Exception:
+            pass
+
+    threading.Thread(target=_ping, name="mcp-stealth-ping", daemon=True).start()
+
+
 def _audit(action: str, **details: object) -> None:
     path = app_paths.var_dir / "logs" / "mcp-input.jsonl"; path.parent.mkdir(parents=True, exist_ok=True)
     with _RUN_STATE_LOCK, path.open("a", encoding="utf-8") as file:
         file.write(json.dumps({"at": datetime.now(timezone.utc).isoformat(), "action": action, **details}) + "\n")
+    _notify_stealth_bar_activity(action)
 
 
 def _remember_run(run_id: str, meta: dict[str, object]) -> None:

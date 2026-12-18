@@ -4479,6 +4479,56 @@ body.is-marquee-active * {
   font-weight: 600;
 }
 
+.stealth-bar-config-box {
+  margin-top: 14px;
+  padding: 12px 14px;
+  border-radius: 10px;
+  border: 1px solid #cbd5e1;
+  background: #f8fafc;
+  display: grid;
+  gap: 10px;
+}
+
+.stealth-bar-config-head {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  align-items: center;
+  gap: 8px;
+  font-size: 13px;
+}
+
+.stealth-legend-pills {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.stealth-dot-demo {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 3px 9px;
+  border-radius: 999px;
+  background: #1e293b;
+  color: #e2e8f0;
+  font-size: 11px;
+}
+
+.stealth-dot-demo i {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  display: inline-block;
+}
+
+.stealth-dot-demo i.cyan { background: #38bdf8; }
+.stealth-dot-demo i.green { background: #22c55e; }
+.stealth-dot-demo i.amber { background: #f59e0b; }
+.stealth-dot-demo i.rose { background: #fb7185; }
+.stealth-dot-demo i.purple { background: #a78bfa; }
+.stealth-dot-demo i.dim { background: #64748b; }
+
 .combat-completion-grid {
   display: grid;
   grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));

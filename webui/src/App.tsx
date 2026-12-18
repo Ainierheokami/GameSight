@@ -1276,6 +1276,42 @@ export default function App() {
   const [combatSubPanel, setCombatSubPanel] = useState<"timeline" | "triggers" | "hud">("timeline");
   const [combatCodeMode, setCombatCodeMode] = useState<boolean>(false);
   const [quickCharName, setQuickCharName] = useState<string>("");
+  const [stealthConfig, setStealthConfig] = useState<{ mode: string; position: string; opacity: number }>({
+    mode: "auto",
+    position: "top_right",
+    opacity: 88,
+  });
+  const [stealthSnap, setStealthSnap] = useState<{
+    visible: boolean;
+    vdd_active: boolean;
+    input_controllable: boolean;
+    input_status: string;
+    agent_state: string;
+  } | null>(null);
+
+  const fetchStealthBarStatus = async () => {
+    try {
+      const res = await api<{ settings: { mode: string; position: string; opacity: number }; snapshot: any }>("/api/settings/stealth-bar");
+      if (res?.settings) setStealthConfig(res.settings);
+      if (res?.snapshot) setStealthSnap(res.snapshot);
+    } catch {}
+  };
+
+  const saveStealthBarSettings = async (nextCfg?: { mode: string; position: string; opacity: number }) => {
+    const payload = nextCfg || stealthConfig;
+    try {
+      const res = await api<{ settings: { mode: string; position: string; opacity: number }; snapshot: any }>("/api/settings/stealth-bar", {
+        method: "PUT",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(payload),
+      });
+      if (res?.settings) setStealthConfig(res.settings);
+      if (res?.snapshot) setStealthSnap(res.snapshot);
+      showToast("主屏极简状态条已更新", "success", `模式：${res.settings.mode} · 位置：${res.settings.position}`);
+    } catch {
+      showToast("保存主屏状态条设置失败", "error");
+    }
+  };
 
   const addCombatStep = (expr: string, targetOverride?: "opener" | "loop") => {
     if (!combatProfile) return;
@@ -2085,6 +2121,7 @@ export default function App() {
     if (targetView === "游戏" && game.id) void loadCombatWorkspace(game.id);
     if (targetView === "设置" || targetView === "进程") void fetchVddStatus();
     if (targetView === "设置") void fetchSystemUpdates(false);
+    if (targetView === "设置") void fetchStealthBarStatus();
     if (targetView === "概览" || targetView === "游戏" || targetView === "进程") void fetchGameProcesses();
     if (targetView === "日志") void fetchLogs();
   };
@@ -2464,6 +2501,7 @@ export default function App() {
       void fetchVddStatus();
       void fetchGameProcesses();
       void fetchSystemUpdates(false);
+      void fetchStealthBarStatus();
       macroState.current = macro.state;
       if (importedMacroRevision.current === null) importedMacroRevision.current = macro.revision;
 
@@ -6838,6 +6876,67 @@ export default function App() {
                   {vddStatus.managed_windows.map((w) => `${w.process_name || "窗口"} (hwnd:${w.hwnd}, pid:${w.pid ?? "?"})`).join("，")}
                 </div>
               )}
+              <div className="stealth-bar-config-box">
+                <div className="stealth-bar-config-head">
+                  <strong>🛡️ 主屏极简状态胶囊（防窥全图标，无文字）</strong>
+                  <div className="stealth-legend-pills">
+                    <span className="stealth-dot-demo">
+                      <i className={stealthSnap?.vdd_active ? "cyan" : "dim"} /> 虚拟屏
+                    </span>
+                    <span className="stealth-dot-demo">
+                      <i className={stealthSnap?.input_status === "free" ? "green" : stealthSnap?.input_status === "borrowing" ? "amber" : "rose"} />{" "}
+                      {stealthSnap?.input_status === "free" ? "键鼠可用" : stealthSnap?.input_status === "borrowing" ? "输入借用" : "游戏锁定"}
+                    </span>
+                    <span className="stealth-dot-demo">
+                      <i className={stealthSnap?.agent_state === "working" ? "purple" : stealthSnap?.agent_state === "waiting_user" ? "cyan" : "dim"} />{" "}
+                      {stealthSnap?.agent_state === "working" ? "Agent/脚本工作" : stealthSnap?.agent_state === "waiting_user" ? "等待作答" : stealthSnap?.agent_state === "paused" ? "已暂停" : "空闲"}
+                    </span>
+                  </div>
+                </div>
+                <div className="form-grid">
+                  <label>
+                    显示时机
+                    <select
+                      value={stealthConfig.mode}
+                      onChange={(e) => {
+                        const next = { ...stealthConfig, mode: e.target.value };
+                        setStealthConfig(next);
+                        void saveStealthBarSettings(next);
+                      }}
+                    >
+                      <option value="auto">智能开启（虚拟屏活跃/后台工作时自动浮现）</option>
+                      <option value="always">常驻主屏幕</option>
+                      <option value="off">关闭提示条</option>
+                    </select>
+                  </label>
+                  <label>
+                    主屏停靠位置
+                    <select
+                      value={stealthConfig.position}
+                      onChange={(e) => {
+                        const next = { ...stealthConfig, position: e.target.value };
+                        setStealthConfig(next);
+                        void saveStealthBarSettings(next);
+                      }}
+                    >
+                      <option value="top_right">右上角安全空白区 (推荐)</option>
+                      <option value="top_center">顶部居中边缘</option>
+                      <option value="bottom_right">右下角任务栏上方</option>
+                    </select>
+                  </label>
+                  <label>
+                    胶囊不透明度 ({stealthConfig.opacity}%)
+                    <input
+                      type="range"
+                      min="40"
+                      max="100"
+                      value={stealthConfig.opacity}
+                      onChange={(e) => setStealthConfig({ ...stealthConfig, opacity: Number(e.target.value) })}
+                      onMouseUp={() => void saveStealthBarSettings()}
+                    />
+                  </label>
+                </div>
+              </div>
             </section>
 
             <section className="tool-card">
