@@ -1327,7 +1327,7 @@ export default function App() {
   const [combatProfile, setCombatProfile] = useState<CombatProfile | null>(null);
   const [combatInspect, setCombatInspect] = useState<CombatInspectResult | null>(null);
   const [combatBusy, setCombatBusy] = useState<boolean>(false);
-  const [gameSubTab, setGameSubTab] = useState<"basic" | "combat" | "stamina">("basic");
+  const [gameSubTab, setGameSubTab] = useState<"basic" | "combat" | "stamina" | "assets">("basic");
   const [combatRotationTarget, setCombatRotationTarget] = useState<"opener" | "loop">("loop");
   const [combatSubPanel, setCombatSubPanel] = useState<"timeline" | "triggers" | "hud">("timeline");
   const [combatCodeMode, setCombatCodeMode] = useState<boolean>(false);
@@ -2350,13 +2350,15 @@ export default function App() {
       localStorage.setItem("gamesight_active_view", targetView);
     } catch {}
     window.scrollTo({ top: 0, left: 0, behavior: "instant" });
-    if (targetView === "设置" && !assetGameId && games[0]) void loadAssets(games[0].id);
-    if (targetView === "游戏" && game.id) void loadCombatWorkspace(game.id);
+    if (targetView === "游戏" && game.id) {
+      void loadCombatWorkspace(game.id);
+      void loadAssets(game.id);
+      void fetchSingleGameStamina(game.id);
+    }
     if (targetView === "设置" || targetView === "进程") void fetchVddStatus();
     if (targetView === "设置") void fetchSystemUpdates(false);
     if (targetView === "设置") void fetchStealthBarStatus();
     if (targetView === "概览" || targetView === "游戏") void fetchStaminaStatus();
-    if (targetView === "游戏" && game.id) void fetchSingleGameStamina(game.id);
     if (targetView === "概览" || targetView === "游戏" || targetView === "进程") void fetchGameProcesses();
     if (targetView === "日志") void fetchLogs();
   };
@@ -4105,6 +4107,19 @@ export default function App() {
                 >
                   ⚡ 体力与去向定时
                 </button>
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={gameSubTab === "assets"}
+                  className={gameSubTab === "assets" ? "active" : ""}
+                  onClick={() => {
+                    setGameSubTab("assets");
+                    if (game.id) void loadAssets(game.id);
+                  }}
+                >
+                  🖼️ 素材与人物识别
+                  {assetGameId === game.id && <span className="subtab-count">{assets.length}</span>}
+                </button>
               </div>
             )}
             {(gameSubTab === "basic" || isCreatingGame) && (
@@ -5608,6 +5623,187 @@ export default function App() {
                     </div>
                   );
                 })()}
+              </section>
+            )}
+            {game.id && !isCreatingGame && gameSubTab === "assets" && (
+              <section className="tool-card asset-library">
+                <div className="asset-library-heading">
+                  <div>
+                    <small>MATERIAL LIBRARY &amp; CHARACTER ASSETS</small>
+                    <h2>🖼️ {game.name || game.id} · 图像素材与人物识别库</h2>
+                  </div>
+                  <span>{assets.length} 个素材 · {characters.length} 位人物</span>
+                </div>
+                <p>从当前游戏工作区读取素材。支持归类整理为界面图标（ui）、人物识别图（character / avatar / portrait）与 HUD 状态图标（hud），脚本与配队通过 asset:// 引用。</p>
+                <div className="asset-category-tabs">
+                  {[
+                    { id: "all", label: `全部 (${assets.length})` },
+                    { id: "ui", label: `🧩 界面图标 (${assets.filter((a) => (a.category || "ui") === "ui").length})` },
+                    { id: "character", label: `🧑 人物识别 (${assets.filter((a) => a.category === "character").length})` },
+                    { id: "hud", label: `📊 HUD 状态 (${assets.filter((a) => a.category === "hud").length})` },
+                  ].map((tab) => (
+                    <button
+                      type="button"
+                      key={tab.id}
+                      className={assetCategoryFilter === tab.id ? "" : "secondary"}
+                      onClick={() => setAssetCategoryFilter(tab.id)}
+                    >
+                      {tab.label}
+                    </button>
+                  ))}
+                  <button
+                    type="button"
+                    className="secondary"
+                    disabled={!game.id || !selected}
+                    onClick={() => void identifyCharactersNow(game.id)}
+                    title={!selected ? "请先在【进程】页选择捕获窗口" : "在当前画面匹配已录入的人物素材"}
+                  >
+                    🔍 测试画面人物识别
+                  </button>
+                </div>
+                <div className="asset-library-actions">
+                  <select aria-label="新素材归类" value={uploadCategory} onChange={(e) => setUploadCategory(e.target.value as "ui" | "character" | "hud")}>
+                    <option value="ui">上传为：界面图标 (ui)</option>
+                    <option value="character">上传为：人物识别 (character)</option>
+                    <option value="hud">上传为：HUD 状态 (hud)</option>
+                  </select>
+                  {uploadCategory === "character" && (
+                    <>
+                      <input
+                        aria-label="人物名称"
+                        value={uploadCharName}
+                        onChange={(e) => setUploadCharName(e.target.value)}
+                        placeholder="角色名（如 陈千语）"
+                      />
+                      <select aria-label="人物定位" value={uploadCharRole} onChange={(e) => setUploadCharRole(e.target.value)}>
+                        <option value="main_dps">定位：主C</option>
+                        <option value="sub_dps">定位：副C</option>
+                        <option value="breaker">定位：破韧</option>
+                        <option value="support">定位：辅助</option>
+                      </select>
+                      <select aria-label="素材部位" value={uploadCharVariant} onChange={(e) => setUploadCharVariant(e.target.value)}>
+                        <option value="avatar">部位：小头像</option>
+                        <option value="portrait">部位：立绘</option>
+                        <option value="skill">部位：战技</option>
+                        <option value="ultimate">部位：终结技</option>
+                        <option value="nameplate">部位：名称牌</option>
+                      </select>
+                    </>
+                  )}
+                  <button
+                    type="button"
+                    className="secondary upload-btn"
+                    onClick={() => toolsFileInputRef.current?.click()}
+                    disabled={!game.id}
+                  >
+                    ＋ 上传图片
+                  </button>
+                  <input
+                    type="file"
+                    ref={toolsFileInputRef}
+                    style={{ display: "none" }}
+                    accept=".png,.jpg,.jpeg,.bmp,.webp,image/png,image/jpeg,image/bmp,image/webp"
+                    onChange={(event) => {
+                      void uploadAssetAndSelect(event.target.files?.[0], game.id);
+                      event.currentTarget.value = "";
+                    }}
+                  />
+                  <button
+                    type="button"
+                    className="secondary"
+                    onClick={() => void pasteFromClipboard(game.id)}
+                    disabled={!game.id}
+                  >
+                    📋 粘贴截图
+                  </button>
+                  <button
+                    type="button"
+                    className="secondary"
+                    onClick={() => void openCaptureCrop(game.id)}
+                    disabled={!game.id || !selected}
+                    title={!selected ? "请先在【进程】页选择捕获窗口" : "从当前游戏窗口画面框选截图"}
+                  >
+                    ✂️ 捕获裁剪
+                  </button>
+                  <button type="button" className="secondary" onClick={() => void loadAssets(game.id)} disabled={!game.id || assetLoading}>
+                    刷新
+                  </button>
+                </div>
+                {charIdentifyResult && (
+                  <div className="char-identify-result">
+                    <strong>人物识别结果（{charIdentifyResult.frame_size}）：</strong>
+                    {charIdentifyResult.matched.length
+                      ? charIdentifyResult.matched.map((m) => `#${m.slot || "?"} ${m.character_name} (${(m.confidence * 100).toFixed(1)}%)`).join(" · ")
+                      : "未识别到已录入人物头像"}
+                  </div>
+                )}
+                {editingAsset && (
+                  <div className="asset-organize-bar">
+                    <strong>整理素材：{editingAsset.name}</strong>
+                    <select
+                      value={editingAsset.category || "ui"}
+                      onChange={(e) => setEditingAsset({ ...editingAsset, category: e.target.value as "ui" | "character" | "hud" })}
+                    >
+                      <option value="ui">界面图标 (ui)</option>
+                      <option value="character">人物识别 (character)</option>
+                      <option value="hud">HUD 状态 (hud)</option>
+                    </select>
+                    {editingAsset.category === "character" && (
+                      <>
+                        <input
+                          value={editingAsset.character_name || ""}
+                          onChange={(e) => setEditingAsset({ ...editingAsset, character_name: e.target.value })}
+                          placeholder="角色名称（如 佩丽卡）"
+                        />
+                        <select
+                          value={editingAsset.role || "main_dps"}
+                          onChange={(e) => setEditingAsset({ ...editingAsset, role: e.target.value })}
+                        >
+                          <option value="main_dps">主C</option>
+                          <option value="sub_dps">副C</option>
+                          <option value="breaker">破韧</option>
+                          <option value="support">辅助</option>
+                        </select>
+                        <select
+                          value={editingAsset.variant || "avatar"}
+                          onChange={(e) => setEditingAsset({ ...editingAsset, variant: e.target.value })}
+                        >
+                          <option value="avatar">头像</option>
+                          <option value="portrait">立绘</option>
+                          <option value="skill">战技</option>
+                          <option value="ultimate">终结技</option>
+                          <option value="nameplate">名称牌</option>
+                        </select>
+                      </>
+                    )}
+                    <button type="button" onClick={() => void saveAssetClassification()}>保存并归档</button>
+                    <button type="button" className="secondary" onClick={() => setEditingAsset(null)}>取消</button>
+                  </div>
+                )}
+                <div className="asset-grid" aria-live="polite">
+                  {assetLoading ? <p className="asset-empty">正在读取素材…</p> : (() => {
+                    const filteredAssets = assets.filter((a) => assetCategoryFilter === "all" || (a.category || "ui") === assetCategoryFilter);
+                    return filteredAssets.length ? filteredAssets.map((asset) => (
+                      <article className="asset-card" key={asset.path}>
+                        <img src={asset.url} alt={asset.name} />
+                        <div>
+                          <b title={asset.relative_path}>{asset.name}</b>
+                          <small>{asset.relative_path}</small>
+                          <div className="asset-meta-tags">
+                            <span className={`asset-cat-pill cat-${asset.category || "ui"}`}>
+                              {asset.category === "character" ? "人物" : asset.category === "hud" ? "HUD" : "UI"}
+                            </span>
+                            {asset.character_name && <span className="asset-char-pill">{asset.character_name}</span>}
+                          </div>
+                        </div>
+                        <div className="asset-card-btns">
+                          <button type="button" className="secondary asset-org-btn" onClick={() => setEditingAsset({ ...asset })}>归类</button>
+                          <button type="button" className="asset-delete" onClick={() => void deleteAsset(asset)}>删除</button>
+                        </div>
+                      </article>
+                    )) : <p className="asset-empty">当前分类下暂无素材，可直接点击上方「捕获裁剪」或「上传图片」录入。</p>;
+                  })()}
+                </div>
               </section>
             )}
             </div>
@@ -7323,186 +7519,6 @@ export default function App() {
                 >
                   {systemBusy === "restarting" ? "重启中..." : "🔄 重启 WebUI 服务"}
                 </button>
-              </div>
-            </section>
-            <section className="tool-card asset-library">
-              <div className="asset-library-heading">
-                <div><small>MATERIAL LIBRARY &amp; CHARACTER ASSETS</small><h2>图像素材与人物识别库</h2></div>
-                <span>{assets.length} 个素材 · {characters.length} 位人物</span>
-              </div>
-              <p>从自动化工作区读取游戏素材。支持将素材归类整理为界面图标、人物识别图（avatar/portrait）与 HUD 状态图标，脚本与配队通过 asset:// 引用。</p>
-              <div className="asset-category-tabs">
-                {[
-                  { id: "all", label: `全部 (${assets.length})` },
-                  { id: "ui", label: `🧩 界面图标 (${assets.filter((a) => (a.category || "ui") === "ui").length})` },
-                  { id: "character", label: `🧑 人物识别 (${assets.filter((a) => a.category === "character").length})` },
-                  { id: "hud", label: `📊 HUD 状态 (${assets.filter((a) => a.category === "hud").length})` },
-                ].map((tab) => (
-                  <button
-                    type="button"
-                    key={tab.id}
-                    className={assetCategoryFilter === tab.id ? "" : "secondary"}
-                    onClick={() => setAssetCategoryFilter(tab.id)}
-                  >
-                    {tab.label}
-                  </button>
-                ))}
-                <button
-                  type="button"
-                  className="secondary"
-                  disabled={!assetGameId || !selected}
-                  onClick={() => void identifyCharactersNow(assetGameId)}
-                  title={!selected ? "请先在【进程】页选择捕获窗口" : "在当前画面匹配已录入的人物素材"}
-                >
-                  🔍 测试画面人物识别
-                </button>
-              </div>
-              <div className="asset-library-actions">
-                <select aria-label="选择素材库游戏" value={assetGameId} onChange={(event) => void loadAssets(event.target.value)}>
-                  <option value="">选择游戏素材库</option>
-                  {games.map((item) => <option value={item.id} key={item.id}>{item.name}</option>)}
-                </select>
-                <select aria-label="新素材归类" value={uploadCategory} onChange={(e) => setUploadCategory(e.target.value as "ui" | "character" | "hud")}>
-                  <option value="ui">上传为：界面图标 (ui)</option>
-                  <option value="character">上传为：人物识别 (character)</option>
-                  <option value="hud">上传为：HUD 状态 (hud)</option>
-                </select>
-                {uploadCategory === "character" && (
-                  <>
-                    <input
-                      aria-label="人物名称"
-                      value={uploadCharName}
-                      onChange={(e) => setUploadCharName(e.target.value)}
-                      placeholder="角色名（如 陈千语）"
-                    />
-                    <select aria-label="人物定位" value={uploadCharRole} onChange={(e) => setUploadCharRole(e.target.value)}>
-                      <option value="main_dps">定位：主C</option>
-                      <option value="sub_dps">定位：副C</option>
-                      <option value="breaker">定位：破韧</option>
-                      <option value="support">定位：辅助</option>
-                    </select>
-                    <select aria-label="素材部位" value={uploadCharVariant} onChange={(e) => setUploadCharVariant(e.target.value)}>
-                      <option value="avatar">部位：小头像</option>
-                      <option value="portrait">部位：立绘</option>
-                      <option value="skill">部位：战技</option>
-                      <option value="ultimate">部位：终结技</option>
-                      <option value="nameplate">部位：名称牌</option>
-                    </select>
-                  </>
-                )}
-                <button
-                  type="button"
-                  className="secondary upload-btn"
-                  onClick={() => toolsFileInputRef.current?.click()}
-                  disabled={!assetGameId}
-                >
-                  ＋ 上传图片
-                </button>
-                <input
-                  type="file"
-                  ref={toolsFileInputRef}
-                  style={{ display: "none" }}
-                  accept=".png,.jpg,.jpeg,.bmp,.webp,image/png,image/jpeg,image/bmp,image/webp"
-                  onChange={(event) => {
-                    void uploadAssetAndSelect(event.target.files?.[0], assetGameId);
-                    event.currentTarget.value = "";
-                  }}
-                />
-                <button
-                  type="button"
-                  className="secondary"
-                  onClick={() => void pasteFromClipboard(assetGameId)}
-                  disabled={!assetGameId}
-                >
-                  📋 粘贴截图
-                </button>
-                <button
-                  type="button"
-                  className="secondary"
-                  onClick={() => void openCaptureCrop(assetGameId)}
-                  disabled={!assetGameId || !selected}
-                  title={!selected ? "请先在【进程】页选择捕获窗口" : "从当前游戏窗口画面框选截图"}
-                >
-                  ✂️ 捕获裁剪
-                </button>
-                <button type="button" className="secondary" onClick={() => void loadAssets(assetGameId)} disabled={!assetGameId || assetLoading}>
-                  刷新
-                </button>
-              </div>
-              {charIdentifyResult && (
-                <div className="char-identify-result">
-                  <strong>人物识别结果（{charIdentifyResult.frame_size}）：</strong>
-                  {charIdentifyResult.matched.length
-                    ? charIdentifyResult.matched.map((m) => `#${m.slot || "?"} ${m.character_name} (${(m.confidence * 100).toFixed(1)}%)`).join(" · ")
-                    : "未识别到已录入人物头像"}
-                </div>
-              )}
-              {editingAsset && (
-                <div className="asset-organize-bar">
-                  <strong>整理素材：{editingAsset.name}</strong>
-                  <select
-                    value={editingAsset.category || "ui"}
-                    onChange={(e) => setEditingAsset({ ...editingAsset, category: e.target.value as "ui" | "character" | "hud" })}
-                  >
-                    <option value="ui">界面图标 (ui)</option>
-                    <option value="character">人物识别 (character)</option>
-                    <option value="hud">HUD 状态 (hud)</option>
-                  </select>
-                  {editingAsset.category === "character" && (
-                    <>
-                      <input
-                        value={editingAsset.character_name || ""}
-                        onChange={(e) => setEditingAsset({ ...editingAsset, character_name: e.target.value })}
-                        placeholder="角色名称（如 佩丽卡）"
-                      />
-                      <select
-                        value={editingAsset.role || "main_dps"}
-                        onChange={(e) => setEditingAsset({ ...editingAsset, role: e.target.value })}
-                      >
-                        <option value="main_dps">主C</option>
-                        <option value="sub_dps">副C</option>
-                        <option value="breaker">破韧</option>
-                        <option value="support">辅助</option>
-                      </select>
-                      <select
-                        value={editingAsset.variant || "avatar"}
-                        onChange={(e) => setEditingAsset({ ...editingAsset, variant: e.target.value })}
-                      >
-                        <option value="avatar">头像</option>
-                        <option value="portrait">立绘</option>
-                        <option value="skill">战技</option>
-                        <option value="ultimate">终结技</option>
-                        <option value="nameplate">名称牌</option>
-                      </select>
-                    </>
-                  )}
-                  <button type="button" onClick={() => void saveAssetClassification()}>保存并归档</button>
-                  <button type="button" className="secondary" onClick={() => setEditingAsset(null)}>取消</button>
-                </div>
-              )}
-              <div className="asset-grid" aria-live="polite">
-                {assetLoading ? <p className="asset-empty">正在读取素材…</p> : (() => {
-                  const filteredAssets = assets.filter((a) => assetCategoryFilter === "all" || (a.category || "ui") === assetCategoryFilter);
-                  return filteredAssets.length ? filteredAssets.map((asset) => (
-                    <article className="asset-card" key={asset.path}>
-                      <img src={asset.url} alt={asset.name} />
-                      <div>
-                        <b title={asset.relative_path}>{asset.name}</b>
-                        <small>{asset.relative_path}</small>
-                        <div className="asset-meta-tags">
-                          <span className={`asset-cat-pill cat-${asset.category || "ui"}`}>
-                            {asset.category === "character" ? "人物" : asset.category === "hud" ? "HUD" : "UI"}
-                          </span>
-                          {asset.character_name && <span className="asset-char-pill">{asset.character_name}</span>}
-                        </div>
-                      </div>
-                      <div className="asset-card-btns">
-                        <button type="button" className="secondary asset-org-btn" onClick={() => setEditingAsset({ ...asset })}>归类</button>
-                        <button type="button" className="asset-delete" onClick={() => void deleteAsset(asset)}>删除</button>
-                      </div>
-                    </article>
-                  )) : <p className="asset-empty">{assetGameId ? "当前分类下暂无素材。" : "选择一个游戏以读取其素材目录。"}</p>;
-                })()}
               </div>
             </section>
             <section className="tool-card vdd-card">
