@@ -1625,6 +1625,160 @@ class ScriptRunner:
 
         return wanted, look
 
+    def _execute_smart_clear_stamina(
+        self,
+        params: dict[str, str],
+        *,
+        game: Any | None,
+        stop_event: Event,
+        depth: int,
+        max_depth: int,
+    ) -> bool:
+        """智能清体力步骤：读取/推算当前体力 -> 匹配去向选项 -> 按零浪费波次刷取并回写校准状态。"""
+        from gamesight.stamina import StaminaManager, build_stamina_clear_plan, read_stamina_from_frame
+
+        game_id = (params.get("game_id", "") or str(getattr(game, "id", "") or "")).strip()
+        if not game_id:
+            raise ValueError("smart_clear_stamina 无法确定所属 game_id，请在步骤参数中指定 game_id 或在游戏任务中运行")
+
+        target_override = params.get("target_id", params.get("target", "")).strip()
+        on_failure = params.get("on_failure", "skip_script").strip().lower() or "skip_script"
+        open_survival = params.get("open_survival", "true").strip().lower() not in {"0", "false", "no"}
+        auto_calibrate = params.get("calibrate", "true").strip().lower() not in {"0", "false", "no"}
+        dry_run = params.get("dry_run", "false").strip().lower() in {"1", "true", "yes"}
+        repeat_batches = params.get("repeat_batches", "false").strip().lower() in {"1", "true", "yes"}
+        raw_reserve = params.get("reserve", "").strip()
+
+        paths = getattr(self._profile_registry, "paths", None)
+        manager = StaminaManager(paths=paths)
+        cfg = manager.get(game_id)
+        if raw_reserve:
+            cfg.reserve_stamina = max(0, int(raw_reserve))
+
+        target = cfg.current_target(target_override)
+        if target is None:
+            reason = f"游戏 {game_id} 尚未配置任何体力去向选项"
+            manager.record_run_result(game_id, status="skipped", summary=reason)
+            return self._handle_step_failure(on_failure, reason, {"game_id": game_id})
+
+        def _exec_sub(step_expr: str) -> bool:
+            if stop_event.is_set():
+                return False
+            return self.execute_step(step_expr, game=game, stop_event=stop_event, depth=depth + 1, max_depth=max_depth)
+
+        def _run_named_script(script_id: str) -> bool:
+            if not self._profile_registry:
+                raise RuntimeError("未配置 profile_registry，无法调用绑定脚本")
+            sub = next((s for s in self._profile_registry.scripts() if s.id == script_id), None)
+            if not sub:
+                raise FileNotFoundError(f"未找到体力去向绑定的脚本: {script_id}")
+            log_service.info("SCRIPT", f"⚡ 执行体力去向绑定脚本「{sub.name}」({sub.id})")
+            for sub_expr in sub.steps:
+                if stop_event.is_set():
+                    return False
+                if not _exec_sub(sub_expr):
+                    return False
+            return True
+
+        def _open_starrail_survival_ui() -> None:
+            _exec_sub("foreground_window")
+            _exec_sub("sleep(seconds=0.8)")
+            _exec_sub('if_not_text(text="星际和平指南", then_script="starrail_helper_open_menu")')
+            _exec_sub('if_not_text(text="生存索引", then_script="starrail_helper_survival_tab")')
+
+        if game_id == "starrail" and not target.script_id and open_survival and not dry_run:
+            _open_starrail_survival_ui()
+
+        observed_cur: int | None = None
+        observed_cap: int | None = None
+        if auto_calibrate:
+            frame, _, _ = self._latest_match_frame()
+            if frame is not None:
+                parsed = read_stamina_from_frame(
+                    frame,
+                    region=cfg.ocr_region,
+                    expected_max=cfg.max_stamina,
+                    lang=str(getattr(game, "ocr_lang", "") or ""),
+                )
+                if parsed is not None:
+                    observed_cur, observed_cap = parsed
+                    manager.calibrate(game_id, observed_cur, max_stamina=observed_cap)
+                    log_service.info("SCRIPT", f"⚡ OCR 校准{cfg.stamina_name}: {observed_cur}/{observed_cap}")
+
+        plan = build_stamina_clear_plan(
+            cfg,
+            target,
+            observed_stamina=observed_cur,
+            observed_max=observed_cap,
+        )
+        log_service.info("SCRIPT", f"⚡ 智能清体力规划 [{target.label}]: {plan.reason}")
+
+        if not plan.should_run:
+            manager.record_run_result(game_id, status="skipped", summary=plan.reason)
+            return self._handle_step_failure(
+                on_failure,
+                plan.reason,
+                {"game_id": game_id, "target": target.id, "stamina": plan.current_stamina},
+            )
+
+        if dry_run:
+            manager.record_run_result(game_id, status="dry_run", summary=plan.reason)
+            return True
+
+        if target.script_id:
+            runs = len(plan.batches) if repeat_batches else 1
+            for _ in range(runs):
+                if not _run_named_script(target.script_id):
+                    return False
+            manager.calibrate(game_id, plan.remainder_stamina, max_stamina=plan.max_stamina)
+            manager.record_run_result(game_id, status="succeeded", summary=plan.reason)
+            return True
+
+        if game_id == "starrail":
+            has_plus_helper = bool(
+                self._profile_registry and any(s.id == "starrail_helper_calyx_plus" for s in self._profile_registry.scripts())
+            )
+            entry_kw = target.entry_text or target.category or "拟造花萼（金）"
+            for batch_idx, batch_units in enumerate(plan.batches, 1):
+                if stop_event.is_set():
+                    return False
+                if batch_idx > 1 and open_survival:
+                    _open_starrail_survival_ui()
+                if target.category and target.category != entry_kw:
+                    _exec_sub(f'find_text(text="{target.category}", action="click", timeout_seconds=5, on_failure="skip")')
+                    _exec_sub("sleep(seconds=0.8)")
+                _exec_sub(f'find_text(text="{entry_kw}", action="click", timeout_seconds=5, on_failure="{on_failure}")')
+                _exec_sub("sleep(seconds=1.2)")
+                _exec_sub(
+                    f'find_text(text="进入|传送", nth={target.entry_nth}, action="click", timeout_seconds=6, on_failure="{on_failure}")'
+                )
+                _exec_sub("sleep(seconds=2.5)")
+
+                plus_clicks = max(0, batch_units - 1)
+                if target.max_batch > 1 and plus_clicks > 0:
+                    if has_plus_helper:
+                        _exec_sub(f'loop(count={plus_clicks}, script_id="starrail_helper_calyx_plus")')
+                    else:
+                        for _ in range(plus_clicks):
+                            if not _exec_sub("click(x=1840, y=888)") or not _exec_sub("sleep(seconds=0.08)"):
+                                return False
+
+                _exec_sub('find_text(text="挑战", region="0.62 0.85 0.36 0.14", action="click", timeout_seconds=10)')
+                _exec_sub("sleep(seconds=2.0)")
+                _exec_sub('find_text(text="开始挑战", region="0.75 0.85 0.25 0.15", action="click", timeout_seconds=10)')
+                _exec_sub('find_text(text="退出关卡", region="0.28 0.84 0.18 0.12", action="click", timeout_seconds=240)')
+                _exec_sub("sleep(seconds=3.5)")
+                _exec_sub("click(x=1858, y=64)")
+                _exec_sub("sleep(seconds=1.5)")
+
+            manager.calibrate(game_id, plan.remainder_stamina, max_stamina=plan.max_stamina)
+            manager.record_run_result(game_id, status="succeeded", summary=plan.reason)
+            return True
+
+        reason = f"去向「{target.label}」未绑定 script_id 且无内置适配流程"
+        manager.record_run_result(game_id, status="failed", summary=reason)
+        return self._handle_step_failure(on_failure, reason, {"game_id": game_id, "target": target.id})
+
     def _get_controller(self) -> InputController:
         if self._controller is None:
             self._controller = SendInputController() if sys.platform == "win32" else None
@@ -2380,6 +2534,9 @@ class ScriptRunner:
                 return True
             except _CombatAborted:
                 return False
+
+        elif kind == "smart_clear_stamina":
+            return self._execute_smart_clear_stamina(params, game=game, stop_event=evt, depth=depth, max_depth=max_depth)
 
         elif kind == "loop":
             target_id = params.get("script_id", params.get("id", "")).strip()

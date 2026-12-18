@@ -2,26 +2,11 @@
   "schema_version": 2,
   "id": "starrail_script_02",
   "game_id": "starrail",
-  "name": "刷培养素材",
-  "description": "F4开指南 -> 生存索引 -> 拟造花萼(金) -> 加满挑战波次(至多24次) -> 自动战斗并退出关卡回大世界",
+  "name": "智能清体力（自适应去向与波次）",
+  "description": "打开星际和平指南生存索引 -> OCR识别当前开拓力 -> 按用户选定的材料去向动态加满波次（<=24次/场，溢出多场分批）自动战斗清体力",
   "enabled": true,
   "steps": [
-    "foreground_window",
-    "sleep(seconds=0.8)",
-    "if_not_text(text=\"星际和平指南\", then_script=\"starrail_helper_open_menu\")",
-    "if_not_text(text=\"生存索引\", then_script=\"starrail_helper_survival_tab\")",
-    "find_text(text=\"拟造花萼（金）\", action=\"click\", timeout_seconds=5)",
-    "sleep(seconds=1.2)",
-    "find_text(text=\"进入\", nth=1, action=\"click\", timeout_seconds=5)",
-    "sleep(seconds=2.5)",
-    "loop(count=23, script_id=\"starrail_helper_calyx_plus\")",
-    "find_text(text=\"挑战\", region=\"0.62 0.85 0.36 0.14\", action=\"click\", timeout_seconds=10)",
-    "sleep(seconds=2.0)",
-    "find_text(text=\"开始挑战\", region=\"0.75 0.85 0.25 0.15\", action=\"click\", timeout_seconds=10)",
-    "find_text(text=\"退出关卡\", region=\"0.28 0.84 0.18 0.12\", action=\"click\", timeout_seconds=240)",
-    "sleep(seconds=3.5)",
-    "click(x=1858, y=64)",
-    "sleep(seconds=1.5)"
+    "smart_clear_stamina(on_failure=\"skip_script\")"
   ],
   "scope": "game"
 }

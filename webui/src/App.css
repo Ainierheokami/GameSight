@@ -4651,3 +4651,210 @@ body.is-marquee-active * {
   padding: 4px 8px;
   font-size: 11px;
 }
+
+/* 智能清体力与定时调度面板 */
+.stamina-overview-strip {
+  margin: 14px 0 18px;
+  padding: 14px 16px;
+  border-radius: 12px;
+  border: 1px solid #cbd5e1;
+  background: linear-gradient(135deg, #f8fafc 0%, #eff6ff 100%);
+}
+.stamina-overview-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  margin-bottom: 10px;
+}
+.stamina-overview-cards {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(300px, 1fr));
+  gap: 12px;
+}
+.stamina-mini-card {
+  background: #ffffff;
+  border: 1px solid #e2e8f0;
+  border-radius: 10px;
+  padding: 12px 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.stamina-mini-top {
+  display: flex;
+  justify-content: space-between;
+  align-items: baseline;
+}
+.stamina-mini-name {
+  margin-left: 6px;
+  font-size: 12px;
+  color: #64748b;
+}
+.stamina-ratio {
+  font-size: 15px;
+  font-variant-numeric: tabular-nums;
+}
+.stamina-ratio.tone-ok { color: #059669; }
+.stamina-ratio.tone-warn { color: #d97706; }
+.stamina-ratio.tone-danger { color: #dc2626; }
+.stamina-progress-track {
+  height: 7px;
+  border-radius: 999px;
+  background: #e2e8f0;
+  overflow: hidden;
+}
+.stamina-progress-track.large {
+  height: 10px;
+  margin: 8px 0 10px;
+}
+.stamina-progress-fill {
+  height: 100%;
+  border-radius: 999px;
+  transition: width 0.3s ease;
+}
+.stamina-progress-fill.tone-ok { background: linear-gradient(90deg, #10b981, #3b82f6); }
+.stamina-progress-fill.tone-warn { background: linear-gradient(90deg, #f59e0b, #ea580c); }
+.stamina-progress-fill.tone-danger { background: linear-gradient(90deg, #ef4444, #b91c1c); }
+.stamina-mini-meta {
+  display: flex;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 6px;
+  font-size: 12px;
+  color: #475569;
+}
+.stamina-mini-actions {
+  display: flex;
+  gap: 6px;
+  align-items: center;
+}
+.stamina-mini-actions select {
+  flex: 1;
+  min-width: 0;
+  font-size: 12px;
+}
+.stamina-card {
+  grid-column: 1 / -1;
+}
+.stamina-card-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 12px;
+  margin-bottom: 12px;
+}
+.stamina-game-tabs {
+  display: flex;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+.stamina-game-tabs .tab-active {
+  background: #2563eb;
+  color: #ffffff;
+}
+.stamina-live-banner {
+  padding: 12px 14px;
+  border-radius: 10px;
+  background: #f8fafc;
+  border: 1px solid #e2e8f0;
+  margin-bottom: 14px;
+}
+.stamina-live-metrics {
+  display: flex;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 12px;
+  align-items: flex-end;
+}
+.stamina-live-metrics strong {
+  display: block;
+  font-size: 22px;
+  color: #0f172a;
+}
+.stamina-live-metrics span {
+  font-size: 12px;
+  color: #64748b;
+}
+.stamina-live-timers {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 4px;
+  font-size: 12px;
+  color: #334155;
+}
+.stamina-calibrate-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  align-items: center;
+}
+.stamina-calibrate-row input {
+  width: 190px;
+}
+.stamina-section-title {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  margin: 14px 0 8px;
+  font-size: 13px;
+}
+.stamina-target-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(240px, 1fr));
+  gap: 10px;
+  margin-bottom: 12px;
+}
+.stamina-target-card {
+  text-align: left;
+  padding: 10px 12px;
+  border-radius: 10px;
+  border: 1px solid #cbd5e1;
+  background: #ffffff;
+  color: #0f172a;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  cursor: pointer;
+}
+.stamina-target-card.selected {
+  border-color: #2563eb;
+  background: #eff6ff;
+  box-shadow: 0 0 0 1px #2563eb;
+}
+.stamina-target-card-top {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 6px;
+}
+.stamina-target-card-top span {
+  font-size: 11px;
+  color: #2563eb;
+  white-space: nowrap;
+}
+.stamina-target-card small {
+  font-size: 11px;
+  color: #475569;
+}
+.stamina-target-card p {
+  margin: 2px 0 0;
+  font-size: 11px;
+  color: #64748b;
+}
+.stamina-new-target-box {
+  padding: 12px;
+  border-radius: 10px;
+  border: 1px dashed #93c5fd;
+  background: #f8fafc;
+  margin-bottom: 12px;
+}
+.stamina-last-run-note {
+  margin-top: 10px;
+  padding: 8px 12px;
+  border-radius: 8px;
+  background: #f1f5f9;
+  font-size: 12px;
+  color: #334155;
+}

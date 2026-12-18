@@ -268,6 +268,50 @@ type CombatProfile = {
     max_duration_seconds: number;
   };
 };
+
+type StaminaTargetOption = {
+  id: string;
+  label: string;
+  category: string;
+  entry_text: string;
+  entry_nth: number;
+  cost_per_unit: number;
+  max_batch: number;
+  script_id: string;
+  region_hint: string;
+  description: string;
+};
+
+type GameStaminaTelemetry = {
+  game_id: string;
+  stamina_name: string;
+  max_stamina: number;
+  recovery_minutes_per_point: number;
+  selected_target_id: string;
+  reserve_stamina: number;
+  ocr_region: string;
+  target_options: StaminaTargetOption[];
+  schedule_enabled: boolean;
+  schedule_mode: "stamina_threshold" | "daily_time" | "hybrid";
+  trigger_stamina: number;
+  daily_time: string;
+  task_id: string;
+  quiet_hours: string;
+  use_virtual_display: boolean;
+  last_known_stamina: number;
+  last_calibrated_at: number;
+  last_run_at: number;
+  last_run_status: string;
+  last_run_summary: string;
+  estimated_stamina: number;
+  seconds_to_full: number;
+  full_at: number;
+  seconds_to_trigger: number;
+  trigger_at: number;
+  next_run_at: number | null;
+  seconds_to_next_run: number | null;
+  in_quiet_hours: boolean;
+};
 type CombatAdapterInfo = {
   id: string;
   name: string;
@@ -700,6 +744,17 @@ const stepTemplates = [
 
   // 高级与扩展
   {
+    id: "smart_clear_stamina",
+    category: "高级与扩展",
+    hint: "⚡ 智能清体力（OCR校准 + 去向选择 + 零浪费分批）",
+    fields: [
+      ["target_id", "指定去向ID(可选)", "留空使用当前游戏设置中的选定材料去向"],
+      ["reserve", "保底留存体力(可选)", "留空使用全局留存设置，例如 0 或 20"],
+      ["calibrate", "执行前OCR识别校准", "true (true=开场识别当前体力 / false=沿用推算值)"],
+      ["on_failure", "体力不足或失败策略", "skip_script (推荐: 体力不够跳过本步继续领奖)"],
+    ],
+  },
+  {
     id: "select_capture",
     category: "高级与扩展",
     hint: "🎯 切换捕获源",
@@ -730,6 +785,7 @@ const defaultStepParamValues: Record<string, Record<string, string>> = {
   if_text: { timeout: "0", on_failure: "continue" },
   if_not_text: { timeout: "0", on_failure: "continue" },
   run_script: { on_failure: "abort" },
+  smart_clear_stamina: { calibrate: "true", on_failure: "skip_script" },
   loop: { count: "3", interval_seconds: "0.5", on_failure: "abort" },
   if_template: { confidence: "0.85", timeout: "0", on_failure: "continue" },
   if_not_template: { confidence: "0.85", timeout: "0", on_failure: "continue" },
@@ -1288,6 +1344,175 @@ export default function App() {
     input_status: string;
     agent_state: string;
   } | null>(null);
+  const [staminaGames, setStaminaGames] = useState<GameStaminaTelemetry[]>([]);
+  const [staminaSchedulerRunning, setStaminaSchedulerRunning] = useState<boolean>(false);
+  const [staminaSelectedGameId, setStaminaSelectedGameId] = useState<string>("starrail");
+  const [staminaBusy, setStaminaBusy] = useState<boolean>(false);
+  const [staminaCalibrateInput, setStaminaCalibrateInput] = useState<string>("");
+  const [newStaminaTargetOpen, setNewStaminaTargetOpen] = useState<boolean>(false);
+  const [newStaminaTarget, setNewStaminaTarget] = useState<{
+    id: string;
+    label: string;
+    category: string;
+    entry_text: string;
+    entry_nth: number;
+    cost_per_unit: number;
+    max_batch: number;
+    script_id: string;
+    description: string;
+  }>({
+    id: "",
+    label: "",
+    category: "拟造花萼（赤）",
+    entry_text: "拟造花萼（赤）",
+    entry_nth: 1,
+    cost_per_unit: 10,
+    max_batch: 24,
+    script_id: "",
+    description: "",
+  });
+
+  const formatCountdownSeconds = (sec?: number | null) => {
+    if (sec === null || sec === undefined || sec < 0) return "--";
+    if (sec === 0) return "已就绪";
+    const totalMin = Math.floor(sec / 60);
+    const hours = Math.floor(totalMin / 60);
+    const mins = totalMin % 60;
+    if (hours > 0) return `${hours}小时 ${mins}分`;
+    return `${Math.max(1, mins)}分钟`;
+  };
+
+  const formatClockTimestamp = (ts?: number | null) => {
+    if (!ts) return "--";
+    try {
+      const d = new Date(ts * 1000);
+      const hh = String(d.getHours()).padStart(2, "0");
+      const mm = String(d.getMinutes()).padStart(2, "0");
+      return `${hh}:${mm}`;
+    } catch {
+      return "--";
+    }
+  };
+
+  const fetchStaminaStatus = async () => {
+    try {
+      const res = await api<{ games: GameStaminaTelemetry[]; scheduler_running: boolean }>("/api/stamina/status");
+      if (Array.isArray(res?.games)) {
+        setStaminaGames(res.games);
+        if (res.games.length && !res.games.some((g) => g.game_id === staminaSelectedGameId)) {
+          setStaminaSelectedGameId(res.games[0].game_id);
+        }
+      }
+      setStaminaSchedulerRunning(Boolean(res?.scheduler_running));
+    } catch {}
+  };
+
+  const patchStaminaLocal = (updated: GameStaminaTelemetry) => {
+    setStaminaGames((prev) => {
+      const idx = prev.findIndex((item) => item.game_id === updated.game_id);
+      if (idx < 0) return [...prev, updated];
+      const next = [...prev];
+      next[idx] = updated;
+      return next;
+    });
+  };
+
+  const updateGameStamina = async (gameId: string, patch: Record<string, unknown>, toastTitle = "体力策略已保存") => {
+    setStaminaBusy(true);
+    try {
+      const res = await api<{ stamina: GameStaminaTelemetry }>(`/api/games/${encodeURIComponent(gameId)}/stamina`, {
+        method: "PUT",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(patch),
+      });
+      if (res?.stamina) patchStaminaLocal(res.stamina);
+      showToast(toastTitle, "success");
+    } catch (err: any) {
+      showToast("更新体力配置失败", "error", err?.message);
+    } finally {
+      setStaminaBusy(false);
+    }
+  };
+
+  const calibrateGameStamina = async (gameId: string, fromCapture: boolean) => {
+    setStaminaBusy(true);
+    try {
+      const payload = fromCapture
+        ? { from_capture: true }
+        : { current_stamina: Math.max(0, Number(staminaCalibrateInput || 0)), from_capture: false };
+      const res = await api<{ ok: boolean; source: string; stamina: GameStaminaTelemetry; recognized?: { current: number; max: number } }>(
+        `/api/games/${encodeURIComponent(gameId)}/stamina/calibrate`,
+        {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify(payload),
+        }
+      );
+      if (res?.stamina) patchStaminaLocal(res.stamina);
+      setStaminaCalibrateInput("");
+      showToast(
+        fromCapture ? "OCR 校准体力成功" : "已校准当前体力读数",
+        "success",
+        `${res.stamina.estimated_stamina}/${res.stamina.max_stamina}`
+      );
+    } catch (err: any) {
+      showToast(fromCapture ? "OCR 识别体力失败" : "校准体力失败", "error", err?.message);
+    } finally {
+      setStaminaBusy(false);
+    }
+  };
+
+  const addStaminaTargetOption = async (gameId: string) => {
+    const cleanLabel = newStaminaTarget.label.trim();
+    if (!cleanLabel) {
+      showToast("请填写去向名称", "error");
+      return;
+    }
+    const cleanId =
+      newStaminaTarget.id.trim() ||
+      `custom_${Date.now().toString(36)}`;
+    setStaminaBusy(true);
+    try {
+      const res = await api<{ stamina: GameStaminaTelemetry }>(`/api/games/${encodeURIComponent(gameId)}/stamina/target-options`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          ...newStaminaTarget,
+          id: cleanId,
+          label: cleanLabel,
+          select: true,
+        }),
+      });
+      if (res?.stamina) patchStaminaLocal(res.stamina);
+      setNewStaminaTargetOpen(false);
+      setNewStaminaTarget((prev) => ({ ...prev, id: "", label: "", description: "" }));
+      showToast("已添加并选中自定义体力去向", "success", cleanLabel);
+    } catch (err: any) {
+      showToast("添加体力去向失败", "error", err?.message);
+    } finally {
+      setStaminaBusy(false);
+    }
+  };
+
+  const runStaminaNow = async (gameId: string, targetId = "") => {
+    setStaminaBusy(true);
+    try {
+      const res = await api<{ ok: boolean; summary: string; stamina: GameStaminaTelemetry }>(
+        `/api/games/${encodeURIComponent(gameId)}/stamina/run-now`,
+        {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ target_id: targetId, dry_run: false }),
+        }
+      );
+      if (res?.stamina) patchStaminaLocal(res.stamina);
+      showToast("已触发智能清体力任务", "success", res.summary);
+    } catch (err: any) {
+      showToast("触发清体力失败", "error", err?.message);
+    } finally {
+      setStaminaBusy(false);
+    }
+  };
 
   const fetchStealthBarStatus = async () => {
     try {
@@ -2122,6 +2347,7 @@ export default function App() {
     if (targetView === "设置" || targetView === "进程") void fetchVddStatus();
     if (targetView === "设置") void fetchSystemUpdates(false);
     if (targetView === "设置") void fetchStealthBarStatus();
+    if (targetView === "概览" || targetView === "设置") void fetchStaminaStatus();
     if (targetView === "概览" || targetView === "游戏" || targetView === "进程") void fetchGameProcesses();
     if (targetView === "日志") void fetchLogs();
   };
@@ -2502,6 +2728,7 @@ export default function App() {
       void fetchGameProcesses();
       void fetchSystemUpdates(false);
       void fetchStealthBarStatus();
+      void fetchStaminaStatus();
       macroState.current = macro.state;
       if (importedMacroRevision.current === null) importedMacroRevision.current = macro.revision;
 
@@ -2892,10 +3119,11 @@ export default function App() {
   };
 
   useEffect(() => {
-    if (view !== "概览" && view !== "进程" && view !== "游戏") return;
+    if (view !== "概览" && view !== "进程" && view !== "游戏" && view !== "设置") return;
     const timer = window.setInterval(() => {
-      void fetchGameProcesses();
-    }, 2500);
+      if (view !== "设置") void fetchGameProcesses();
+      if (view === "概览" || view === "设置") void fetchStaminaStatus();
+    }, 3500);
     return () => window.clearInterval(timer);
   }, [view]);
 
@@ -3655,6 +3883,92 @@ export default function App() {
                         </button>
                       </div>
                     ))}
+                </div>
+              </section>
+            )}
+            {staminaGames.length > 0 && (
+              <section className="stamina-overview-strip">
+                <div className="stamina-overview-head">
+                  <div>
+                    <strong>⚡ 智能体力监控与去向调度</strong>
+                    <small>
+                      {staminaSchedulerRunning ? " 🟢 后台定时器巡检中" : " ⚪ 后台定时待命"}
+                    </small>
+                  </div>
+                  <button type="button" className="link" onClick={() => switchView("设置")}>
+                    配置去向与回复定时 →
+                  </button>
+                </div>
+                <div className="stamina-overview-cards">
+                  {staminaGames.map((sg) => {
+                    const gameMeta = games.find((g) => g.id === sg.game_id);
+                    const pct = Math.min(100, Math.round((sg.estimated_stamina / Math.max(1, sg.max_stamina)) * 100));
+                    const tone = pct >= 90 ? "danger" : pct >= 75 ? "warn" : "ok";
+                    const curTarget = sg.target_options.find((t) => t.id === sg.selected_target_id) || sg.target_options[0];
+                    return (
+                      <article className="stamina-mini-card" key={sg.game_id}>
+                        <div className="stamina-mini-top">
+                          <div>
+                            <b>{gameMeta?.name || sg.game_id}</b>
+                            <span className="stamina-mini-name">{sg.stamina_name}</span>
+                          </div>
+                          <strong className={`stamina-ratio tone-${tone}`}>
+                            {sg.estimated_stamina} / {sg.max_stamina}
+                          </strong>
+                        </div>
+                        <div className="stamina-progress-track">
+                          <div className={`stamina-progress-fill tone-${tone}`} style={{ width: `${pct}%` }} />
+                        </div>
+                        <div className="stamina-mini-meta">
+                          <span>回满：{formatCountdownSeconds(sg.seconds_to_full)}{sg.seconds_to_full > 0 ? ` (${formatClockTimestamp(sg.full_at)})` : ""}</span>
+                          <span>
+                            {sg.schedule_enabled
+                              ? `定时已开 · ${
+                                  sg.schedule_mode === "daily_time"
+                                    ? `每日 ${sg.daily_time}`
+                                    : sg.schedule_mode === "stamina_threshold"
+                                      ? `满 ${sg.trigger_stamina} 触发 (${formatCountdownSeconds(sg.seconds_to_trigger)})`
+                                      : `满${sg.trigger_stamina}或${sg.daily_time} (${formatCountdownSeconds(sg.seconds_to_next_run)})`
+                                }`
+                              : "定时未启用"}
+                          </span>
+                        </div>
+                        <div className="stamina-mini-actions">
+                          <select
+                            aria-label="选择体力去向"
+                            value={curTarget?.id || ""}
+                            onChange={(e) =>
+                              void updateGameStamina(sg.game_id, { selected_target_id: e.target.value }, "已切换清体力去向")
+                            }
+                          >
+                            {sg.target_options.map((opt) => (
+                              <option key={opt.id} value={opt.id}>
+                                {opt.label}
+                              </option>
+                            ))}
+                          </select>
+                          <button
+                            type="button"
+                            className="secondary"
+                            disabled={staminaBusy}
+                            onClick={() => void runStaminaNow(sg.game_id)}
+                          >
+                            ⚡ 清体力
+                          </button>
+                          <button
+                            type="button"
+                            className="secondary"
+                            onClick={() => {
+                              setStaminaSelectedGameId(sg.game_id);
+                              switchView("设置");
+                            }}
+                          >
+                            定时
+                          </button>
+                        </div>
+                      </article>
+                    );
+                  })}
                 </div>
               </section>
             )}
@@ -6937,6 +7251,363 @@ export default function App() {
                   </label>
                 </div>
               </div>
+            </section>
+
+            <section className="tool-card stamina-card">
+              <div className="stamina-card-head">
+                <div>
+                  <small>智能清体力与防溢出</small>
+                  <h2>⚡ 体力去向选择 & 回复定时调度</h2>
+                </div>
+                <div className="stamina-game-tabs">
+                  {(staminaGames.length ? staminaGames : games.map((g) => ({ game_id: g.id }))).map((item) => {
+                    const gMeta = games.find((g) => g.id === item.game_id);
+                    return (
+                      <button
+                        key={item.game_id}
+                        type="button"
+                        className={staminaSelectedGameId === item.game_id ? "tab-active" : "secondary"}
+                        onClick={() => setStaminaSelectedGameId(item.game_id)}
+                      >
+                        {gMeta?.name || item.game_id}
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+              {(() => {
+                const activeStamina = staminaGames.find((s) => s.game_id === staminaSelectedGameId) || staminaGames[0];
+                if (!activeStamina) {
+                  return <p className="asset-empty">正在读取体力配置，点击右上角同步即可显示。</p>;
+                }
+                const pct = Math.min(100, Math.round((activeStamina.estimated_stamina / Math.max(1, activeStamina.max_stamina)) * 100));
+                return (
+                  <div className="stamina-config-body">
+                    <div className="stamina-live-banner">
+                      <div className="stamina-live-metrics">
+                        <div>
+                          <span>当前推算{activeStamina.stamina_name}</span>
+                          <strong>
+                            {activeStamina.estimated_stamina} / {activeStamina.max_stamina}
+                          </strong>
+                          <small>
+                            {activeStamina.last_calibrated_at > 0
+                              ? `上次校准于 ${formatClockTimestamp(activeStamina.last_calibrated_at)} (${activeStamina.last_known_stamina} 点)`
+                              : "尚未校准，点击右侧识别或手动输入即时数值"}
+                          </small>
+                        </div>
+                        <div className="stamina-live-timers">
+                          <span>满仓预计：{formatCountdownSeconds(activeStamina.seconds_to_full)}（{formatClockTimestamp(activeStamina.full_at)}）</span>
+                          <span>
+                            下次定时：{activeStamina.schedule_enabled
+                              ? `${formatCountdownSeconds(activeStamina.seconds_to_next_run)}（${formatClockTimestamp(activeStamina.next_run_at)}）`
+                              : "未开启后台定时"}
+                            {activeStamina.in_quiet_hours ? " · 🌙 免打扰时段内" : ""}
+                          </span>
+                        </div>
+                      </div>
+                      <div className="stamina-progress-track large">
+                        <div className="stamina-progress-fill tone-ok" style={{ width: `${pct}%` }} />
+                      </div>
+                      <div className="stamina-calibrate-row">
+                        <input
+                          type="number"
+                          min="0"
+                          max={activeStamina.max_stamina}
+                          placeholder={`输入当前${activeStamina.stamina_name} (0-${activeStamina.max_stamina})`}
+                          value={staminaCalibrateInput}
+                          onChange={(e) => setStaminaCalibrateInput(e.target.value)}
+                        />
+                        <button
+                          type="button"
+                          className="secondary"
+                          disabled={staminaBusy || staminaCalibrateInput.trim() === ""}
+                          onClick={() => void calibrateGameStamina(activeStamina.game_id, false)}
+                        >
+                          🎯 手动校准
+                        </button>
+                        <button
+                          type="button"
+                          className="secondary"
+                          disabled={staminaBusy}
+                          onClick={() => void calibrateGameStamina(activeStamina.game_id, true)}
+                        >
+                          📷 从游戏画面 OCR 校准
+                        </button>
+                        <button
+                          type="button"
+                          disabled={staminaBusy}
+                          onClick={() => void runStaminaNow(activeStamina.game_id)}
+                        >
+                          ⚡ 按当前去向立即清体力
+                        </button>
+                      </div>
+                    </div>
+
+                    <div className="stamina-section-title">
+                      <strong>1. 把体力花到什么地方（选择常驻刷取目标）</strong>
+                      <button
+                        type="button"
+                        className="secondary"
+                        onClick={() => setNewStaminaTargetOpen((v) => !v)}
+                      >
+                        {newStaminaTargetOpen ? "收起新增面板" : "+ 添加自定义材料/副本去向"}
+                      </button>
+                    </div>
+                    <div className="stamina-target-grid">
+                      {activeStamina.target_options.map((opt) => {
+                        const selectedOpt = opt.id === activeStamina.selected_target_id;
+                        return (
+                          <button
+                            key={opt.id}
+                            type="button"
+                            className={`stamina-target-card ${selectedOpt ? "selected" : ""}`}
+                            onClick={() =>
+                              void updateGameStamina(
+                                activeStamina.game_id,
+                                { selected_target_id: opt.id },
+                                `已将体力去向设为「${opt.label}」`
+                              )
+                            }
+                          >
+                            <div className="stamina-target-card-top">
+                              <strong>{opt.label}</strong>
+                              <span>{selectedOpt ? "✅ 已选" : `每波 ${opt.cost_per_unit} 点`}</span>
+                            </div>
+                            <small>
+                              {opt.category ? `${opt.category} · 第${opt.entry_nth}项` : "自定义副本"} · 单场上限 {opt.max_batch} 波
+                              {opt.script_id ? ` · 绑定脚本 ${opt.script_id}` : ""}
+                            </small>
+                            {opt.description && <p>{opt.description}</p>}
+                          </button>
+                        );
+                      })}
+                    </div>
+
+                    {newStaminaTargetOpen && (
+                      <div className="stamina-new-target-box">
+                        <div className="form-grid">
+                          <label>
+                            显示名称
+                            <input
+                              placeholder="如：拟造花萼（赤）· 毁灭行迹"
+                              value={newStaminaTarget.label}
+                              onChange={(e) => setNewStaminaTarget({ ...newStaminaTarget, label: e.target.value })}
+                            />
+                          </label>
+                          <label>
+                            索引分类页文字
+                            <input
+                              placeholder="如：拟造花萼（赤）"
+                              value={newStaminaTarget.category}
+                              onChange={(e) => setNewStaminaTarget({ ...newStaminaTarget, category: e.target.value })}
+                            />
+                          </label>
+                          <label>
+                            目标条目查找关键字
+                            <input
+                              placeholder="如：拟造花萼（赤）或副本名"
+                              value={newStaminaTarget.entry_text}
+                              onChange={(e) => setNewStaminaTarget({ ...newStaminaTarget, entry_text: e.target.value })}
+                            />
+                          </label>
+                          <label>
+                            列表第几个「进入/传送」按钮
+                            <input
+                              type="number"
+                              min="1"
+                              value={newStaminaTarget.entry_nth}
+                              onChange={(e) => setNewStaminaTarget({ ...newStaminaTarget, entry_nth: Math.max(1, Number(e.target.value || 1)) })}
+                            />
+                          </label>
+                          <label>
+                            单次消耗体力
+                            <input
+                              type="number"
+                              min="1"
+                              value={newStaminaTarget.cost_per_unit}
+                              onChange={(e) => setNewStaminaTarget({ ...newStaminaTarget, cost_per_unit: Math.max(1, Number(e.target.value || 10)) })}
+                            />
+                          </label>
+                          <label>
+                            单场最大波次上限
+                            <input
+                              type="number"
+                              min="1"
+                              value={newStaminaTarget.max_batch}
+                              onChange={(e) => setNewStaminaTarget({ ...newStaminaTarget, max_batch: Math.max(1, Number(e.target.value || 1)) })}
+                            />
+                          </label>
+                          <label>
+                            绑定专属清体力脚本(可选)
+                            <select
+                              value={newStaminaTarget.script_id}
+                              onChange={(e) => setNewStaminaTarget({ ...newStaminaTarget, script_id: e.target.value })}
+                            >
+                              <option value="">内置生存索引自适应刷取</option>
+                              {scripts
+                                .filter((s) => s.game_id === activeStamina.game_id)
+                                .map((s) => (
+                                  <option key={s.id} value={s.id}>
+                                    {s.name} ({s.id})
+                                  </option>
+                                ))}
+                            </select>
+                          </label>
+                        </div>
+                        <button
+                          type="button"
+                          disabled={staminaBusy}
+                          onClick={() => void addStaminaTargetOption(activeStamina.game_id)}
+                        >
+                          💾 保存并设为当前清体力去向
+                        </button>
+                      </div>
+                    )}
+
+                    <div className="stamina-section-title">
+                      <strong>2. 根据体力回复时间自动定时调度</strong>
+                    </div>
+                    <div className="form-grid">
+                      <label>
+                        后台自动定时清体力
+                        <select
+                          value={activeStamina.schedule_enabled ? "true" : "false"}
+                          onChange={(e) =>
+                            void updateGameStamina(activeStamina.game_id, {
+                              schedule_enabled: e.target.value === "true",
+                            })
+                          }
+                        >
+                          <option value="false">关闭（仅手动或运行每日任务时触发）</option>
+                          <option value="true">开启（后台服务持续推算并自动触发）</option>
+                        </select>
+                      </label>
+                      <label>
+                        定时触发策略
+                        <select
+                          value={activeStamina.schedule_mode}
+                          onChange={(e) =>
+                            void updateGameStamina(activeStamina.game_id, {
+                              schedule_mode: e.target.value,
+                            })
+                          }
+                        >
+                          <option value="stamina_threshold">仅按体力回复阈值触发（防溢出优先）</option>
+                          <option value="daily_time">每天固定时间触发（例如凌晨 04:15）</option>
+                          <option value="hybrid">固定时间 + 体力防溢出双保险 (推荐)</option>
+                        </select>
+                      </label>
+                      <label>
+                        达到多少体力自动开清
+                        <input
+                          type="number"
+                          min="10"
+                          max={activeStamina.max_stamina}
+                          value={activeStamina.trigger_stamina}
+                          onChange={(e) =>
+                            patchStaminaLocal({
+                              ...activeStamina,
+                              trigger_stamina: Math.max(10, Number(e.target.value || 10)),
+                            })
+                          }
+                          onBlur={(e) =>
+                            void updateGameStamina(activeStamina.game_id, {
+                              trigger_stamina: Math.max(10, Number(e.target.value || 10)),
+                            })
+                          }
+                        />
+                      </label>
+                      <label>
+                        每日定时时刻 (HH:MM)
+                        <input
+                          type="time"
+                          value={activeStamina.daily_time}
+                          onChange={(e) =>
+                            void updateGameStamina(activeStamina.game_id, {
+                              daily_time: e.target.value || "04:15",
+                            })
+                          }
+                        />
+                      </label>
+                      <label>
+                        保底留存体力（不消耗）
+                        <input
+                          type="number"
+                          min="0"
+                          max={activeStamina.max_stamina}
+                          value={activeStamina.reserve_stamina}
+                          onChange={(e) =>
+                            patchStaminaLocal({
+                              ...activeStamina,
+                              reserve_stamina: Math.max(0, Number(e.target.value || 0)),
+                            })
+                          }
+                          onBlur={(e) =>
+                            void updateGameStamina(activeStamina.game_id, {
+                              reserve_stamina: Math.max(0, Number(e.target.value || 0)),
+                            })
+                          }
+                        />
+                      </label>
+                      <label>
+                        触发关联的完整任务链(可选)
+                        <select
+                          value={activeStamina.task_id}
+                          onChange={(e) =>
+                            void updateGameStamina(activeStamina.game_id, {
+                              task_id: e.target.value,
+                            })
+                          }
+                        >
+                          <option value="">仅执行当前所选清体力动作</option>
+                          {tasks
+                            .filter((t) => t.game_id === activeStamina.game_id)
+                            .map((t) => (
+                              <option key={t.id} value={t.id}>
+                                {t.name} ({t.id})
+                              </option>
+                            ))}
+                        </select>
+                      </label>
+                      <label>
+                        夜间免打扰区间 (如 01:00-07:30)
+                        <input
+                          placeholder="留空不限制"
+                          value={activeStamina.quiet_hours}
+                          onChange={(e) =>
+                            patchStaminaLocal({ ...activeStamina, quiet_hours: e.target.value })
+                          }
+                          onBlur={(e) =>
+                            void updateGameStamina(activeStamina.game_id, {
+                              quiet_hours: e.target.value.trim(),
+                            })
+                          }
+                        />
+                      </label>
+                      <label>
+                        定时任务自动进虚拟屏运行
+                        <select
+                          value={activeStamina.use_virtual_display ? "true" : "false"}
+                          onChange={(e) =>
+                            void updateGameStamina(activeStamina.game_id, {
+                              use_virtual_display: e.target.value === "true",
+                            })
+                          }
+                        >
+                          <option value="true">开启（后台执行不遮挡主屏工作）</option>
+                          <option value="false">关闭（使用当前默认显示器）</option>
+                        </select>
+                      </label>
+                    </div>
+                    {activeStamina.last_run_summary && (
+                      <div className="stamina-last-run-note">
+                        最近调度记录（{activeStamina.last_run_status || "info"}）：{activeStamina.last_run_summary}
+                      </div>
+                    )}
+                  </div>
+                );
+              })()}
             </section>
 
             <section className="tool-card">

@@ -409,6 +409,7 @@ _KNOWN_STEP_KINDS = {
     "wait_ocr",
     "run_script",
     "run_combat",
+    "smart_clear_stamina",
     "loop",
     "if_template",
     "if_not_template",
@@ -482,6 +483,10 @@ _STEP_REFERENCE: dict[str, object] = {
         "run_combat": {
             "params": "profile=<战斗档案id>, adapter=generic|endfield|starrail, timeout_seconds=90, tempo=1.0",
             "use": "按已配置的配队、起手/循环轴及微区 HUD 反应式插轴规则执行一场战斗",
+        },
+        "smart_clear_stamina": {
+            "params": "target_id=<去向id>, reserve=0, calibrate=true, open_survival=true, dry_run=false, on_failure=skip_script",
+            "use": "OCR校准或推算当前体力 -> 按所选材料/副本去向自动分批零浪费刷取并回写体力状态",
         },
         "loop": {"params": "script_id, count=1, interval_seconds=0", "use": "把子脚本重复执行固定次数"},
         "sleep": {"params": "seconds=1.0", "use": "等待"},
@@ -3294,6 +3299,119 @@ async def _mcp_inspect_combat_perception(game_id: str, profile_id: str) -> CallT
     if preview:
         content.append(_jpeg_content(preview))
     return CallToolResult(content=content)
+
+
+def get_stamina_status(game_id: str = "") -> dict[str, object]:
+    """查询指定游戏或全部游戏的实时推算体力、已选去向选项、回复倒计时及自动定时策略。"""
+    clean_gid = (game_id or "").strip()
+    if _capture_backend() == "web":
+        if clean_gid:
+            return _web_json("GET", f"/api/games/{quote(clean_gid, safe='')}/stamina")
+        return _web_json("GET", "/api/stamina/status")
+    from gamesight.stamina import StaminaManager
+
+    mgr = StaminaManager(paths=app_paths)
+    if clean_gid:
+        return {"stamina": mgr.telemetry(clean_gid)}
+    game_ids = [g.id for g in _registry_read().games()]
+    return {"games": [mgr.telemetry(gid) for gid in game_ids], "scheduler_running": False}
+
+
+def configure_stamina(
+    game_id: str,
+    selected_target_id: str = "",
+    schedule_enabled: bool | None = None,
+    schedule_mode: str = "",
+    trigger_stamina: int | None = None,
+    daily_time: str = "",
+    quiet_hours: str = "",
+    reserve_stamina: int | None = None,
+    current_stamina: int | None = None,
+) -> dict[str, object]:
+    """配置某游戏的清体力材料去向、体力回复触发阈值/每日时间与手动校准读数。"""
+    clean_gid = (game_id or "").strip()
+    if not clean_gid:
+        raise ValueError("game_id 不能为空")
+    updates: dict[str, object] = {}
+    if selected_target_id.strip():
+        updates["selected_target_id"] = selected_target_id.strip()
+    if schedule_enabled is not None:
+        updates["schedule_enabled"] = bool(schedule_enabled)
+    if schedule_mode.strip():
+        updates["schedule_mode"] = schedule_mode.strip().lower()
+    if trigger_stamina is not None:
+        updates["trigger_stamina"] = int(trigger_stamina)
+    if daily_time.strip():
+        updates["daily_time"] = daily_time.strip()
+    if quiet_hours != "":
+        updates["quiet_hours"] = quiet_hours.strip()
+    if reserve_stamina is not None:
+        updates["reserve_stamina"] = max(0, int(reserve_stamina))
+
+    if _capture_backend() == "web":
+        result: dict[str, object] = {}
+        if updates:
+            result = _web_json("PUT", f"/api/games/{quote(clean_gid, safe='')}/stamina", updates)
+        if current_stamina is not None:
+            result = _web_json(
+                "POST",
+                f"/api/games/{quote(clean_gid, safe='')}/stamina/calibrate",
+                {"current_stamina": int(current_stamina)},
+            )
+        if not result:
+            result = _web_json("GET", f"/api/games/{quote(clean_gid, safe='')}/stamina")
+        _audit("configure_stamina", game_id=clean_gid, updates=list(updates.keys()), calibrated=current_stamina)
+        return result
+
+    from gamesight.stamina import GameStaminaConfig, StaminaManager
+
+    mgr = StaminaManager(paths=app_paths)
+    if updates:
+        raw = mgr.get(clean_gid).json()
+        raw.update(updates)
+        mgr.upsert(GameStaminaConfig.from_dict(raw, game_id=clean_gid))
+    if current_stamina is not None:
+        mgr.calibrate(clean_gid, int(current_stamina))
+    _audit("configure_stamina", game_id=clean_gid, updates=list(updates.keys()), calibrated=current_stamina)
+    return {"stamina": mgr.telemetry(clean_gid)}
+
+
+@mcp.tool(
+    name="get_stamina_status",
+    description="查看游戏当前推算体力、可选副本/材料去向列表、回满/触发倒计时与定时清体力开关状态。",
+)
+async def _mcp_get_stamina_status(game_id: str = "") -> dict[str, object]:
+    return await anyio.to_thread.run_sync(lambda: get_stamina_status(game_id=game_id))
+
+
+@mcp.tool(
+    name="configure_stamina",
+    description="切换清体力材料去向（selected_target_id）、设置根据体力回复自动执行（trigger_stamina / schedule_enabled / schedule_mode=stamina_threshold|daily_time|hybrid），或校准当前体力数值。",
+)
+async def _mcp_configure_stamina(
+    game_id: str,
+    selected_target_id: str = "",
+    schedule_enabled: bool | None = None,
+    schedule_mode: str = "",
+    trigger_stamina: int | None = None,
+    daily_time: str = "",
+    quiet_hours: str = "",
+    reserve_stamina: int | None = None,
+    current_stamina: int | None = None,
+) -> dict[str, object]:
+    return await anyio.to_thread.run_sync(
+        lambda: configure_stamina(
+            game_id=game_id,
+            selected_target_id=selected_target_id,
+            schedule_enabled=schedule_enabled,
+            schedule_mode=schedule_mode,
+            trigger_stamina=trigger_stamina,
+            daily_time=daily_time,
+            quiet_hours=quiet_hours,
+            reserve_stamina=reserve_stamina,
+            current_stamina=current_stamina,
+        )
+    )
 
 
 def main() -> None:

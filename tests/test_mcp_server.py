@@ -158,6 +158,8 @@ def test_only_execution_tools_are_registered() -> None:
         "list_combat_profiles",
         "save_combat_profile",
         "inspect_combat_perception",
+        "get_stamina_status",
+        "configure_stamina",
     }
 
 

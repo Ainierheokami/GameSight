@@ -39,6 +39,13 @@ from gamesight.input.macro_runtime import MacroRuntime
 from gamesight.osd import OsdRegistry, OsdTarget
 from gamesight.platform_windows import enable_per_monitor_dpi_awareness
 from gamesight.profiles import GameProfile, ProfileRegistry, ScriptProfile, TaskProfile
+from gamesight.stamina import (
+    GameStaminaConfig,
+    StaminaManager,
+    StaminaScheduler,
+    StaminaTargetOption,
+    read_stamina_from_frame,
+)
 from gamesight.storage import (
     app_paths,
     archive_asset,
@@ -127,12 +134,14 @@ async def lifespan(_app: FastAPI):
     macro_runtime.start()
     execution_hotkey_manager.start()
     stealth_status_bar.start()
+    stamina_scheduler.start()
     log_service.info("SYSTEM", f"GameSight 服务已启动 (v{__version__})，端口 8787 就绪。")
     try:
         yield
     finally:
         from gamesight.vdd import parsec_vdd_manager
 
+        stamina_scheduler.stop()
         stealth_status_bar.stop()
         parsec_vdd_manager.close()
         execution_hotkey_manager.stop()
@@ -220,6 +229,60 @@ _parsec_vdd_manager.add_teardown_listener(_on_vdd_auto_teardown)
 execution_hotkey_manager = ExecutionHotkeyManager(
     config_path=app_paths.config_dir / "execution_hotkeys.json",
     script_runner=script_runner,
+)
+stamina_manager = StaminaManager(paths=app_paths)
+
+
+def _trigger_stamina_execution(cfg: GameStaminaConfig, *, target_id: str = "", dry_run: bool = False) -> tuple[bool, str]:
+    """由后台定时调度器或手动触发的统一清体力入口。"""
+    profile_registry.ensure_defaults()
+    game = next((g for g in profile_registry.games() if g.id == cfg.game_id), None)
+    target = cfg.current_target(target_id)
+    if cfg.use_virtual_display:
+        try:
+            script_runner.set_virtual_display(True)
+        except Exception as error:
+            log_service.debug("SYSTEM", f"清体力开启虚拟屏略过: {error}")
+
+    if not target_id and not dry_run and cfg.task_id:
+        task = next((t for t in profile_registry.tasks() if t.id == cfg.task_id), None)
+        if task is not None:
+            scripts_map = {s.id: s for s in profile_registry.scripts()}
+            Thread(
+                target=script_runner.run_task,
+                args=(task, scripts_map),
+                name=f"stamina-task-{cfg.game_id}",
+                daemon=True,
+            ).start()
+            return True, f"已启动任务「{task.name}」({task.id})"
+
+    step_args = ['on_failure="skip_script"']
+    if target is not None:
+        step_args.append(f'target_id="{target.id}"')
+    if dry_run:
+        step_args.append("dry_run=true")
+    temp_script = ScriptProfile(
+        id=f"__stamina_auto_{cfg.game_id}",
+        game_id=cfg.game_id,
+        name=f"智能清体力·{target.label if target else cfg.game_id}",
+        description="按当前选定去向与体力规划自动执行一次清体力",
+        enabled=True,
+        steps=(f"smart_clear_stamina({', '.join(step_args)})",),
+    )
+    Thread(
+        target=script_runner.run_script,
+        args=(temp_script, game),
+        name=f"stamina-run-{cfg.game_id}",
+        daemon=True,
+    ).start()
+    return True, f"已启动智能清体力「{target.label if target else cfg.game_id}」"
+
+
+stamina_scheduler = StaminaScheduler(
+    manager=stamina_manager,
+    game_ids_provider=lambda: [g.id for g in profile_registry.games()],
+    is_busy_provider=lambda: bool(script_runner.get_status().is_running),
+    trigger_callback=lambda cfg: _trigger_stamina_execution(cfg),
 )
 app.mount("/static", StaticFiles(directory=STATIC_DIR), name="static")
 if WEBUI_DIST_DIR.is_dir():
@@ -1549,6 +1612,119 @@ def report_stealth_bar_activity(request: StealthActivityRequest) -> dict[str, ob
     stealth_status_bar.mark_agent_activity(request.source, ttl_seconds=request.ttl_seconds)
     snap = stealth_status_bar.collect_now()
     return {"ok": True, "snapshot": snap.json()}
+
+
+class StaminaTargetOptionRequest(BaseModel):
+    id: str
+    label: str
+    category: str = ""
+    entry_text: str = ""
+    entry_nth: int = 1
+    cost_per_unit: int = 10
+    max_batch: int = 24
+    script_id: str = ""
+    region_hint: str = ""
+    description: str = ""
+    select: bool = True
+
+
+class StaminaConfigUpdateRequest(BaseModel):
+    stamina_name: str | None = None
+    max_stamina: int | None = None
+    recovery_minutes_per_point: float | None = None
+    selected_target_id: str | None = None
+    reserve_stamina: int | None = None
+    ocr_region: str | None = None
+    schedule_enabled: bool | None = None
+    schedule_mode: str | None = None
+    trigger_stamina: int | None = None
+    daily_time: str | None = None
+    task_id: str | None = None
+    quiet_hours: str | None = None
+    use_virtual_display: bool | None = None
+    target_options: list[dict[str, Any]] | None = None
+
+
+class StaminaCalibrateRequest(BaseModel):
+    current_stamina: int | None = None
+    max_stamina: int | None = None
+    from_capture: bool = False
+
+
+class StaminaRunNowRequest(BaseModel):
+    target_id: str = ""
+    dry_run: bool = False
+
+
+@app.get("/api/stamina/status")
+def get_all_stamina_status() -> dict[str, object]:
+    profile_registry.ensure_defaults()
+    game_ids = [g.id for g in profile_registry.games()]
+    return {
+        "games": [stamina_manager.telemetry(gid) for gid in game_ids],
+        "scheduler_running": bool(stamina_scheduler._thread and stamina_scheduler._thread.is_alive()),
+    }
+
+
+@app.get("/api/games/{game_id}/stamina")
+def get_game_stamina(game_id: str) -> dict[str, object]:
+    return {"stamina": stamina_manager.telemetry(game_id)}
+
+
+@app.put("/api/games/{game_id}/stamina")
+def update_game_stamina(game_id: str, request: StaminaConfigUpdateRequest) -> dict[str, object]:
+    cur = stamina_manager.get(game_id).json()
+    updates = request.model_dump(exclude_none=True)
+    cur.update(updates)
+    try:
+        saved = stamina_manager.upsert(GameStaminaConfig.from_dict(cur, game_id=game_id))
+    except ValueError as error:
+        raise HTTPException(422, str(error)) from error
+    return {"stamina": stamina_manager.telemetry(saved.game_id)}
+
+
+@app.post("/api/games/{game_id}/stamina/target-options")
+def add_game_stamina_target(game_id: str, request: StaminaTargetOptionRequest) -> dict[str, object]:
+    option = StaminaTargetOption.from_dict(request.model_dump(exclude={"select"}))
+    stamina_manager.add_target_option(game_id, option)
+    if request.select:
+        stamina_manager.select_target(game_id, option.id)
+    return {"stamina": stamina_manager.telemetry(game_id)}
+
+
+@app.post("/api/games/{game_id}/stamina/calibrate")
+def calibrate_game_stamina(game_id: str, request: StaminaCalibrateRequest) -> dict[str, object]:
+    cfg = stamina_manager.get(game_id)
+    if request.current_stamina is not None and not request.from_capture:
+        stamina_manager.calibrate(game_id, request.current_stamina, max_stamina=request.max_stamina)
+        return {"ok": True, "source": "manual", "stamina": stamina_manager.telemetry(game_id)}
+
+    frame, _ = capture_manager.latest_frame_with_source()
+    if frame is None:
+        raise HTTPException(409, "当前没有活跃捕获画面，无法执行 OCR 校准，请先手动输入或开启游戏捕获。")
+    game = next((g for g in profile_registry.games() if g.id == game_id), None)
+    parsed = read_stamina_from_frame(
+        frame,
+        region=cfg.ocr_region,
+        expected_max=cfg.max_stamina,
+        lang=str(getattr(game, "ocr_lang", "") or ""),
+    )
+    if parsed is None:
+        raise HTTPException(422, f"未能在区域 [{cfg.ocr_region or '全屏'}] 识别出体力数值（格式如 180/{cfg.max_stamina}），请检查是否处于含体力栏界面或改用手动校准。")
+    cur, cap = parsed
+    stamina_manager.calibrate(game_id, cur, max_stamina=cap)
+    return {"ok": True, "source": "ocr", "recognized": {"current": cur, "max": cap}, "stamina": stamina_manager.telemetry(game_id)}
+
+
+@app.post("/api/games/{game_id}/stamina/run-now")
+def run_game_stamina_now(game_id: str, request: StaminaRunNowRequest | None = None) -> dict[str, object]:
+    req = request or StaminaRunNowRequest()
+    if script_runner.get_status().is_running:
+        raise HTTPException(409, "当前已有脚本或任务正在执行，请等待完成或先停止后再触发。")
+    cfg = stamina_manager.get(game_id)
+    ok, summary = _trigger_stamina_execution(cfg, target_id=req.target_id, dry_run=req.dry_run)
+    stamina_manager.record_run_result(game_id, status="triggered" if ok else "failed", summary=summary)
+    return {"ok": ok, "summary": summary, "stamina": stamina_manager.telemetry(game_id)}
 
 
 @app.get("/api/hud/settings")
