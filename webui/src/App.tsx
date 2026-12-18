@@ -5377,7 +5377,12 @@ export default function App() {
                                 <span>{selectedOpt ? "✅ 已选" : `每波 ${opt.cost_per_unit} 点`}</span>
                               </div>
                               <small>
-                                {opt.category ? `${opt.category} · 第${opt.entry_nth}项` : "自定义副本"} · 单场上限 {opt.max_batch} 波
+                                {opt.category === "培养目标"
+                                  ? `🎯 随游戏当前培养目标 · 第${opt.entry_nth}项`
+                                  : opt.category
+                                    ? `${opt.category} · 第${opt.entry_nth}项`
+                                    : "自定义副本"}{" "}
+                                · 单场上限 {opt.max_batch} 波
                                 {opt.script_id ? ` · 绑定脚本 ${opt.script_id}` : ""}
                               </small>
                               {opt.description && <p>{opt.description}</p>}

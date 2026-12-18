@@ -1768,21 +1768,91 @@ class ScriptRunner:
             has_plus_helper = bool(
                 self._profile_registry and any(s.id == "starrail_helper_calyx_plus" for s in self._profile_registry.scripts())
             )
+            is_cultivation_target = target.category == "培养目标" or target.id.startswith("cultivate_")
             entry_kw = target.entry_text or target.category or "拟造花萼（金）"
             for batch_idx, batch_units in enumerate(plan.batches, 1):
                 if stop_event.is_set():
                     return False
                 if batch_idx > 1 and open_survival:
                     _open_starrail_survival_ui()
-                if target.category and target.category != entry_kw:
-                    _exec_sub(f'find_text(text="{target.category}", action="click", timeout_seconds=5, on_failure="skip")')
+
+                if is_cultivation_target:
+                    # 生存索引默认打开在左侧第 1 项「培养目标」；保险点先点一次确保激活该面板
+                    _exec_sub('find_text(text="培养目标", region="0.10 0.22 0.25 0.16", action="click", timeout_seconds=4, on_failure="skip")')
                     _exec_sub("sleep(seconds=0.8)")
-                _exec_sub(f'find_text(text="{entry_kw}", action="click", timeout_seconds=5, on_failure="{on_failure}")')
-                _exec_sub("sleep(seconds=1.2)")
-                _exec_sub(
-                    f'find_text(text="进入|传送", nth={target.entry_nth}, action="click", timeout_seconds=6, on_failure="{on_failure}")'
-                )
-                _exec_sub("sleep(seconds=2.5)")
+
+                    if target.id == "cultivate_growth":
+                        frame_check, _, _ = self._latest_match_frame()
+                        if frame_check is not None:
+                            from gamesight.vision.ocr import parse_region, text_reader
+
+                            fh, fw = frame_check.shape[:2]
+                            hit_done, _ = text_reader.find(
+                                frame_check,
+                                "已完成等级、行迹的提升",
+                                region=parse_region("0.34 0.25 0.45 0.15", (fw, fh)),
+                            )
+                            if hit_done is not None:
+                                done_reason = "当前培养目标已完成等级、行迹的提升，暂无未完成材料需求"
+                                manager.record_run_result(game_id, status="skipped", summary=done_reason)
+                                return self._handle_step_failure(on_failure, done_reason, {"game_id": game_id, "target": target.id})
+
+                        _exec_sub(f'find_text(text="前往", region="0.72 0.24 0.22 0.14", action="click", timeout_seconds=5, on_failure="{on_failure}")')
+                        _exec_sub("sleep(seconds=1.5)")
+                        _exec_sub(f'find_text(text="进入|传送", nth=1, action="click", timeout_seconds=6, on_failure="{on_failure}")')
+                        _exec_sub("sleep(seconds=2.5)")
+                        plus_clicks = max(0, batch_units - 1)
+                        if target.max_batch > 1 and plus_clicks > 0:
+                            if has_plus_helper:
+                                _exec_sub(f'loop(count={plus_clicks}, script_id="starrail_helper_calyx_plus")')
+                            else:
+                                for _ in range(plus_clicks):
+                                    if not _exec_sub("click(x=1840, y=888)") or not _exec_sub("sleep(seconds=0.08)"):
+                                        return False
+                        _exec_sub('find_text(text="挑战", region="0.62 0.85 0.36 0.14", action="click", timeout_seconds=10)')
+                        _exec_sub("sleep(seconds=2.0)")
+                        _exec_sub('find_text(text="开始挑战", region="0.75 0.85 0.25 0.15", action="click", timeout_seconds=10)')
+                        _exec_sub('find_text(text="退出关卡", region="0.28 0.84 0.18 0.12", action="click", timeout_seconds=300)')
+                        _exec_sub("sleep(seconds=3.5)")
+                        _exec_sub("click(x=1858, y=64)")
+                        _exec_sub("sleep(seconds=1.5)")
+                        continue
+
+                    if target.id == "cultivate_ornament_1":
+                        _exec_sub("input_move(x=1200, y=560)")
+                        _exec_sub("input_scroll(dx=0, dy=-12)")
+                        _exec_sub("sleep(seconds=0.6)")
+                        _exec_sub(
+                            f'find_text(text="进入", region="{target.region_hint or "0.72 0.58 0.22 0.30"}", nth=1, action="click", timeout_seconds=5, on_failure="{on_failure}")'
+                        )
+                        _exec_sub("sleep(seconds=2.8)")
+                        plus_clicks = max(0, batch_units - 1)
+                        if target.max_batch > 1 and plus_clicks > 0:
+                            for _ in range(plus_clicks):
+                                if not _exec_sub("click(x=1846, y=824)") or not _exec_sub("sleep(seconds=0.08)"):
+                                    return False
+                        _exec_sub('find_text(text="开始挑战", region="0.72 0.85 0.26 0.14", action="click", timeout_seconds=10)')
+                        _exec_sub('find_text(text="退出关卡", region="0.28 0.84 0.18 0.12", action="click", timeout_seconds=300)')
+                        _exec_sub("sleep(seconds=3.5)")
+                        _exec_sub("click(x=1858, y=64)")
+                        _exec_sub("sleep(seconds=1.5)")
+                        continue
+
+                    # 角色培养 -> 隧洞遗器推荐（第 1 或第 2 套）
+                    _exec_sub(
+                        f'find_text(text="进入", region="{target.region_hint or "0.72 0.40 0.22 0.42"}", nth={target.entry_nth}, action="click", timeout_seconds=5, on_failure="{on_failure}")'
+                    )
+                    _exec_sub("sleep(seconds=2.5)")
+                else:
+                    if target.category and target.category != entry_kw:
+                        _exec_sub(f'find_text(text="{target.category}", action="click", timeout_seconds=5, on_failure="skip")')
+                        _exec_sub("sleep(seconds=0.8)")
+                    _exec_sub(f'find_text(text="{entry_kw}", action="click", timeout_seconds=5, on_failure="{on_failure}")')
+                    _exec_sub("sleep(seconds=1.2)")
+                    _exec_sub(
+                        f'find_text(text="进入|传送", nth={target.entry_nth}, action="click", timeout_seconds=6, on_failure="{on_failure}")'
+                    )
+                    _exec_sub("sleep(seconds=2.5)")
 
                 plus_clicks = max(0, batch_units - 1)
                 if target.max_batch > 1 and plus_clicks > 0:
@@ -1796,7 +1866,7 @@ class ScriptRunner:
                 _exec_sub('find_text(text="挑战", region="0.62 0.85 0.36 0.14", action="click", timeout_seconds=10)')
                 _exec_sub("sleep(seconds=2.0)")
                 _exec_sub('find_text(text="开始挑战", region="0.75 0.85 0.25 0.15", action="click", timeout_seconds=10)')
-                _exec_sub('find_text(text="退出关卡", region="0.28 0.84 0.18 0.12", action="click", timeout_seconds=240)')
+                _exec_sub('find_text(text="退出关卡", region="0.28 0.84 0.18 0.12", action="click", timeout_seconds=300)')
                 _exec_sub("sleep(seconds=3.5)")
                 _exec_sub("click(x=1858, y=64)")
                 _exec_sub("sleep(seconds=1.5)")

@@ -284,3 +284,74 @@ def test_offline_phase_lock_consumption_and_error_tracking(tmp_path: Path) -> No
     assert synced.sync_samples >= 1
     assert synced.avg_abs_error == 0.0
 
+
+def test_starrail_cultivation_targets_merged_and_executable(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import json
+
+    paths = AppPaths.for_project(tmp_path)
+    stamina_file = paths.config_dir / "stamina.json"
+    stamina_file.parent.mkdir(parents=True, exist_ok=True)
+    # 模拟磁盘上已有旧版 6 选项配置，验证会自动增量合并角色培养推荐去向且保留原选择
+    stamina_file.write_text(
+        json.dumps(
+            {
+                "schema_version": 2,
+                "games": {
+                    "starrail": {
+                        "game_id": "starrail",
+                        "selected_target_id": "calyx_gold_exp",
+                        "target_options": [
+                            {"id": "cavern_relic", "label": "旧侵蚀隧洞", "cost_per_unit": 40, "max_batch": 1},
+                            {"id": "calyx_gold_exp", "label": "漫游指南", "cost_per_unit": 10, "max_batch": 24},
+                        ],
+                    }
+                },
+            },
+            ensure_ascii=False,
+        ),
+        encoding="utf-8",
+    )
+
+    mgr = StaminaManager(paths=paths)
+    cfg = mgr.get("starrail")
+    ids = [o.id for o in cfg.target_options]
+    assert "cultivate_relic_1" in ids
+    assert "cultivate_relic_2" in ids
+    assert "cultivate_ornament_1" in ids
+    assert "cultivate_growth" in ids
+    assert cfg.selected_target_id == "calyx_gold_exp"
+    cavern_opt = next(o for o in cfg.target_options if o.id == "cavern_relic")
+    assert cavern_opt.max_batch == 6
+
+    # 验证推荐位面饰品与推荐隧洞遗器的执行路径
+    mgr.select_target("starrail", "cultivate_ornament_1")
+    registry = ProfileRegistry(paths=paths)
+    registry.ensure_defaults()
+    runner = ScriptRunner(overlay=None, profile_registry=registry)
+    monkeypatch.setattr(runner, "_latest_match_frame", lambda: (np.zeros((1080, 1920, 3), dtype=np.uint8), 1, None))
+    import gamesight.stamina as stamina_pkg
+
+    monkeypatch.setattr(stamina_pkg, "read_stamina_from_frame", lambda *_a, **_kw: (260, 300))
+    executed: list[str] = []
+    monkeypatch.setattr(runner, "execute_step", lambda expr, **_kw: executed.append(expr) or True)
+
+    game = SimpleNamespace(id="starrail", name="星铁", ocr_lang="zh")
+    ok = runner._execute_smart_clear_stamina(
+        {"on_failure": "skip_script"},
+        game=game,
+        stop_event=runner._stop_event,
+        depth=0,
+        max_depth=10,
+    )
+    assert ok is True
+    # 260 体力刷 40 点位面饰品 -> 6 次单场连刷（加点 5 次 (1846, 824)，直接点开始挑战）
+    assert any("input_scroll(dx=0, dy=-12)" in s for s in executed)
+    assert sum(1 for s in executed if s == "click(x=1846, y=824)") == 5
+    assert any('find_text(text="开始挑战", region="0.72 0.85 0.26 0.14"' in s for s in executed)
+    assert not any('find_text(text="挑战", region="0.62 0.85 0.36 0.14"' in s for s in executed)
+    # 260 - 240 = 20 点剩余
+    assert StaminaManager(paths=paths).get("starrail").last_known_stamina == 20
+
+

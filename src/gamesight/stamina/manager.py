@@ -37,6 +37,28 @@ class StaminaManager:
                 if gid not in raw:
                     raw[gid] = cfg.json()
                     changed = True
+                    continue
+                existing_opts = raw[gid].get("target_options")
+                if not isinstance(existing_opts, list):
+                    raw[gid]["target_options"] = [opt.json() for opt in cfg.target_options]
+                    changed = True
+                    continue
+                existing_ids = {str(item.get("id", "")).strip() for item in existing_opts if isinstance(item, dict)}
+                prepended: list[dict[str, Any]] = []
+                appended: list[dict[str, Any]] = []
+                for opt in cfg.target_options:
+                    if opt.id not in existing_ids:
+                        if opt.category == "培养目标":
+                            prepended.append(opt.json())
+                        else:
+                            appended.append(opt.json())
+                        changed = True
+                if prepended or appended:
+                    raw[gid]["target_options"] = prepended + existing_opts + appended
+                for item in raw[gid]["target_options"]:
+                    if isinstance(item, dict) and item.get("id") == "cavern_relic" and int(item.get("max_batch", 1) or 1) == 1:
+                        item["max_batch"] = 6
+                        changed = True
             if changed:
                 self._write_raw(raw)
 
