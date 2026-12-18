@@ -387,6 +387,7 @@ _KNOWN_STEP_KINDS = {
     "if_not_text",
     "wait_ocr",
     "run_script",
+    "run_combat",
     "loop",
     "if_template",
     "if_not_template",
@@ -457,6 +458,10 @@ _STEP_REFERENCE: dict[str, object] = {
             "use": "画面里一直有（或一直没有）模板时重复执行子脚本，比如连续领取奖励。",
         },
         "run_script": {"params": "script_id=<脚本id>", "use": "执行另一个脚本（子流程复用）"},
+        "run_combat": {
+            "params": "profile=<战斗档案id>, adapter=generic|endfield|starrail, timeout_seconds=90, tempo=1.0",
+            "use": "按已配置的配队、起手/循环轴及微区 HUD 反应式插轴规则执行一场战斗",
+        },
         "loop": {"params": "script_id, count=1, interval_seconds=0", "use": "把子脚本重复执行固定次数"},
         "sleep": {"params": "seconds=1.0", "use": "等待"},
         "press_scan_codes": {"params": "scan_code=Esc（键名或扫描码）", "use": "按一下键"},
@@ -990,15 +995,15 @@ def _resolve_asset(game_id: str, asset_ref: str) -> tuple[object, Path]:
     return game, path
 
 
-def list_assets(game_id: str) -> dict[str, object]:
-    """List image templates with stable asset references and preview URLs."""
+def list_assets(game_id: str, *, category: str = "") -> dict[str, object]:
+    """List image templates with stable asset references, categories and preview URLs."""
 
     game = _game_for_id(game_id)
     if game is None:
         raise ValueError(f"Unknown game id: {game_id}")
     from gamesight.storage import asset_records
 
-    records = asset_records(profile_registry.paths, game.id)
+    records = asset_records(profile_registry.paths, game.id, category=category)
     base_url = f"{_WEB_API_BASE}/api/games/{quote(game.id, safe='')}/assets"
     assets = []
     for record in records:
@@ -1053,6 +1058,11 @@ def crop_asset(
     output_name: str,
     *,
     overwrite: bool = False,
+    category: str = "ui",
+    character_id: str = "",
+    character_name: str = "",
+    role: str = "",
+    variant: str = "",
 ) -> dict[str, object]:
     """Crop an existing template image and register the result as a new asset."""
 
@@ -1083,6 +1093,11 @@ def crop_asset(
         source_size=parent_meta.get("source_size"),
         source_rect=(parent_rect[0] + x, parent_rect[1] + y, width, height) if parent_rect else None,
         overwrite=overwrite,
+        category=category,
+        character_id=character_id,
+        character_name=character_name,
+        role=role,
+        variant=variant,
     )
     _audit(
         "crop_asset",
@@ -1126,6 +1141,11 @@ def _crop_frame_to_asset(
     auto_tighten: bool = False,
     overwrite: bool = False,
     audit_action: str = "capture_crop_asset",
+    category: str = "ui",
+    character_id: str = "",
+    character_name: str = "",
+    role: str = "",
+    variant: str = "",
 ) -> dict[str, object]:
     """在指定全分辨率帧上执行裁剪、对齐诊断、资产登记与双图可视化生成。"""
 
@@ -1173,6 +1193,11 @@ def _crop_frame_to_asset(
         source_size=(frame_w, frame_h),
         source_rect=(final_x, final_y, final_w, final_h),
         overwrite=overwrite,
+        category=category,
+        character_id=character_id,
+        character_name=character_name,
+        role=role,
+        variant=variant,
     )
     _audit(
         audit_action,
@@ -1226,6 +1251,11 @@ def capture_crop_asset(
     *,
     auto_tighten: bool = False,
     overwrite: bool = False,
+    category: str = "ui",
+    character_id: str = "",
+    character_name: str = "",
+    role: str = "",
+    variant: str = "",
 ) -> dict[str, object]:
     """Crop the current full-resolution game frame and register it as a new template asset."""
 
@@ -1240,7 +1270,130 @@ def capture_crop_asset(
         output_name,
         auto_tighten=auto_tighten,
         overwrite=overwrite,
+        category=category,
+        character_id=character_id,
+        character_name=character_name,
+        role=role,
+        variant=variant,
     )
+
+
+def organize_asset(
+    game_id: str,
+    asset_ref: str,
+    *,
+    category: str = "",
+    character_id: str = "",
+    character_name: str = "",
+    role: str = "",
+    variant: str = "",
+    move_to_category_dir: bool = True,
+) -> dict[str, object]:
+    """Update asset classification / character tags and optionally move it into category subfolder."""
+    game = _game_for_id(game_id)
+    if game is None:
+        raise ValueError(f"Unknown game id: {game_id}")
+    from gamesight.storage import update_asset_metadata
+
+    updated = update_asset_metadata(
+        profile_registry.paths,
+        game.id,
+        asset_ref,
+        category=category or None,
+        character_id=character_id if character_id != "" else None,
+        character_name=character_name if character_name != "" else None,
+        role=role if role != "" else None,
+        variant=variant if variant != "" else None,
+        move_to_category_dir=move_to_category_dir,
+    )
+    return {"asset": {**updated, "path": f"asset://{updated['id']}"}}
+
+
+def list_characters(game_id: str) -> dict[str, object]:
+    """List recognized character asset groups for squad management."""
+    game = _game_for_id(game_id)
+    if game is None:
+        raise ValueError(f"Unknown game id: {game_id}")
+    from gamesight.storage import character_catalog
+
+    return {"game_id": game.id, "characters": character_catalog(profile_registry.paths, game.id)}
+
+
+def identify_characters(
+    game_id: str,
+    *,
+    region: str = "",
+    slot_regions: list[str] | None = None,
+    threshold: float = 0.80,
+) -> dict[str, object]:
+    """Identify characters currently visible in the captured game frame."""
+    game = _game_for_id(game_id)
+    if game is None:
+        raise ValueError(f"Unknown game id: {game_id}")
+    from gamesight.vision.character_matcher import identify_characters_on_frame
+
+    _status, frame = _current_frame()
+    return identify_characters_on_frame(
+        frame,
+        paths=profile_registry.paths,
+        game_id=game.id,
+        threshold=threshold,
+        region=region,
+        slot_regions=slot_regions,
+    )
+
+
+def list_combat_profiles(game_id: str) -> dict[str, object]:
+    """List combat / squad rotation profiles configured for a game."""
+    game = _game_for_id(game_id)
+    if game is None:
+        raise ValueError(f"Unknown game id: {game_id}")
+    from gamesight.combat import CombatProfileRegistry, list_combat_adapters
+
+    reg = CombatProfileRegistry(paths=profile_registry.paths)
+    if game.id in {"game_02", "endfield"}:
+        reg.ensure_endfield_default(game.id)
+    return {
+        "game_id": game.id,
+        "adapters": list_combat_adapters(),
+        "profiles": [p.json() for p in reg.list_profiles(game.id)],
+    }
+
+
+def save_combat_profile(game_id: str, profile: dict[str, object]) -> dict[str, object]:
+    """Create or update a squad combat profile for a game."""
+    game = _game_for_id(game_id)
+    if game is None:
+        raise ValueError(f"Unknown game id: {game_id}")
+    from gamesight.combat import CombatProfile, CombatProfileRegistry
+
+    reg = CombatProfileRegistry(paths=profile_registry.paths)
+    parsed = CombatProfile.from_dict({**profile, "game_id": game.id})
+    saved = reg.upsert(parsed)
+    return {"profile": saved.json()}
+
+
+def inspect_combat_perception(game_id: str, profile_id: str) -> dict[str, object]:
+    """Run one perception pass on the live frame and return indicator readings + annotated JPEG."""
+    game = _game_for_id(game_id)
+    if game is None:
+        raise ValueError(f"Unknown game id: {game_id}")
+    from gamesight.combat import CombatPerception, CombatProfileRegistry, annotate_indicators_preview
+
+    reg = CombatProfileRegistry(paths=profile_registry.paths)
+    profile = reg.get(game.id, profile_id)
+    if profile is None:
+        raise FileNotFoundError(f"Unknown combat profile: {game.id}/{profile_id}")
+    _status, frame = _current_frame()
+    perception = CombatPerception(paths=profile_registry.paths, game_id=game.id, ocr_lang=game.ocr_lang)
+    readings = perception.evaluate_all(frame, profile.indicators, force_ocr=True)
+    preview = annotate_indicators_preview(frame, profile.indicators, readings)
+    return {
+        "game_id": game.id,
+        "profile_id": profile.id,
+        "readings": [r.json() for r in readings.values()],
+        "preview_jpeg": preview,
+    }
 
 
 def _capture_backend() -> str:
@@ -2508,9 +2661,9 @@ async def _mcp_list_log_archives() -> dict[str, object]:
     return await anyio.to_thread.run_sync(list_log_archives)
 
 
-@mcp.tool(name="list_assets", description="列出某个游戏的全部模板素材（asset://id、文件名、尺寸），脚本里用 path=\"asset://id\" 引用。")
-async def _mcp_list_assets(game_id: str) -> dict[str, object]:
-    return await anyio.to_thread.run_sync(lambda: list_assets(game_id))
+@mcp.tool(name="list_assets", description="列出某个游戏的模板素材（支持按 category=ui|character|hud 筛选，返回 asset://id、人物元数据等）。")
+async def _mcp_list_assets(game_id: str, category: str = "") -> dict[str, object]:
+    return await anyio.to_thread.run_sync(lambda: list_assets(game_id, category=category))
 
 
 @mcp.tool(name="get_asset_image", description="看一张模板素材的图片（返回图片内容）和尺寸。")
@@ -2532,9 +2685,28 @@ async def _mcp_crop_asset(
     height: int,
     output_name: str,
     overwrite: bool = False,
+    category: str = "ui",
+    character_id: str = "",
+    character_name: str = "",
+    role: str = "",
+    variant: str = "",
 ) -> CallToolResult:
     result = await anyio.to_thread.run_sync(
-        lambda: crop_asset(game_id, asset_ref, x, y, width, height, output_name, overwrite=overwrite)
+        lambda: crop_asset(
+            game_id,
+            asset_ref,
+            x,
+            y,
+            width,
+            height,
+            output_name,
+            overwrite=overwrite,
+            category=category,
+            character_id=character_id,
+            character_name=character_name,
+            role=role,
+            variant=variant,
+        )
     )
     preview = result.pop("preview_jpeg", b"")
     context = result.pop("context_jpeg", b"")
@@ -2564,6 +2736,11 @@ async def _mcp_capture_crop_asset(
     output_name: str,
     auto_tighten: bool = False,
     overwrite: bool = False,
+    category: str = "ui",
+    character_id: str = "",
+    character_name: str = "",
+    role: str = "",
+    variant: str = "",
 ) -> CallToolResult:
     result = await anyio.to_thread.run_sync(
         lambda: capture_crop_asset(
@@ -2575,6 +2752,11 @@ async def _mcp_capture_crop_asset(
             output_name,
             auto_tighten=auto_tighten,
             overwrite=overwrite,
+            category=category,
+            character_id=character_id,
+            character_name=character_name,
+            role=role,
+            variant=variant,
         )
     )
     preview = result.pop("preview_jpeg", b"")
@@ -3023,6 +3205,74 @@ async def _mcp_get_user_answer(prompt_id: str = "", wait_seconds: float = 25.0) 
 )
 async def _mcp_cancel_user_prompt(prompt_id: str = "", reason: str = "Agent 取消了本次询问") -> dict[str, object]:
     return await anyio.to_thread.run_sync(lambda: cancel_user_prompt(prompt_id=prompt_id, reason=reason))
+
+
+@mcp.tool(
+    name="organize_asset",
+    description="将已有素材归类整理到 ui/character/hud，并绑定人物 ID/名称、定位(main_dps|sub_dps|breaker|support)与部位(avatar|portrait|skill|ultimate|nameplate)，自动归档到对应子目录。",
+)
+async def _mcp_organize_asset(
+    game_id: str,
+    asset_ref: str,
+    category: str = "",
+    character_id: str = "",
+    character_name: str = "",
+    role: str = "",
+    variant: str = "",
+    move_to_category_dir: bool = True,
+) -> dict[str, object]:
+    return await anyio.to_thread.run_sync(
+        lambda: organize_asset(
+            game_id,
+            asset_ref,
+            category=category,
+            character_id=character_id,
+            character_name=character_name,
+            role=role,
+            variant=variant,
+            move_to_category_dir=move_to_category_dir,
+        )
+    )
+
+
+@mcp.tool(name="list_characters", description="查看某游戏已归类整理的人物识别素材目录及角色定位。")
+async def _mcp_list_characters(game_id: str) -> dict[str, object]:
+    return await anyio.to_thread.run_sync(lambda: list_characters(game_id))
+
+
+@mcp.tool(name="identify_characters", description="在当前捕获的游戏画面（或指定的 slot_regions/region）中匹配识别当前出战/编队人物。")
+async def _mcp_identify_characters(
+    game_id: str,
+    region: str = "",
+    slot_regions: list[str] | None = None,
+    threshold: float = 0.80,
+) -> dict[str, object]:
+    return await anyio.to_thread.run_sync(
+        lambda: identify_characters(game_id, region=region, slot_regions=slot_regions, threshold=threshold)
+    )
+
+
+@mcp.tool(name="list_combat_profiles", description="查看某游戏已配置的战斗配队与战斗轴档案，以及可用的单游戏适配器列表。")
+async def _mcp_list_combat_profiles(game_id: str) -> dict[str, object]:
+    return await anyio.to_thread.run_sync(lambda: list_combat_profiles(game_id))
+
+
+@mcp.tool(name="save_combat_profile", description="创建或更新某游戏的配队与战斗轴档案（供 run_combat 步骤调用）。")
+async def _mcp_save_combat_profile(game_id: str, profile: dict[str, object]) -> dict[str, object]:
+    return await anyio.to_thread.run_sync(lambda: save_combat_profile(game_id, profile))
+
+
+@mcp.tool(
+    name="inspect_combat_perception",
+    description="在当前游戏画面上试跑一次指定战斗档案的 HUD 微区感知指标（亮度/HSV色块/模板/节流OCR），返回数值详情和带标注框的图片。",
+)
+async def _mcp_inspect_combat_perception(game_id: str, profile_id: str) -> CallToolResult:
+    result = await anyio.to_thread.run_sync(lambda: inspect_combat_perception(game_id, profile_id))
+    preview = result.pop("preview_jpeg", b"")
+    content: list[object] = [_json_text(result)]
+    if preview:
+        content.append(_jpeg_content(preview))
+    return CallToolResult(content=content)
 
 
 def main() -> None:

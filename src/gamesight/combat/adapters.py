@@ -1,0 +1,331 @@
+"""单游戏战斗适配器插件注册与抽象战斗动作翻译层。"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+import re
+from typing import Any
+
+from gamesight.combat.models import (
+    CombatCompletionSpec,
+    CombatProfile,
+    CombatSquadSlot,
+    CombatTriggerRule,
+    HudIndicatorSpec,
+)
+
+_ABSTRACT_CALL = re.compile(r"^([a-zA-Z_][a-zA-Z0-9_]*)\((.*)\)$")
+
+
+def _parse_call(expr: str) -> tuple[str, list[str], dict[str, str]] | None:
+    text = expr.strip()
+    m = _ABSTRACT_CALL.match(text)
+    if not m:
+        return None
+    name = m.group(1).strip().lower()
+    raw_args = m.group(2).strip()
+    pos: list[str] = []
+    kw: dict[str, str] = {}
+    if raw_args:
+        for chunk in raw_args.split(","):
+            part = chunk.strip()
+            if not part:
+                continue
+            if "=" in part:
+                k, v = part.split("=", 1)
+                kw[k.strip().lower()] = v.strip().strip("\"'")
+            else:
+                pos.append(part.strip("\"'"))
+    return name, pos, kw
+
+
+@dataclass(frozen=True, slots=True)
+class AdapterInfo:
+    id: str
+    name: str
+    description: str
+    game_hints: tuple[str, ...] = ()
+
+    def json(self) -> dict[str, Any]:
+        return {
+            "id": self.id,
+            "name": self.name,
+            "description": self.description,
+            "game_hints": list(self.game_hints),
+        }
+
+
+class CombatAdapter:
+    """单游戏战斗适配器基类，屏蔽不同游戏的按键、大招释放方式和预设 HUD 区别。"""
+
+    info = AdapterInfo(
+        id="generic",
+        name="通用小队适配器",
+        description="支持 1~4 号位或按职能调用技能/大招，原生支持任意标准步骤与触发插轴。",
+    )
+
+    def default_indicators(self) -> list[HudIndicatorSpec]:
+        return [
+            HudIndicatorSpec(
+                id="target_alive",
+                label="战斗目标存活文字",
+                kind="ocr_text",
+                region="0.02 0.20 0.28 0.22",
+                pattern="击败|敌人",
+                check_interval_seconds=0.9,
+            ),
+            HudIndicatorSpec(
+                id="combo_ready",
+                label="连携/高亮提示色块",
+                kind="hsv_ratio",
+                region="0.60 0.72 0.16 0.18",
+                color_preset="gold",
+                threshold=0.22,
+            ),
+            HudIndicatorSpec(
+                id="low_hp",
+                label="主控低血量预警",
+                kind="hsv_ratio",
+                region="0.40 0.90 0.20 0.04",
+                color_preset="red",
+                threshold=0.20,
+            ),
+        ]
+
+    def default_squad(self) -> list[CombatSquadSlot]:
+        return [
+            CombatSquadSlot(slot=1, role="main_dps", skill_key="1", ultimate_key="1", combo_key="E", prefer_hold_ultimate=True),
+            CombatSquadSlot(slot=2, role="sub_dps", skill_key="2", ultimate_key="2", combo_key="E", prefer_hold_ultimate=True),
+            CombatSquadSlot(slot=3, role="breaker", skill_key="3", ultimate_key="3", combo_key="E", prefer_hold_ultimate=True),
+            CombatSquadSlot(slot=4, role="support", skill_key="4", ultimate_key="4", combo_key="E", prefer_hold_ultimate=True),
+        ]
+
+    def _find_slot(self, profile: CombatProfile, *, slot: int | None = None, role: str = "") -> CombatSquadSlot:
+        if slot is not None:
+            for item in profile.squad:
+                if item.slot == slot:
+                    return item
+            return CombatSquadSlot(slot=slot, skill_key=str(slot), ultimate_key=str(slot))
+        clean_role = role.strip().lower()
+        for item in profile.squad:
+            if item.role == clean_role:
+                return item
+        return profile.squad[0] if profile.squad else CombatSquadSlot(slot=1, skill_key="1", ultimate_key="1")
+
+    def resolve_step(self, expr: str, profile: CombatProfile, *, tempo: float = 1.0) -> list[str]:
+        """把高层抽象战斗动作翻译成底层原子步骤序列，非抽象步骤原样保留并按 tempo 调整延时。"""
+        parsed = _parse_call(expr)
+        if parsed is None:
+            return [expr]
+        name, pos, kw = parsed
+
+        if name in {"sleep", "hold_key"}:
+            return [self._scale_timing_step(expr, tempo)]
+
+        if name in {"cast_slot", "cast_role"}:
+            if name == "cast_slot":
+                slot_num = int(kw.get("slot") or (pos[0] if pos else "1"))
+                action_type = (kw.get("kind") or kw.get("action") or (pos[1] if len(pos) > 1 else "skill")).lower()
+                target = self._find_slot(profile, slot=slot_num)
+            else:
+                role_name = kw.get("role") or (pos[0] if pos else "main_dps")
+                action_type = (kw.get("kind") or kw.get("action") or (pos[1] if len(pos) > 1 else "skill")).lower()
+                target = self._find_slot(profile, role=role_name)
+            return self._translate_slot_action(target, action_type, tempo=tempo)
+
+        if name == "combo_link":
+            key = kw.get("key") or (pos[0] if pos else "E")
+            return [f'press_scan_codes(scan_code="{key}")', f"sleep(seconds={round(0.25 * tempo, 3)})"]
+
+        if name == "basic_attack":
+            seconds = max(0.2, float(kw.get("seconds") or (pos[0] if pos else "1.0")) * tempo)
+            return self._translate_basic_attack(seconds)
+
+        if name == "dodge":
+            key = kw.get("key") or (pos[0] if pos else "Shift")
+            return [f'press_scan_codes(scan_code="{key}")', f"sleep(seconds={round(0.25 * tempo, 3)})"]
+
+        return [expr]
+
+    def _scale_timing_step(self, expr: str, tempo: float) -> str:
+        if abs(tempo - 1.0) < 1e-3:
+            return expr
+        return re.sub(
+            r"(seconds\s*=\s*)([0-9]+(?:\.[0-9]+)?)",
+            lambda m: f"{m.group(1)}{round(float(m.group(2)) * tempo, 3)}",
+            expr,
+        )
+
+    def _translate_slot_action(self, target: CombatSquadSlot, action_type: str, *, tempo: float) -> list[str]:
+        if action_type == "ultimate":
+            key = target.ultimate_key or str(target.slot)
+            if target.prefer_hold_ultimate:
+                return [
+                    f'hold_key(scan_code="{key}", seconds={round(0.6 * tempo, 3)})',
+                    f"sleep(seconds={round(0.35 * tempo, 3)})",
+                ]
+            return [
+                f'press_scan_codes(scan_code="{key}")',
+                f"sleep(seconds={round(0.35 * tempo, 3)})",
+            ]
+        if action_type == "combo":
+            key = target.combo_key or "E"
+            return [
+                f'press_scan_codes(scan_code="{key}")',
+                f"sleep(seconds={round(0.25 * tempo, 3)})",
+            ]
+        key = target.skill_key or str(target.slot)
+        return [
+            f'press_scan_codes(scan_code="{key}")',
+            f"sleep(seconds={round(0.3 * tempo, 3)})",
+        ]
+
+    def _translate_basic_attack(self, seconds: float) -> list[str]:
+        steps: list[str] = []
+        elapsed = 0.0
+        while elapsed < seconds:
+            steps.append("input_mouse_down(button=\"left\")")
+            steps.append("sleep(seconds=0.06)")
+            steps.append("input_mouse_up(button=\"left\")")
+            steps.append("sleep(seconds=0.18)")
+            elapsed += 0.24
+        return steps
+
+
+class EndfieldCombatAdapter(CombatAdapter):
+    """《明日方舟：终末地》战斗适配器：支持 1~4 战技、E 连携技与长按 1~4 终结技。"""
+
+    info = AdapterInfo(
+        id="endfield",
+        name="终末地 (Endfield) 小队连携适配器",
+        description="针对终末地即时小队战技(1-4)、连携弹窗(E)及长按终结技优化，支持微区脱战与裂隙判定。",
+        game_hints=("game_02", "endfield"),
+    )
+
+    def default_indicators(self) -> list[HudIndicatorSpec]:
+        return [
+            HudIndicatorSpec(
+                id="target_alive",
+                label="战斗目标(击败|敌人|噩梦昭显)",
+                kind="ocr_text",
+                region="0.02 0.22 0.26 0.20",
+                pattern="击败|敌人|噩梦昭显",
+                check_interval_seconds=0.9,
+            ),
+            HudIndicatorSpec(
+                id="reward_ready",
+                label="裂隙领取奖励提示",
+                kind="ocr_text",
+                region="0.45 0.40 0.40 0.40",
+                pattern="领取奖励",
+                check_interval_seconds=0.7,
+            ),
+            HudIndicatorSpec(
+                id="combo_ready",
+                label="连携技 E 亮起色块",
+                kind="hsv_ratio",
+                region="0.72 0.56 0.14 0.16",
+                color_preset="gold",
+                threshold=0.18,
+            ),
+        ]
+
+    def build_default_profile(self, game_id: str = "game_02") -> CombatProfile:
+        return CombatProfile(
+            id="endfield_default",
+            game_id=game_id,
+            name="终末地-默认4人小队连携轴",
+            description="开怪后优先执行连携爆发循环，动态检测击败目标消失与裂隙出现提前停手",
+            enabled=True,
+            adapter="endfield",
+            tempo=1.0,
+            auto_identify_squad=False,
+            squad_scan_region="0.82 0.24 0.17 0.46",
+            squad=self.default_squad(),
+            opener_steps=[
+                'cast_slot(1, "skill")',
+                "combo_link()",
+                'cast_slot(2, "skill")',
+                "combo_link()",
+            ],
+            loop_steps=[
+                'cast_slot(1, "skill")',
+                "combo_link()",
+                'cast_slot(2, "skill")',
+                "combo_link()",
+                'cast_slot(3, "skill")',
+                'cast_slot(4, "skill")',
+                "combo_link()",
+                'cast_slot(3, "ultimate")',
+                'cast_slot(4, "ultimate")',
+                "sleep(seconds=0.9)",
+            ],
+            indicators=self.default_indicators(),
+            triggers=[
+                CombatTriggerRule(
+                    id="auto_combo_e",
+                    name="连携技亮起自动插放 E",
+                    indicator_id="combo_ready",
+                    when="active",
+                    priority=120,
+                    cooldown_seconds=1.2,
+                    steps=["combo_link()"],
+                    enabled=True,
+                )
+            ],
+            completion=CombatCompletionSpec(
+                until_indicator_id="reward_ready",
+                target_indicator_id="target_alive",
+                absent_confirmations=2,
+                min_loops=3,
+                max_loops=10,
+                max_duration_seconds=90.0,
+            ),
+        )
+
+
+class StarRailCombatAdapter(CombatAdapter):
+    """《崩坏：星穹铁道》回合制适配器：确保自动战斗开启并监测结算退出按钮。"""
+
+    info = AdapterInfo(
+        id="starrail",
+        name="星铁 (StarRail) 自动战斗适配器",
+        description="适用于回合制战斗场景，自动保持自动战斗状态并等待退出关卡或胜利结算。",
+        game_hints=("starrail",),
+    )
+
+    def default_indicators(self) -> list[HudIndicatorSpec]:
+        return [
+            HudIndicatorSpec(
+                id="stage_exit_ready",
+                label="结算退出关卡按钮",
+                kind="ocr_text",
+                region="0.25 0.80 0.28 0.16",
+                pattern="退出关卡|再来一次",
+                check_interval_seconds=1.0,
+            ),
+            HudIndicatorSpec(
+                id="auto_battle_off",
+                label="自动战斗未开启提示",
+                kind="hsv_ratio",
+                region="0.88 0.03 0.10 0.08",
+                color_preset="white",
+                threshold=0.05,
+                comparator="lte",
+            ),
+        ]
+
+
+_ADAPTERS: dict[str, CombatAdapter] = {
+    "generic": CombatAdapter(),
+    "endfield": EndfieldCombatAdapter(),
+    "starrail": StarRailCombatAdapter(),
+}
+
+
+def list_combat_adapters() -> list[dict[str, Any]]:
+    return [adapter.info.json() for adapter in _ADAPTERS.values()]
+
+
+def get_combat_adapter(adapter_id: str) -> CombatAdapter:
+    return _ADAPTERS.get((adapter_id or "").strip().lower(), _ADAPTERS["generic"])

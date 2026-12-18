@@ -179,7 +179,108 @@ type MacroStatus = {
   error: string | null;
 };
 type MacroSteps = { revision: number; steps: string[] };
-type Asset = { name: string; path: string; relative_path: string; url: string };
+type Asset = {
+  id?: string;
+  name: string;
+  path: string;
+  relative_path: string;
+  url: string;
+  category?: "ui" | "character" | "hud";
+  character_id?: string;
+  character_name?: string;
+  role?: string;
+  variant?: string;
+  tags?: string[];
+  source_size?: string;
+};
+type CharacterCatalogEntry = {
+  character_id: string;
+  character_name: string;
+  role: string;
+  primary_asset_id: string;
+  variants: string[];
+  assets: Asset[];
+};
+type HudIndicatorSpec = {
+  id: string;
+  label: string;
+  kind: "hsv_ratio" | "luma_threshold" | "template" | "ocr_text";
+  region: string;
+  color_preset: string;
+  hsv_lower?: number[];
+  hsv_upper?: number[];
+  threshold: number;
+  comparator: "gte" | "lte";
+  pattern: string;
+  check_interval_seconds: number;
+};
+type CombatTriggerRule = {
+  id: string;
+  name: string;
+  indicator_id: string;
+  when: "active" | "inactive";
+  priority: number;
+  cooldown_seconds: number;
+  steps: string[];
+  enabled: boolean;
+};
+type CombatSquadSlot = {
+  slot: number;
+  character_id: string;
+  character_name: string;
+  role: string;
+  asset_id: string;
+  skill_key: string;
+  ultimate_key: string;
+  combo_key: string;
+  basic_attack_key: string;
+  prefer_hold_ultimate: boolean;
+};
+type CombatProfile = {
+  id: string;
+  game_id: string;
+  name: string;
+  description: string;
+  enabled: boolean;
+  adapter: string;
+  tempo: number;
+  auto_identify_squad: boolean;
+  squad_scan_region: string;
+  squad: CombatSquadSlot[];
+  opener_steps: string[];
+  loop_steps: string[];
+  indicators: HudIndicatorSpec[];
+  triggers: CombatTriggerRule[];
+  completion: {
+    until_indicator_id: string;
+    target_indicator_id: string;
+    absent_confirmations: number;
+    min_loops: number;
+    max_loops: number;
+    max_duration_seconds: number;
+  };
+};
+type CombatAdapterInfo = {
+  id: string;
+  name: string;
+  description: string;
+  default_indicators: HudIndicatorSpec[];
+  default_squad: CombatSquadSlot[];
+};
+type CombatInspectResult = {
+  frame_size: string;
+  readings: Array<{
+    id: string;
+    label: string;
+    kind: string;
+    region: string;
+    active: boolean;
+    score: number;
+    threshold: number;
+    detail: string;
+  }>;
+  preview_data_url: string;
+};
 type HudSettings = {
   width: number;
   height: number;
@@ -482,6 +583,18 @@ const stepTemplates = [
     category: "流程控制",
     hint: "🔄 嵌套调用子脚本",
     fields: [["script_id", "目标子脚本", "选择要调用的原子脚本"], ["on_failure", "失败处理策略", "abort"]],
+  },
+  {
+    id: "run_combat",
+    category: "流程控制",
+    hint: "⚔️ 执行单游戏战斗配队轴",
+    fields: [
+      ["profile", "战斗配队档案", "选择或输入战斗档案 ID，例如 endfield_default"],
+      ["adapter", "适配器覆盖(可选)", "留空使用档案设置；generic / endfield / starrail"],
+      ["timeout_seconds", "超时秒数(可选)", "留空使用档案默认（通常 90s）"],
+      ["tempo", "节奏倍率(可选)", "1.0 (0.8更快 / 1.2更稳)"],
+      ["on_failure", "失败处理策略", "abort"],
+    ],
   },
   {
     id: "loop",
@@ -937,6 +1050,205 @@ export default function App() {
   const [systemStatus, setSystemStatus] = useState<SystemUpdateStatus | null>(null);
   const [systemBusy, setSystemBusy] = useState<"checking" | "applying" | "restarting" | null>(null);
   const [restartingWaitText, setRestartingWaitText] = useState<string>("");
+  const [assetCategoryFilter, setAssetCategoryFilter] = useState<string>("all");
+  const [uploadCategory, setUploadCategory] = useState<"ui" | "character" | "hud">("ui");
+  const [uploadCharName, setUploadCharName] = useState<string>("");
+  const [uploadCharRole, setUploadCharRole] = useState<string>("main_dps");
+  const [uploadCharVariant, setUploadCharVariant] = useState<string>("avatar");
+  const [editingAsset, setEditingAsset] = useState<Asset | null>(null);
+  const [characters, setCharacters] = useState<CharacterCatalogEntry[]>([]);
+  const [charIdentifyResult, setCharIdentifyResult] = useState<{
+    frame_size: string;
+    squad_ids: string[];
+    matched: Array<{ character_id: string; character_name: string; role: string; slot?: number; confidence: number }>;
+  } | null>(null);
+  const [combatAdapters, setCombatAdapters] = useState<CombatAdapterInfo[]>([]);
+  const [combatProfiles, setCombatProfiles] = useState<CombatProfile[]>([]);
+  const [combatProfile, setCombatProfile] = useState<CombatProfile | null>(null);
+  const [combatInspect, setCombatInspect] = useState<CombatInspectResult | null>(null);
+  const [combatBusy, setCombatBusy] = useState<boolean>(false);
+
+  const blankCombatProfile = (gid: string, adapterId = "generic"): CombatProfile => {
+    const adapter = combatAdapters.find((a) => a.id === adapterId) || combatAdapters[0];
+    return {
+      id: `${gid || "game"}_combat_01`,
+      game_id: gid,
+      name: "新配队战斗轴",
+      description: "",
+      enabled: true,
+      adapter: adapterId,
+      tempo: 1.0,
+      auto_identify_squad: false,
+      squad_scan_region: "",
+      squad: adapter?.default_squad?.length
+        ? adapter.default_squad.map((s) => ({ ...s }))
+        : [
+            { slot: 1, character_id: "", character_name: "", role: "main_dps", asset_id: "", skill_key: "1", ultimate_key: "1", combo_key: "E", basic_attack_key: "mouse_left", prefer_hold_ultimate: true },
+            { slot: 2, character_id: "", character_name: "", role: "sub_dps", asset_id: "", skill_key: "2", ultimate_key: "2", combo_key: "E", basic_attack_key: "mouse_left", prefer_hold_ultimate: true },
+            { slot: 3, character_id: "", character_name: "", role: "breaker", asset_id: "", skill_key: "3", ultimate_key: "3", combo_key: "E", basic_attack_key: "mouse_left", prefer_hold_ultimate: true },
+            { slot: 4, character_id: "", character_name: "", role: "support", asset_id: "", skill_key: "4", ultimate_key: "4", combo_key: "E", basic_attack_key: "mouse_left", prefer_hold_ultimate: true },
+          ],
+      opener_steps: ['cast_slot(1, "skill")', "combo_link()"],
+      loop_steps: ['cast_slot(1, "skill")', "combo_link()", 'cast_slot(2, "skill")', "combo_link()", "basic_attack(1.0)"],
+      indicators: adapter?.default_indicators ? adapter.default_indicators.map((i) => ({ ...i })) : [],
+      triggers: [],
+      completion: {
+        until_indicator_id: "",
+        target_indicator_id: "target_alive",
+        absent_confirmations: 2,
+        min_loops: 1,
+        max_loops: 10,
+        max_duration_seconds: 90,
+      },
+    };
+  };
+
+  const loadCombatWorkspace = async (gid: string) => {
+    if (!gid) return;
+    try {
+      const [adRes, profRes, charRes] = await Promise.all([
+        api<{ adapters: CombatAdapterInfo[] }>("/api/combat/adapters"),
+        api<{ profiles: CombatProfile[] }>(`/api/games/${encodeURIComponent(gid)}/combat-profiles`),
+        api<{ characters: CharacterCatalogEntry[] }>(`/api/games/${encodeURIComponent(gid)}/characters`),
+      ]);
+      setCombatAdapters(adRes.adapters || []);
+      setCombatProfiles(profRes.profiles || []);
+      setCharacters(charRes.characters || []);
+      setCombatProfile((prev) => {
+        if (prev && prev.game_id === gid) {
+          const updated = (profRes.profiles || []).find((p) => p.id === prev.id);
+          if (updated) return updated;
+        }
+        return profRes.profiles?.[0] || null;
+      });
+      setCombatInspect(null);
+    } catch {}
+  };
+
+  const saveCombatProfile = async () => {
+    if (!combatProfile || !game.id) return;
+    setCombatBusy(true);
+    try {
+      const res = await api<{ profile: CombatProfile }>(`/api/games/${encodeURIComponent(game.id)}/combat-profiles`, {
+        method: "PUT",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(combatProfile),
+      });
+      await loadCombatWorkspace(game.id);
+      setCombatProfile(res.profile);
+      showToast("战斗轴档案已保存", "success", `${res.profile.name} (${res.profile.id})`);
+      setNote(`已保存战斗配队轴「${res.profile.name}」。`);
+    } catch (error) {
+      const msg = error instanceof Error ? error.message : "保存战斗档案失败";
+      showToast("保存失败", "error", msg);
+    } finally {
+      setCombatBusy(false);
+    }
+  };
+
+  const deleteCombatProfile = async (profileId: string) => {
+    if (!game.id || !window.confirm(`确认删除战斗档案「${profileId}」？`)) return;
+    setCombatBusy(true);
+    try {
+      await api(`/api/games/${encodeURIComponent(game.id)}/combat-profiles/${encodeURIComponent(profileId)}`, { method: "DELETE" });
+      setCombatProfile(null);
+      await loadCombatWorkspace(game.id);
+      showToast("已删除战斗档案", "info", profileId);
+    } catch (error) {
+      showToast("删除失败", "error", error instanceof Error ? error.message : "未知错误");
+    } finally {
+      setCombatBusy(false);
+    }
+  };
+
+  const inspectCombatFrame = async () => {
+    if (!combatProfile || !game.id) return;
+    setCombatBusy(true);
+    try {
+      await saveCombatProfile();
+      const res = await api<CombatInspectResult>(
+        `/api/games/${encodeURIComponent(game.id)}/combat-profiles/${encodeURIComponent(combatProfile.id)}/inspect-frame`,
+        { method: "POST" },
+      );
+      setCombatInspect(res);
+      showToast("HUD 感知测试完成", "success", `共检测 ${res.readings.length} 个指标 (${res.frame_size})`);
+    } catch (error) {
+      showToast("感知测试失败", "error", error instanceof Error ? error.message : "请先绑定捕获窗口");
+    } finally {
+      setCombatBusy(false);
+    }
+  };
+
+  const importMacroToCombatLoop = async () => {
+    if (!combatProfile) return;
+    setCombatBusy(true);
+    try {
+      const res = await api<{ source_count: number; combat_steps: string[] }>("/api/combat/quantize-macro", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ quantize_grid: 0.05 }),
+      });
+      if (!res.combat_steps.length) {
+        showToast("暂无可用宏录制数据", "warn", "请先在【脚本】页用 Alt+F9 录制一遍战斗操作。");
+        return;
+      }
+      setCombatProfile({ ...combatProfile, loop_steps: res.combat_steps });
+      showToast("已转换宏录制为战斗轴", "success", `提取 ${res.combat_steps.length} 条循环步骤`);
+    } catch (error) {
+      showToast("宏转换失败", "error", error instanceof Error ? error.message : "失败");
+    } finally {
+      setCombatBusy(false);
+    }
+  };
+
+  const identifyCharactersNow = async (gid: string) => {
+    if (!gid) return;
+    try {
+      const res = await api<{
+        frame_size: string;
+        squad_ids: string[];
+        matched: Array<{ character_id: string; character_name: string; role: string; slot?: number; confidence: number }>;
+      }>(`/api/games/${encodeURIComponent(gid)}/characters/identify`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ threshold: 0.78 }),
+      });
+      setCharIdentifyResult(res);
+      if (res.matched.length) {
+        showToast("识别到人物角色", "success", res.matched.map((m) => m.character_name).join(" / "));
+      } else {
+        showToast("未匹配到人物素材", "info", "请先在素材库把角色头像归类到「人物识别」。");
+      }
+    } catch (error) {
+      showToast("人物识别失败", "error", error instanceof Error ? error.message : "请先绑定捕获窗口");
+    }
+  };
+
+  const saveAssetClassification = async () => {
+    if (!editingAsset || !assetGameId) return;
+    const targetId = editingAsset.id || editingAsset.path.replace(/^asset:\/\//, "");
+    try {
+      await api(`/api/games/${encodeURIComponent(assetGameId)}/assets/${encodeURIComponent(targetId)}`, {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          category: editingAsset.category || "ui",
+          name: editingAsset.name,
+          character_id: editingAsset.character_id || "",
+          character_name: editingAsset.character_name || "",
+          role: editingAsset.role || "",
+          variant: editingAsset.variant || "",
+          move_to_category_dir: true,
+        }),
+      });
+      setEditingAsset(null);
+      await loadAssets(assetGameId);
+      await loadCombatWorkspace(assetGameId);
+      showToast("素材分类已整理更新", "success");
+    } catch (error) {
+      showToast("更新素材属性失败", "error", error instanceof Error ? error.message : "未知错误");
+    }
+  };
 
   const fetchSystemUpdates = async (fetchRemote = false) => {
     if (fetchRemote) setSystemBusy("checking");
@@ -1492,6 +1804,7 @@ export default function App() {
     } catch {}
     window.scrollTo({ top: 0, left: 0, behavior: "instant" });
     if (targetView === "设置" && !assetGameId && games[0]) void loadAssets(games[0].id);
+    if (targetView === "游戏" && game.id) void loadCombatWorkspace(game.id);
     if (targetView === "设置" || targetView === "进程") void fetchVddStatus();
     if (targetView === "设置") void fetchSystemUpdates(false);
     if (targetView === "概览" || targetView === "游戏" || targetView === "进程") void fetchGameProcesses();
@@ -1798,7 +2111,14 @@ export default function App() {
 
   const selectGame = (item: Game) => {
     setGame(item);
-    if (item?.id) void loadAssets(item.id);
+    setCombatInspect(null);
+    if (item?.id) {
+      void loadAssets(item.id);
+      void loadCombatWorkspace(item.id);
+    } else {
+      setCombatProfiles([]);
+      setCombatProfile(null);
+    }
     try {
       localStorage.setItem("gamesight_active_game_id", item.id);
     } catch {}
@@ -1871,7 +2191,10 @@ export default function App() {
 
       const savedGameId = localStorage.getItem("gamesight_active_game_id");
       const matchedGame = (savedGameId && gs.games.find((g) => g.id === savedGameId)) || gs.games[0];
-      if (matchedGame) setGame(matchedGame);
+      if (matchedGame) {
+        setGame(matchedGame);
+        void loadCombatWorkspace(matchedGame.id);
+      }
 
       const savedScriptId = localStorage.getItem("gamesight_active_script_id");
       const matchedScript = (savedScriptId && parsedScripts.find((s) => s.id === savedScriptId)) || parsedScripts[0];
@@ -2355,8 +2678,15 @@ export default function App() {
     if (!gameId) return;
     setAssetLoading(true);
     try {
-      const result = await api<{ game_id: string; assets: Asset[] }>(`/api/games/${encodeURIComponent(gameId)}/assets`);
+      const [result, charRes] = await Promise.all([
+        api<{ game_id: string; assets: Asset[] }>(`/api/games/${encodeURIComponent(gameId)}/assets`),
+        api<{ game_id: string; characters: CharacterCatalogEntry[] }>(`/api/games/${encodeURIComponent(gameId)}/characters`).catch(() => ({
+          game_id: gameId,
+          characters: [],
+        })),
+      ]);
       setAssets(result.assets);
+      setCharacters(charRes.characters || []);
       setAssetGameId(result.game_id);
     } catch {
       setAssets([]);
@@ -2396,6 +2726,12 @@ export default function App() {
     }
     const form = new FormData();
     form.append("file", file);
+    form.append("category", uploadCategory);
+    if (uploadCategory === "character") {
+      if (uploadCharName.trim()) form.append("character_name", uploadCharName.trim());
+      if (uploadCharRole) form.append("role", uploadCharRole);
+      if (uploadCharVariant) form.append("variant", uploadCharVariant);
+    }
     if (source) {
       // 记下裁剪时的画面分辨率和位置，窗口大小变了以后找图会按比例缩放
       form.append("source_width", String(source.width));
@@ -3081,6 +3417,7 @@ export default function App() {
                 </button>
               ))}
             </section>
+            <div className="game-right-col">
             <form className="editor" onSubmit={saveGame}>
               <div className="editor-title">
                 <div className="panel-actions">
@@ -3280,6 +3617,281 @@ export default function App() {
                 <button type="submit">保存配置</button>
               </footer>
             </form>
+            {game.id && (
+              <section className="combat-panel">
+                <div className="asset-library-heading">
+                  <div>
+                    <small>COMBAT ARCHITECTURE &amp; SQUAD ROTATION</small>
+                    <h2>⚔️ 战斗系统与配队轴（{game.name || game.id}）</h2>
+                  </div>
+                  <div className="combat-head-actions">
+                    <select
+                      aria-label="选择战斗档案"
+                      value={combatProfile?.id || ""}
+                      onChange={(e) => {
+                        const chosen = combatProfiles.find((p) => p.id === e.target.value) || null;
+                        setCombatProfile(chosen);
+                        setCombatInspect(null);
+                      }}
+                    >
+                      <option value="">选择配队战斗档案...</option>
+                      {combatProfiles.map((p) => (
+                        <option key={p.id} value={p.id}>
+                          {p.name} ({p.id})
+                        </option>
+                      ))}
+                    </select>
+                    <button
+                      type="button"
+                      className="secondary"
+                      onClick={() => {
+                        const defaultAdapter = game.id === "game_02" ? "endfield" : game.id === "starrail" ? "starrail" : "generic";
+                        setCombatProfile(blankCombatProfile(game.id, defaultAdapter));
+                        setCombatInspect(null);
+                      }}
+                    >
+                      ＋ 新建战斗轴
+                    </button>
+                    <button type="button" className="secondary" onClick={() => void loadCombatWorkspace(game.id)}>
+                      刷新
+                    </button>
+                  </div>
+                </div>
+                {!combatProfile ? (
+                  <p className="asset-empty">
+                    当前游戏尚未选中或配置战斗档案。可点击「＋ 新建战斗轴」，即可配合人物识别素材与 HUD 微区感知器构建可复用的配队循环轴。
+                  </p>
+                ) : (
+                  <div className="combat-editor-body">
+                    <div className="form-grid">
+                      <label>
+                        档案 ID
+                        <input
+                          value={combatProfile.id}
+                          onChange={(e) => setCombatProfile({ ...combatProfile, id: e.target.value })}
+                          placeholder="例如 endfield_fire_team"
+                        />
+                      </label>
+                      <label>
+                        配队轴名称
+                        <input
+                          value={combatProfile.name}
+                          onChange={(e) => setCombatProfile({ ...combatProfile, name: e.target.value })}
+                        />
+                      </label>
+                      <label>
+                        单游戏战斗适配器
+                        <select
+                          value={combatProfile.adapter}
+                          onChange={(e) => setCombatProfile({ ...combatProfile, adapter: e.target.value })}
+                        >
+                          {combatAdapters.map((ad) => (
+                            <option key={ad.id} value={ad.id}>
+                              {ad.name}
+                            </option>
+                          ))}
+                        </select>
+                      </label>
+                      <label>
+                        节奏倍率（tempo）
+                        <input
+                          type="number"
+                          step="0.05"
+                          min="0.4"
+                          max="3.0"
+                          value={combatProfile.tempo}
+                          onChange={(e) => setCombatProfile({ ...combatProfile, tempo: Number(e.target.value) || 1.0 })}
+                        />
+                      </label>
+                      <label>
+                        进战自动识别人物配队
+                        <select
+                          value={combatProfile.auto_identify_squad ? "true" : "false"}
+                          onChange={(e) => setCombatProfile({ ...combatProfile, auto_identify_squad: e.target.value === "true" })}
+                        >
+                          <option value="false">关闭（使用下方固定槽位）</option>
+                          <option value="true">开启（用人物头像库自动校正槽位）</option>
+                        </select>
+                      </label>
+                      <label>
+                        人物识别区（比例）
+                        <input
+                          value={combatProfile.squad_scan_region}
+                          onChange={(e) => setCombatProfile({ ...combatProfile, squad_scan_region: e.target.value })}
+                          placeholder="例如 0.82 0.24 0.17 0.46；留空扫描全屏"
+                        />
+                      </label>
+                    </div>
+
+                    <div className="combat-squad-section">
+                      <div className="combat-subhead">
+                        <strong>🧑‍🤝‍🧑 配队槽位配置（1~4 号位，已录入 {characters.length} 位人物识别素材）</strong>
+                        <button type="button" className="secondary" onClick={() => void identifyCharactersNow(game.id)}>
+                          🔍 识别当前画面人物
+                        </button>
+                      </div>
+                      <div className="combat-squad-grid">
+                        {combatProfile.squad.map((slotItem, sIdx) => (
+                          <div className="combat-slot-card" key={slotItem.slot}>
+                            <div className="combat-slot-title">#{slotItem.slot} 号位</div>
+                            <select
+                              aria-label={`${slotItem.slot}号位人物`}
+                              value={slotItem.character_id}
+                              onChange={(e) => {
+                                const cid = e.target.value;
+                                const ch = characters.find((c) => c.character_id === cid);
+                                const next = [...combatProfile.squad];
+                                next[sIdx] = {
+                                  ...slotItem,
+                                  character_id: cid,
+                                  character_name: ch?.character_name || "",
+                                  asset_id: ch?.primary_asset_id || "",
+                                  role: ch?.role || slotItem.role,
+                                };
+                                setCombatProfile({ ...combatProfile, squad: next });
+                              }}
+                            >
+                              <option value="">未绑定人物素材</option>
+                              {characters.map((ch) => (
+                                <option key={ch.character_id} value={ch.character_id}>
+                                  {ch.character_name} ({ch.character_id})
+                                </option>
+                              ))}
+                            </select>
+                            <select
+                              aria-label={`${slotItem.slot}号位职能`}
+                              value={slotItem.role}
+                              onChange={(e) => {
+                                const next = [...combatProfile.squad];
+                                next[sIdx] = { ...slotItem, role: e.target.value };
+                                setCombatProfile({ ...combatProfile, squad: next });
+                              }}
+                            >
+                              <option value="main_dps">主C (main_dps)</option>
+                              <option value="sub_dps">副C (sub_dps)</option>
+                              <option value="breaker">破韧 (breaker)</option>
+                              <option value="support">辅助生存 (support)</option>
+                            </select>
+                            <div className="combat-slot-keys">
+                              <input
+                                value={slotItem.skill_key}
+                                onChange={(e) => {
+                                  const next = [...combatProfile.squad];
+                                  next[sIdx] = { ...slotItem, skill_key: e.target.value };
+                                  setCombatProfile({ ...combatProfile, squad: next });
+                                }}
+                                title="战技键"
+                                placeholder="战技"
+                              />
+                              <input
+                                value={slotItem.combo_key}
+                                onChange={(e) => {
+                                  const next = [...combatProfile.squad];
+                                  next[sIdx] = { ...slotItem, combo_key: e.target.value };
+                                  setCombatProfile({ ...combatProfile, squad: next });
+                                }}
+                                title="连携键"
+                                placeholder="连携"
+                              />
+                              <label className="combat-hold-check">
+                                <input
+                                  type="checkbox"
+                                  checked={slotItem.prefer_hold_ultimate}
+                                  onChange={(e) => {
+                                    const next = [...combatProfile.squad];
+                                    next[sIdx] = { ...slotItem, prefer_hold_ultimate: e.target.checked };
+                                    setCombatProfile({ ...combatProfile, squad: next });
+                                  }}
+                                />
+                                长按大招
+                              </label>
+                            </div>
+                          </div>
+                        ))}
+                      </div>
+                    </div>
+
+                    <div className="combat-rotations-grid">
+                      <label>
+                        起手轴 opener（每行一条：如 cast_slot(1, "skill")）
+                        <textarea
+                          rows={5}
+                          value={combatProfile.opener_steps.join("\n")}
+                          onChange={(e) =>
+                            setCombatProfile({
+                              ...combatProfile,
+                              opener_steps: e.target.value.split(/\r?\n/).map((s) => s.trim()).filter(Boolean),
+                            })
+                          }
+                        />
+                      </label>
+                      <label>
+                        主循环轴 loop（支持 cast_role / combo_link / basic_attack）
+                        <textarea
+                          rows={5}
+                          value={combatProfile.loop_steps.join("\n")}
+                          onChange={(e) =>
+                            setCombatProfile({
+                              ...combatProfile,
+                              loop_steps: e.target.value.split(/\r?\n/).map((s) => s.trim()).filter(Boolean),
+                            })
+                          }
+                        />
+                      </label>
+                    </div>
+
+                    <div className="combat-indicators-summary">
+                      <strong>📡 HUD 微区感知指标（{combatProfile.indicators.length} 项） · 插轴规则（{combatProfile.triggers.length} 条）</strong>
+                      <div className="combat-ind-chips">
+                        {combatProfile.indicators.map((ind) => (
+                          <span className="combat-ind-chip" key={ind.id}>
+                            <b>{ind.label || ind.id}</b>
+                            <small>{ind.kind} · {ind.region}</small>
+                          </span>
+                        ))}
+                      </div>
+                    </div>
+
+                    <div className="combat-footer-actions">
+                      <button type="button" className="secondary" disabled={combatBusy} onClick={() => void importMacroToCombatLoop()}>
+                        🎙️ 从宏录制导入循环轴
+                      </button>
+                      <button type="button" className="secondary" disabled={combatBusy} onClick={() => void inspectCombatFrame()}>
+                        📡 抓帧测试 HUD 指标
+                      </button>
+                      <button
+                        type="button"
+                        className="secondary danger"
+                        disabled={combatBusy}
+                        onClick={() => void deleteCombatProfile(combatProfile.id)}
+                      >
+                        删除档案
+                      </button>
+                      <button type="button" disabled={combatBusy} onClick={() => void saveCombatProfile()}>
+                        {combatBusy ? "处理中..." : "💾 保存战斗轴档案"}
+                      </button>
+                    </div>
+
+                    {combatInspect && (
+                      <div className="combat-inspect-box">
+                        <div className="combat-inspect-readings">
+                          {combatInspect.readings.map((r) => (
+                            <div className={`combat-reading-item ${r.active ? "on" : ""}`} key={r.id}>
+                              <b>{r.label}</b>
+                              <span>{r.active ? "TRIGGERED" : "idle"} · score={r.score.toFixed(3)} ({r.detail})</span>
+                            </div>
+                          ))}
+                        </div>
+                        {combatInspect.preview_data_url && (
+                          <img src={combatInspect.preview_data_url} alt="HUD 指标标注预览" />
+                        )}
+                      </div>
+                    )}
+                  </div>
+                )}
+              </section>
+            )}
+            </div>
           </div>
         )}
 
@@ -3832,6 +4444,34 @@ export default function App() {
                                         {testingTemplateIndex === index ? "测试中..." : "🔍 测试匹配"}
                                       </button>
                                     </div>
+                                  </label>
+                                );
+                              }
+                              if (step.kind === "run_combat" && key === "profile") {
+                                return (
+                                  <label key={key}>
+                                    <span>{label}</span>
+                                    <select
+                                      value={step.params[key] || ""}
+                                      onChange={(event) =>
+                                        setScript({
+                                          ...script,
+                                          steps: script.steps.map((item, i) =>
+                                            i === index ? { ...item, params: { ...item.params, [key]: event.target.value } } : item
+                                          ),
+                                        })
+                                      }
+                                    >
+                                      <option value="">选择战斗配队档案...</option>
+                                      {combatProfiles.map((p) => (
+                                        <option key={p.id} value={p.id}>
+                                          {p.name} ({p.id})
+                                        </option>
+                                      ))}
+                                      {step.params[key] && !combatProfiles.some((p) => p.id === step.params[key]) && (
+                                        <option value={step.params[key]}>{step.params[key]}</option>
+                                      )}
+                                    </select>
                                   </label>
                                 );
                               }
@@ -4968,15 +5608,69 @@ export default function App() {
             </section>
             <section className="tool-card asset-library">
               <div className="asset-library-heading">
-                <div><small>MATERIAL LIBRARY</small><h2>图像素材</h2></div>
-                <span>{assets.length} 个素材</span>
+                <div><small>MATERIAL LIBRARY &amp; CHARACTER ASSETS</small><h2>图像素材与人物识别库</h2></div>
+                <span>{assets.length} 个素材 · {characters.length} 位人物</span>
               </div>
-              <p>从自动化工作区读取游戏素材。上传后脚本只保存 asset:// 逻辑引用，不再依赖磁盘路径。</p>
+              <p>从自动化工作区读取游戏素材。支持将素材归类整理为界面图标、人物识别图（avatar/portrait）与 HUD 状态图标，脚本与配队通过 asset:// 引用。</p>
+              <div className="asset-category-tabs">
+                {[
+                  { id: "all", label: `全部 (${assets.length})` },
+                  { id: "ui", label: `🧩 界面图标 (${assets.filter((a) => (a.category || "ui") === "ui").length})` },
+                  { id: "character", label: `🧑 人物识别 (${assets.filter((a) => a.category === "character").length})` },
+                  { id: "hud", label: `📊 HUD 状态 (${assets.filter((a) => a.category === "hud").length})` },
+                ].map((tab) => (
+                  <button
+                    type="button"
+                    key={tab.id}
+                    className={assetCategoryFilter === tab.id ? "" : "secondary"}
+                    onClick={() => setAssetCategoryFilter(tab.id)}
+                  >
+                    {tab.label}
+                  </button>
+                ))}
+                <button
+                  type="button"
+                  className="secondary"
+                  disabled={!assetGameId || !selected}
+                  onClick={() => void identifyCharactersNow(assetGameId)}
+                  title={!selected ? "请先在【进程】页选择捕获窗口" : "在当前画面匹配已录入的人物素材"}
+                >
+                  🔍 测试画面人物识别
+                </button>
+              </div>
               <div className="asset-library-actions">
                 <select aria-label="选择素材库游戏" value={assetGameId} onChange={(event) => void loadAssets(event.target.value)}>
                   <option value="">选择游戏素材库</option>
                   {games.map((item) => <option value={item.id} key={item.id}>{item.name}</option>)}
                 </select>
+                <select aria-label="新素材归类" value={uploadCategory} onChange={(e) => setUploadCategory(e.target.value as "ui" | "character" | "hud")}>
+                  <option value="ui">上传为：界面图标 (ui)</option>
+                  <option value="character">上传为：人物识别 (character)</option>
+                  <option value="hud">上传为：HUD 状态 (hud)</option>
+                </select>
+                {uploadCategory === "character" && (
+                  <>
+                    <input
+                      aria-label="人物名称"
+                      value={uploadCharName}
+                      onChange={(e) => setUploadCharName(e.target.value)}
+                      placeholder="角色名（如 陈千语）"
+                    />
+                    <select aria-label="人物定位" value={uploadCharRole} onChange={(e) => setUploadCharRole(e.target.value)}>
+                      <option value="main_dps">定位：主C</option>
+                      <option value="sub_dps">定位：副C</option>
+                      <option value="breaker">定位：破韧</option>
+                      <option value="support">定位：辅助</option>
+                    </select>
+                    <select aria-label="素材部位" value={uploadCharVariant} onChange={(e) => setUploadCharVariant(e.target.value)}>
+                      <option value="avatar">部位：小头像</option>
+                      <option value="portrait">部位：立绘</option>
+                      <option value="skill">部位：战技</option>
+                      <option value="ultimate">部位：终结技</option>
+                      <option value="nameplate">部位：名称牌</option>
+                    </select>
+                  </>
+                )}
                 <button
                   type="button"
                   className="secondary upload-btn"
@@ -5016,14 +5710,80 @@ export default function App() {
                   刷新
                 </button>
               </div>
+              {charIdentifyResult && (
+                <div className="char-identify-result">
+                  <strong>人物识别结果（{charIdentifyResult.frame_size}）：</strong>
+                  {charIdentifyResult.matched.length
+                    ? charIdentifyResult.matched.map((m) => `#${m.slot || "?"} ${m.character_name} (${(m.confidence * 100).toFixed(1)}%)`).join(" · ")
+                    : "未识别到已录入人物头像"}
+                </div>
+              )}
+              {editingAsset && (
+                <div className="asset-organize-bar">
+                  <strong>整理素材：{editingAsset.name}</strong>
+                  <select
+                    value={editingAsset.category || "ui"}
+                    onChange={(e) => setEditingAsset({ ...editingAsset, category: e.target.value as "ui" | "character" | "hud" })}
+                  >
+                    <option value="ui">界面图标 (ui)</option>
+                    <option value="character">人物识别 (character)</option>
+                    <option value="hud">HUD 状态 (hud)</option>
+                  </select>
+                  {editingAsset.category === "character" && (
+                    <>
+                      <input
+                        value={editingAsset.character_name || ""}
+                        onChange={(e) => setEditingAsset({ ...editingAsset, character_name: e.target.value })}
+                        placeholder="角色名称（如 佩丽卡）"
+                      />
+                      <select
+                        value={editingAsset.role || "main_dps"}
+                        onChange={(e) => setEditingAsset({ ...editingAsset, role: e.target.value })}
+                      >
+                        <option value="main_dps">主C</option>
+                        <option value="sub_dps">副C</option>
+                        <option value="breaker">破韧</option>
+                        <option value="support">辅助</option>
+                      </select>
+                      <select
+                        value={editingAsset.variant || "avatar"}
+                        onChange={(e) => setEditingAsset({ ...editingAsset, variant: e.target.value })}
+                      >
+                        <option value="avatar">头像</option>
+                        <option value="portrait">立绘</option>
+                        <option value="skill">战技</option>
+                        <option value="ultimate">终结技</option>
+                        <option value="nameplate">名称牌</option>
+                      </select>
+                    </>
+                  )}
+                  <button type="button" onClick={() => void saveAssetClassification()}>保存并归档</button>
+                  <button type="button" className="secondary" onClick={() => setEditingAsset(null)}>取消</button>
+                </div>
+              )}
               <div className="asset-grid" aria-live="polite">
-                {assetLoading ? <p className="asset-empty">正在读取素材…</p> : assets.length ? assets.map((asset) => (
-                  <article className="asset-card" key={asset.path}>
-                    <img src={asset.url} alt={asset.name} />
-                    <div><b title={asset.relative_path}>{asset.name}</b><small>{asset.relative_path}</small></div>
-                    <button type="button" className="asset-delete" onClick={() => void deleteAsset(asset)}>删除</button>
-                  </article>
-                )) : <p className="asset-empty">{assetGameId ? "素材目录暂无图片，可上传 PNG、JPG、BMP 或 WEBP。" : "选择一个游戏以读取其素材目录。"}</p>}
+                {assetLoading ? <p className="asset-empty">正在读取素材…</p> : (() => {
+                  const filteredAssets = assets.filter((a) => assetCategoryFilter === "all" || (a.category || "ui") === assetCategoryFilter);
+                  return filteredAssets.length ? filteredAssets.map((asset) => (
+                    <article className="asset-card" key={asset.path}>
+                      <img src={asset.url} alt={asset.name} />
+                      <div>
+                        <b title={asset.relative_path}>{asset.name}</b>
+                        <small>{asset.relative_path}</small>
+                        <div className="asset-meta-tags">
+                          <span className={`asset-cat-pill cat-${asset.category || "ui"}`}>
+                            {asset.category === "character" ? "人物" : asset.category === "hud" ? "HUD" : "UI"}
+                          </span>
+                          {asset.character_name && <span className="asset-char-pill">{asset.character_name}</span>}
+                        </div>
+                      </div>
+                      <div className="asset-card-btns">
+                        <button type="button" className="secondary asset-org-btn" onClick={() => setEditingAsset({ ...asset })}>归类</button>
+                        <button type="button" className="asset-delete" onClick={() => void deleteAsset(asset)}>删除</button>
+                      </div>
+                    </article>
+                  )) : <p className="asset-empty">{assetGameId ? "当前分类下暂无素材。" : "选择一个游戏以读取其素材目录。"}</p>;
+                })()}
               </div>
             </section>
             <section className="tool-card vdd-card">

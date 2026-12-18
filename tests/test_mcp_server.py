@@ -152,6 +152,12 @@ def test_only_execution_tools_are_registered() -> None:
         "ask_user",
         "get_user_answer",
         "cancel_user_prompt",
+        "organize_asset",
+        "list_characters",
+        "identify_characters",
+        "list_combat_profiles",
+        "save_combat_profile",
+        "inspect_combat_perception",
     }
 
 

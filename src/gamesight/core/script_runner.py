@@ -2306,6 +2306,69 @@ class ScriptRunner:
             log_service.info("SCRIPT", f"====== [嵌套执行] 子脚本「{target_script.name}」执行完成 ======")
             return True
 
+        elif kind == "run_combat":
+            from gamesight.combat import CombatEngine, CombatProfileRegistry
+            from gamesight.storage import app_paths as default_app_paths
+
+            profile_id = params.get("profile", params.get("profile_id", params.get("id", ""))).strip()
+            if not profile_id:
+                raise ValueError("run_combat 动作缺少必需参数 profile")
+            game_id = getattr(game, "id", "") if game else params.get("game_id", "").strip()
+            if not game_id:
+                raise ValueError("run_combat 需要关联游戏档案或传入 game_id")
+            paths = self._profile_registry.paths if self._profile_registry else default_app_paths
+            combat_reg = CombatProfileRegistry(paths=paths)
+            if game_id in {"game_02", "endfield"} and profile_id == "endfield_default":
+                combat_reg.ensure_endfield_default(game_id)
+            profile = combat_reg.get(game_id, profile_id)
+            if profile is None:
+                raise FileNotFoundError(f"未找到战斗配队档案: {game_id}/{profile_id}")
+
+            raw_timeout = params.get("timeout_seconds", params.get("timeout", "")).strip()
+            timeout_override = float(raw_timeout) if raw_timeout else None
+            raw_tempo = params.get("tempo", "").strip()
+            tempo_override = float(raw_tempo) if raw_tempo else None
+            adapter_override = params.get("adapter", "").strip()
+
+            class _CombatAborted(Exception):
+                pass
+
+            def _control_check() -> None:
+                if evt.is_set() or not self._wait_if_paused(evt):
+                    raise _CombatAborted()
+
+            def _grab_frame():
+                try:
+                    frame, _hwnd, _origin = self._latest_match_frame()
+                    return frame
+                except Exception:
+                    return None
+
+            def _exec_atomic(expr: str) -> bool:
+                ok = self.execute_step(expr, game=game, stop_event=evt, depth=depth + 1, max_depth=max_depth)
+                if not ok:
+                    raise _CombatAborted()
+                return True
+
+            engine = CombatEngine(
+                paths=paths,
+                frame_provider=_grab_frame,
+                step_executor=_exec_atomic,
+                control_check=_control_check,
+                ocr_lang=getattr(game, "ocr_lang", "") if game else "",
+            )
+            log_service.info("SCRIPT", f"⚔️ 启动战斗轴档案「{profile.name}」(adapter={adapter_override or profile.adapter})")
+            try:
+                engine.run(
+                    profile,
+                    adapter_override=adapter_override,
+                    timeout_seconds=timeout_override,
+                    tempo_override=tempo_override,
+                )
+                return True
+            except _CombatAborted:
+                return False
+
         elif kind == "loop":
             target_id = params.get("script_id", params.get("id", "")).strip()
             count = max(1, int(params.get("count", "1")))

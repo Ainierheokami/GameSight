@@ -86,6 +86,7 @@ def test_asset_library_lists_serves_uploads_and_deletes_game_images(tmp_path) ->
                 "path": "asset://button",
                 "relative_path": "files/button.PNG",
                 "url": "/api/games/demo/assets/files/button.PNG",
+                "category": "ui",
             }
         ]
         assert client.get("/api/games/demo/assets/files/button.PNG").content == b"first-image"

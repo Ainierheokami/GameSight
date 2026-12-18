@@ -1,0 +1,143 @@
+{
+  "schema_version": 2,
+  "id": "endfield_default",
+  "game_id": "game_02",
+  "name": "终末地-默认4人小队连携轴",
+  "description": "开怪后优先执行连携爆发循环，动态检测击败目标消失与裂隙出现提前停手",
+  "enabled": true,
+  "adapter": "endfield",
+  "tempo": 1.0,
+  "auto_identify_squad": false,
+  "squad_scan_region": "0.82 0.24 0.17 0.46",
+  "squad": [
+    {
+      "slot": 1,
+      "character_id": "",
+      "character_name": "",
+      "role": "main_dps",
+      "asset_id": "",
+      "skill_key": "1",
+      "ultimate_key": "1",
+      "combo_key": "E",
+      "basic_attack_key": "mouse_left",
+      "prefer_hold_ultimate": true
+    },
+    {
+      "slot": 2,
+      "character_id": "",
+      "character_name": "",
+      "role": "sub_dps",
+      "asset_id": "",
+      "skill_key": "2",
+      "ultimate_key": "2",
+      "combo_key": "E",
+      "basic_attack_key": "mouse_left",
+      "prefer_hold_ultimate": true
+    },
+    {
+      "slot": 3,
+      "character_id": "",
+      "character_name": "",
+      "role": "breaker",
+      "asset_id": "",
+      "skill_key": "3",
+      "ultimate_key": "3",
+      "combo_key": "E",
+      "basic_attack_key": "mouse_left",
+      "prefer_hold_ultimate": true
+    },
+    {
+      "slot": 4,
+      "character_id": "",
+      "character_name": "",
+      "role": "support",
+      "asset_id": "",
+      "skill_key": "4",
+      "ultimate_key": "4",
+      "combo_key": "E",
+      "basic_attack_key": "mouse_left",
+      "prefer_hold_ultimate": true
+    }
+  ],
+  "opener_steps": [
+    "cast_slot(1, \"skill\")",
+    "combo_link()",
+    "cast_slot(2, \"skill\")",
+    "combo_link()"
+  ],
+  "loop_steps": [
+    "cast_slot(1, \"skill\")",
+    "combo_link()",
+    "cast_slot(2, \"skill\")",
+    "combo_link()",
+    "cast_slot(3, \"skill\")",
+    "cast_slot(4, \"skill\")",
+    "combo_link()",
+    "cast_slot(3, \"ultimate\")",
+    "cast_slot(4, \"ultimate\")",
+    "sleep(seconds=0.9)"
+  ],
+  "indicators": [
+    {
+      "id": "target_alive",
+      "label": "战斗目标(击败|敌人|噩梦昭显)",
+      "kind": "ocr_text",
+      "region": "0.02 0.22 0.26 0.20",
+      "color_preset": "gold",
+      "hsv_lower": [],
+      "hsv_upper": [],
+      "threshold": 0.25,
+      "comparator": "gte",
+      "pattern": "击败|敌人|噩梦昭显",
+      "check_interval_seconds": 0.9
+    },
+    {
+      "id": "reward_ready",
+      "label": "裂隙领取奖励提示",
+      "kind": "ocr_text",
+      "region": "0.45 0.40 0.40 0.40",
+      "color_preset": "gold",
+      "hsv_lower": [],
+      "hsv_upper": [],
+      "threshold": 0.25,
+      "comparator": "gte",
+      "pattern": "领取奖励",
+      "check_interval_seconds": 0.7
+    },
+    {
+      "id": "combo_ready",
+      "label": "连携技 E 亮起色块",
+      "kind": "hsv_ratio",
+      "region": "0.72 0.56 0.14 0.16",
+      "color_preset": "gold",
+      "hsv_lower": [],
+      "hsv_upper": [],
+      "threshold": 0.18,
+      "comparator": "gte",
+      "pattern": "",
+      "check_interval_seconds": 0.9
+    }
+  ],
+  "triggers": [
+    {
+      "id": "auto_combo_e",
+      "name": "连携技亮起自动插放 E",
+      "indicator_id": "combo_ready",
+      "when": "active",
+      "priority": 120,
+      "cooldown_seconds": 1.2,
+      "steps": [
+        "combo_link()"
+      ],
+      "enabled": true
+    }
+  ],
+  "completion": {
+    "until_indicator_id": "reward_ready",
+    "target_indicator_id": "target_alive",
+    "absent_confirmations": 2,
+    "min_loops": 3,
+    "max_loops": 10,
+    "max_duration_seconds": 90.0
+  }
+}

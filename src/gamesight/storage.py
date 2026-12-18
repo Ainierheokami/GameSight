@@ -14,7 +14,45 @@ from typing import Any
 
 SCHEMA_VERSION = 2
 ASSET_SUFFIXES = {".png", ".jpg", ".jpeg", ".bmp", ".webp"}
+ASSET_CATEGORIES = {"ui", "character", "hud"}
+ASSET_CATEGORY_SUBDIRS = {
+    "ui": "files",
+    "character": "files/characters",
+    "hud": "files/hud",
+}
+CHARACTER_ROLES = {"", "main_dps", "sub_dps", "breaker", "support"}
+CHARACTER_VARIANTS = {"", "avatar", "portrait", "skill", "ultimate", "nameplate"}
 _SAFE_ID = re.compile(r"[^a-z0-9_-]+")
+
+
+def normalize_asset_category(category: str | None, relative_file: str = "") -> str:
+    """规范化素材分类，优先采用显式字段，其次根据子目录推断。"""
+    clean = (category or "").strip().lower()
+    if clean in ASSET_CATEGORIES:
+        return clean
+    rel = relative_file.replace("\\", "/").lower()
+    if rel.startswith("files/characters/"):
+        return "character"
+    if rel.startswith("files/hud/"):
+        return "hud"
+    return "ui"
+
+
+def _enrich_asset_record(item: dict[str, Any]) -> dict[str, Any]:
+    """补齐素材记录默认分类及人物元数据视图字段。"""
+    record = dict(item)
+    rel = str(record.get("file", "")).replace("\\", "/")
+    record["file"] = rel
+    record["category"] = normalize_asset_category(record.get("category"), rel)
+    if record.get("character_id"):
+        record["character_id"] = str(record["character_id"]).strip()
+    if record.get("character_name"):
+        record["character_name"] = str(record["character_name"]).strip()
+    if record.get("role"):
+        record["role"] = str(record["role"]).strip().lower()
+    if record.get("variant"):
+        record["variant"] = str(record["variant"]).strip().lower()
+    return record
 
 
 def safe_id(value: str, fallback: str = "item") -> str:
@@ -132,12 +170,12 @@ def _copy_legacy_assets(source: Path, destination: Path) -> list[dict[str, str]]
     return records
 
 
-def asset_records(paths: AppPaths, game_id: str) -> list[dict[str, str]]:
+def asset_records(paths: AppPaths, game_id: str, *, category: str = "") -> list[dict[str, Any]]:
     root = paths.assets_dir(game_id)
     document = read_json(root / "index.json", {"schema_version": SCHEMA_VERSION, "assets": []})
-    records = [dict(item) for item in document.get("assets", []) if item.get("id") and item.get("file")]
-    known_files = {str(item["file"]).replace("\\", "/") for item in records}
-    used_ids = {str(item["id"]) for item in records}
+    raw_records = [dict(item) for item in document.get("assets", []) if item.get("id") and item.get("file")]
+    known_files = {str(item["file"]).replace("\\", "/") for item in raw_records}
+    used_ids = {str(item["id"]) for item in raw_records}
     changed = False
     for file in sorted((root / "files").rglob("*")) if (root / "files").is_dir() else ():
         if not file.is_file() or file.suffix.lower() not in ASSET_SUFFIXES:
@@ -151,14 +189,25 @@ def asset_records(paths: AppPaths, game_id: str) -> list[dict[str, str]]:
         while asset_id in used_ids:
             asset_id = f"{base_id}-{counter}"
             counter += 1
-        records.append({"id": asset_id, "name": file.stem, "file": relative})
+        raw_records.append(
+            {
+                "id": asset_id,
+                "name": file.stem,
+                "file": relative,
+                "category": normalize_asset_category("", relative),
+            }
+        )
         known_files.add(relative)
         used_ids.add(asset_id)
         changed = True
-    valid = [item for item in records if (root / str(item["file"])).is_file()]
-    if changed or len(valid) != len(records):
+    valid = [item for item in raw_records if (root / str(item["file"])).is_file()]
+    if changed or len(valid) != len(raw_records):
         write_json(root / "index.json", {"schema_version": SCHEMA_VERSION, "assets": valid})
-    return valid
+    enriched = [_enrich_asset_record(item) for item in valid]
+    clean_cat = category.strip().lower()
+    if clean_cat in ASSET_CATEGORIES:
+        return [item for item in enriched if item.get("category") == clean_cat]
+    return enriched
 
 
 def resolve_asset_reference(paths: AppPaths, game_id: str, reference: str) -> Path | None:
@@ -183,25 +232,35 @@ def register_asset(
     source_size: tuple[int, int] | None = None,
     source_rect: tuple[int, int, int, int] | None = None,
     overwrite: bool = False,
+    category: str = "ui",
+    character_id: str = "",
+    character_name: str = "",
+    role: str = "",
+    variant: str = "",
+    tags: list[str] | None = None,
 ) -> dict[str, Any]:
-    """Store an image asset; optionally remember the frame it was cut from.
+    """Store an image asset; optionally remember the frame it was cut from and character metadata.
 
     ``source_size`` is the capture resolution (width, height) the crop was taken
     at and ``source_rect`` its (x, y, width, height) in that frame. The matcher
     uses them to rescale the template when the game later runs at another size.
     """
     root = paths.assets_dir(game_id)
+    clean_category = normalize_asset_category(category)
+    subdir = ASSET_CATEGORY_SUBDIRS[clean_category]
     suffix = Path(filename).suffix.lower() or ".png"
     asset_id = safe_id(Path(filename).stem, "asset")
-    records = asset_records(paths, game_id)
-    used_ids = {item["id"] for item in records}
+    document = read_json(root / "index.json", {"schema_version": SCHEMA_VERSION, "assets": []})
+    raw_records = [dict(item) for item in document.get("assets", []) if item.get("id") and item.get("file")]
+    valid_records = [item for item in raw_records if (root / str(item["file"])).is_file()]
+    used_ids = {str(item["id"]) for item in valid_records}
     base_id = asset_id
     replaced_index: int | None = None
     if overwrite and base_id in used_ids:
-        for idx, item in enumerate(records):
+        for idx, item in enumerate(valid_records):
             if item.get("id") == base_id:
                 old_file = root / str(item.get("file", ""))
-                if old_file.is_file() and old_file.suffix.lower() != suffix:
+                if old_file.is_file() and (old_file.suffix.lower() != suffix or str(item.get("file", "")).split("/")[0:2] != subdir.split("/")):
                     try:
                         old_file.unlink()
                     except OSError:
@@ -213,21 +272,161 @@ def register_asset(
         while asset_id in used_ids:
             asset_id = f"{base_id}-{counter}"
             counter += 1
-    target = root / "files" / f"{asset_id}{suffix}"
+    target = root / subdir / f"{asset_id}{suffix}"
     target.parent.mkdir(parents=True, exist_ok=True)
     target.write_bytes(contents)
-    record: dict[str, Any] = {"id": asset_id, "name": Path(filename).stem or asset_id, "file": target.relative_to(root).as_posix()}
+    record: dict[str, Any] = {
+        "id": asset_id,
+        "name": Path(filename).stem or asset_id,
+        "file": target.relative_to(root).as_posix(),
+        "category": clean_category,
+    }
+    clean_char_id = safe_id(character_id, "") if character_id.strip() else ""
+    if clean_char_id:
+        record["character_id"] = clean_char_id
+    if character_name.strip():
+        record["character_name"] = character_name.strip()
+        if not clean_char_id:
+            record["character_id"] = safe_id(character_name, asset_id)
+    clean_role = role.strip().lower()
+    if clean_role in CHARACTER_ROLES and clean_role:
+        record["role"] = clean_role
+    clean_variant = variant.strip().lower()
+    if clean_variant in CHARACTER_VARIANTS and clean_variant:
+        record["variant"] = clean_variant
+    if tags:
+        clean_tags = [str(t).strip() for t in tags if str(t).strip()]
+        if clean_tags:
+            record["tags"] = clean_tags
     if source_size and source_size[0] > 0 and source_size[1] > 0:
         record["source_size"] = {"width": int(source_size[0]), "height": int(source_size[1])}
     if source_rect and source_rect[2] > 0 and source_rect[3] > 0:
         x, y, w, h = (int(value) for value in source_rect)
         record["source_rect"] = {"x": x, "y": y, "width": w, "height": h}
     if replaced_index is not None:
-        records[replaced_index] = record
+        valid_records[replaced_index] = record
     else:
-        records.append(record)
+        valid_records.append(record)
+    write_json(root / "index.json", {"schema_version": SCHEMA_VERSION, "assets": valid_records})
+    return _enrich_asset_record(record)
+
+
+def update_asset_metadata(
+    paths: AppPaths,
+    game_id: str,
+    asset_ref: str,
+    *,
+    category: str | None = None,
+    name: str | None = None,
+    character_id: str | None = None,
+    character_name: str | None = None,
+    role: str | None = None,
+    variant: str | None = None,
+    tags: list[str] | None = None,
+    move_to_category_dir: bool = True,
+) -> dict[str, Any]:
+    """更新已有素材的分类/人物元数据，并按需把文件整理至对应子目录，同时保留 asset://id 不变。"""
+    root = paths.assets_dir(game_id)
+    ref = asset_ref.strip()
+    clean_id = ref.removeprefix("asset://").strip()
+    records = asset_records(paths, game_id)
+    target_idx: int | None = None
+    for idx, item in enumerate(records):
+        if item.get("id") == clean_id or item.get("file") == ref:
+            target_idx = idx
+            break
+    if target_idx is None:
+        raise KeyError(f"未找到素材: {asset_ref}")
+
+    item = dict(records[target_idx])
+    current_rel = str(item["file"]).replace("\\", "/")
+    new_cat = normalize_asset_category(category if category is not None else item.get("category"), current_rel)
+    item["category"] = new_cat
+
+    if name is not None and name.strip():
+        item["name"] = name.strip()
+    if character_id is not None:
+        clean_cid = safe_id(character_id, "") if character_id.strip() else ""
+        if clean_cid:
+            item["character_id"] = clean_cid
+        else:
+            item.pop("character_id", None)
+    if character_name is not None:
+        clean_cname = character_name.strip()
+        if clean_cname:
+            item["character_name"] = clean_cname
+            if not item.get("character_id"):
+                item["character_id"] = safe_id(clean_cname, item["id"])
+        else:
+            item.pop("character_name", None)
+    if role is not None:
+        clean_role = role.strip().lower()
+        if clean_role in CHARACTER_ROLES and clean_role:
+            item["role"] = clean_role
+        else:
+            item.pop("role", None)
+    if variant is not None:
+        clean_variant = variant.strip().lower()
+        if clean_variant in CHARACTER_VARIANTS and clean_variant:
+            item["variant"] = clean_variant
+        else:
+            item.pop("variant", None)
+    if tags is not None:
+        clean_tags = [str(t).strip() for t in tags if str(t).strip()]
+        if clean_tags:
+            item["tags"] = clean_tags
+        else:
+            item.pop("tags", None)
+
+    if move_to_category_dir:
+        src_file = (root / current_rel).resolve()
+        target_subdir = ASSET_CATEGORY_SUBDIRS[new_cat]
+        desired_dir = (root / target_subdir).resolve()
+        if src_file.is_file() and src_file.parent != desired_dir:
+            desired_dir.mkdir(parents=True, exist_ok=True)
+            dest = desired_dir / src_file.name
+            counter = 2
+            while dest.exists() and dest.resolve() != src_file:
+                dest = desired_dir / f"{src_file.stem}-{counter}{src_file.suffix}"
+                counter += 1
+            if dest.resolve() != src_file:
+                shutil.move(str(src_file), str(dest))
+                item["file"] = dest.relative_to(root).as_posix()
+
+    records[target_idx] = item
     write_json(root / "index.json", {"schema_version": SCHEMA_VERSION, "assets": records})
-    return record
+    return _enrich_asset_record(item)
+
+
+def character_catalog(paths: AppPaths, game_id: str) -> list[dict[str, Any]]:
+    """按 character_id 聚合游戏内已录入的人物识别素材，供配队配置和视觉识别使用。"""
+    assets = asset_records(paths, game_id)
+    grouped: dict[str, dict[str, Any]] = {}
+    for item in assets:
+        if item.get("category") != "character" and not item.get("character_id") and not item.get("character_name"):
+            continue
+        cid = str(item.get("character_id") or safe_id(str(item.get("character_name") or item["id"]), item["id"]))
+        cname = str(item.get("character_name") or item.get("name") or cid)
+        entry = grouped.setdefault(
+            cid,
+            {
+                "character_id": cid,
+                "character_name": cname,
+                "role": str(item.get("role") or ""),
+                "primary_asset_id": item["id"],
+                "variants": [],
+                "assets": [],
+            },
+        )
+        if not entry["role"] and item.get("role"):
+            entry["role"] = str(item["role"])
+        variant = str(item.get("variant") or "avatar")
+        if variant not in entry["variants"]:
+            entry["variants"].append(variant)
+        if variant == "avatar":
+            entry["primary_asset_id"] = item["id"]
+        entry["assets"].append(item)
+    return sorted(grouped.values(), key=lambda row: (row["character_name"], row["character_id"]))
 
 
 def parse_resolution(value: Any) -> tuple[int, int] | None:

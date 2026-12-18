@@ -3995,3 +3995,249 @@ body.is-marquee-active * {
   gap: 8px;
   margin-top: 10px;
 }
+
+.game-right-col {
+  display: grid;
+  gap: 18px;
+  min-width: 0;
+}
+
+.combat-panel {
+  border-radius: 14px;
+  border: 1px solid var(--line);
+  background: var(--surface);
+  padding: 20px;
+  box-shadow: 0 8px 24px rgba(15, 23, 42, 0.04);
+}
+
+.combat-head-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  align-items: center;
+}
+
+.combat-editor-body {
+  display: grid;
+  gap: 16px;
+  margin-top: 12px;
+}
+
+.combat-squad-section {
+  display: grid;
+  gap: 10px;
+}
+
+.combat-subhead {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  font-size: 13px;
+}
+
+.combat-squad-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(210px, 1fr));
+  gap: 10px;
+}
+
+.combat-slot-card {
+  border: 1px solid var(--line);
+  background: #f8fafd;
+  border-radius: 10px;
+  padding: 10px;
+  display: grid;
+  gap: 7px;
+}
+
+.combat-slot-title {
+  font-size: 12px;
+  font-weight: 700;
+  color: var(--indigo);
+}
+
+.combat-slot-keys {
+  display: flex;
+  gap: 6px;
+  align-items: center;
+}
+
+.combat-slot-keys input[type="text"],
+.combat-slot-keys input:not([type]) {
+  width: 56px;
+  text-align: center;
+}
+
+.combat-hold-check {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 11px;
+  color: var(--muted);
+  white-space: nowrap;
+}
+
+.combat-rotations-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(280px, 1fr));
+  gap: 12px;
+}
+
+.combat-rotations-grid label {
+  display: grid;
+  gap: 6px;
+  font-size: 12px;
+  color: var(--ink);
+}
+
+.combat-rotations-grid textarea {
+  font-family: "JetBrains Mono", monospace;
+  font-size: 12px;
+  padding: 10px;
+  border-radius: 8px;
+  border: 1px solid var(--line);
+  background: #fff;
+  resize: vertical;
+}
+
+.combat-indicators-summary {
+  display: grid;
+  gap: 8px;
+  font-size: 12px;
+}
+
+.combat-ind-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.combat-ind-chip {
+  padding: 6px 10px;
+  border-radius: 8px;
+  background: #f1f5f9;
+  border: 1px solid var(--line);
+  display: grid;
+  gap: 2px;
+}
+
+.combat-ind-chip b {
+  font-size: 12px;
+  color: var(--ink);
+}
+
+.combat-ind-chip small {
+  font-size: 11px;
+  color: var(--muted);
+}
+
+.combat-footer-actions {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: 8px;
+}
+
+.combat-inspect-box {
+  display: grid;
+  gap: 10px;
+  padding: 12px;
+  border-radius: 10px;
+  background: #f8fafd;
+  border: 1px solid #cbd5e1;
+}
+
+.combat-inspect-readings {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+  gap: 8px;
+}
+
+.combat-reading-item {
+  padding: 8px 10px;
+  border-radius: 8px;
+  background: #fff;
+  border: 1px solid var(--line);
+  font-size: 12px;
+  display: grid;
+  gap: 3px;
+}
+
+.combat-reading-item.on {
+  border-color: #22c55e;
+  background: #f0fdf4;
+}
+
+.combat-inspect-box img {
+  max-width: 100%;
+  border-radius: 8px;
+  border: 1px solid var(--line);
+}
+
+.asset-category-tabs {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-bottom: 10px;
+}
+
+.char-identify-result,
+.asset-organize-bar {
+  margin: 10px 0;
+  padding: 10px 12px;
+  border-radius: 8px;
+  border: 1px solid #bfdbfe;
+  background: #eff6ff;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  font-size: 12px;
+}
+
+.asset-meta-tags {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  margin-top: 4px;
+}
+
+.asset-cat-pill,
+.asset-char-pill {
+  font-size: 10px;
+  padding: 2px 6px;
+  border-radius: 999px;
+  font-weight: 600;
+}
+
+.asset-cat-pill.cat-ui {
+  background: #e2e8f0;
+  color: #334155;
+}
+
+.asset-cat-pill.cat-character {
+  background: #ede9fe;
+  color: #5b21b6;
+}
+
+.asset-cat-pill.cat-hud {
+  background: #fef3c7;
+  color: #92400e;
+}
+
+.asset-char-pill {
+  background: #dbeafe;
+  color: #1e40af;
+}
+
+.asset-card-btns {
+  display: flex;
+  gap: 6px;
+}
+
+.asset-org-btn {
+  padding: 4px 8px;
+  font-size: 11px;
+}

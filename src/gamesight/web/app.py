@@ -38,9 +38,11 @@ from gamesight.storage import (
     app_paths,
     archive_asset,
     asset_records,
+    character_catalog,
     migrate_legacy_layout,
     register_asset,
     resolve_asset_reference,
+    update_asset_metadata,
 )
 
 WEB_DIR = Path(__file__).parent
@@ -516,17 +518,89 @@ def _asset_json(game: GameProfile, record: dict[str, Any]) -> dict[str, Any]:
         "path": f"asset://{record['id']}",
         "relative_path": relative_path,
         "url": f"/api/games/{quote(game.id, safe='')}/assets/{quote(relative_path, safe='/')}",
+        "category": record.get("category", "ui"),
     }
+    for key in ("character_id", "character_name", "role", "variant", "tags"):
+        if record.get(key):
+            result[key] = record[key]
     size = record.get("source_size")
     if isinstance(size, dict) and size.get("width") and size.get("height"):
         result["source_size"] = f"{size['width']}x{size['height']}"
     return result
 
 
+def _grab_capture_bgr() -> np.ndarray:
+    """从当前已绑定的捕获源截取 BGR 帧，无可用源或超时则抛出 HTTPException。"""
+    import cv2
+
+    source = capture_manager.selected
+    if source is None:
+        raise HTTPException(409, "请先在【进程】页绑定游戏捕获窗口")
+    if source.hwnd is not None:
+        try:
+            frame = capture_manager.grab(timeout=2.0)
+        except TimeoutError as error:
+            raise HTTPException(504, "等待游戏窗口画面超时") from error
+        except RuntimeError as error:
+            raise HTTPException(503, str(error)) from error
+    else:
+        user32 = ctypes.windll.user32
+        screen_width, screen_height = user32.GetSystemMetrics(0), user32.GetSystemMetrics(1)
+        left, top = max(0, source.bounds.x), max(0, source.bounds.y)
+        right, bottom = min(screen_width, source.bounds.x + source.bounds.width), min(screen_height, source.bounds.y + source.bounds.height)
+        if right <= left or bottom <= top:
+            raise HTTPException(422, "Selected window is outside the visible desktop")
+        with overlay.hidden_during_capture():
+            frame = capture_screen(Rect(left, top, right - left, bottom - top))
+    if frame.ndim == 3 and frame.shape[2] == 4:
+        return cv2.cvtColor(frame, cv2.COLOR_BGRA2BGR)
+    return frame
+
+
+class AssetMetadataRequest(BaseModel):
+    category: str | None = None
+    name: str | None = None
+    character_id: str | None = None
+    character_name: str | None = None
+    role: str | None = None
+    variant: str | None = None
+    tags: list[str] | None = None
+    move_to_category_dir: bool = True
+
+
+class CharacterIdentifyRequest(BaseModel):
+    region: str = ""
+    slot_regions: list[str] = Field(default_factory=list)
+    threshold: float = 0.80
+    variants: list[str] = Field(default_factory=list)
+
+
+class CombatProfileRequest(BaseModel):
+    id: str
+    name: str
+    description: str = ""
+    enabled: bool = True
+    adapter: str = "generic"
+    tempo: float = 1.0
+    auto_identify_squad: bool = False
+    squad_scan_region: str = ""
+    squad: list[dict[str, Any]] = Field(default_factory=list)
+    opener_steps: list[str] = Field(default_factory=list)
+    loop_steps: list[str] = Field(default_factory=list)
+    indicators: list[dict[str, Any]] = Field(default_factory=list)
+    triggers: list[dict[str, Any]] = Field(default_factory=list)
+    completion: dict[str, Any] = Field(default_factory=dict)
+
+
+class QuantizeMacroRequest(BaseModel):
+    steps: list[str] = Field(default_factory=list)
+    quantize_grid: float = 0.05
+
+
 @app.get("/api/games/{game_id}/assets")
-def game_assets(game_id: str) -> dict[str, object]:
+def game_assets(game_id: str, category: str = "") -> dict[str, object]:
     game = _game_profile(game_id)
-    assets = [_asset_json(game, record) for record in asset_records(profile_registry.paths, game.id)]
+    assets = [_asset_json(game, record) for record in asset_records(profile_registry.paths, game.id, category=category)]
     return {"game_id": game.id, "assets": assets}
 
 
@@ -538,6 +612,11 @@ async def upload_game_asset(
     source_height: int = Form(0),
     source_x: int = Form(-1),
     source_y: int = Form(-1),
+    category: str = Form("ui"),
+    character_id: str = Form(""),
+    character_name: str = Form(""),
+    role: str = Form(""),
+    variant: str = Form(""),
 ) -> dict[str, object]:
     game = _game_profile(game_id)
     raw_name = Path(file.filename or "upload.png").name
@@ -570,8 +649,158 @@ async def upload_game_asset(
         contents,
         source_size=source_size,
         source_rect=source_rect,
+        category=category,
+        character_id=character_id,
+        character_name=character_name,
+        role=role,
+        variant=variant,
     )
     return {"asset": _asset_json(game, record)}
+
+
+@app.patch("/api/games/{game_id}/assets/{asset_id}")
+def update_game_asset_meta(game_id: str, asset_id: str, request: AssetMetadataRequest) -> dict[str, object]:
+    game = _game_profile(game_id)
+    try:
+        updated = update_asset_metadata(
+            profile_registry.paths,
+            game.id,
+            asset_id,
+            category=request.category,
+            name=request.name,
+            character_id=request.character_id,
+            character_name=request.character_name,
+            role=request.role,
+            variant=request.variant,
+            tags=request.tags,
+            move_to_category_dir=request.move_to_category_dir,
+        )
+    except KeyError as error:
+        raise HTTPException(404, str(error)) from error
+    return {"asset": _asset_json(game, updated)}
+
+
+@app.get("/api/games/{game_id}/characters")
+def list_game_characters(game_id: str) -> dict[str, object]:
+    game = _game_profile(game_id)
+    catalog = character_catalog(profile_registry.paths, game.id)
+    enriched = [
+        {
+            **entry,
+            "assets": [_asset_json(game, a) for a in entry.get("assets", [])],
+        }
+        for entry in catalog
+    ]
+    return {"game_id": game.id, "characters": enriched}
+
+
+@app.post("/api/games/{game_id}/characters/identify")
+def identify_game_characters(game_id: str, request: CharacterIdentifyRequest | None = None) -> dict[str, object]:
+    from gamesight.vision.character_matcher import identify_characters_on_frame
+
+    game = _game_profile(game_id)
+    req = request or CharacterIdentifyRequest()
+    frame = _grab_capture_bgr()
+    res = identify_characters_on_frame(
+        frame,
+        paths=profile_registry.paths,
+        game_id=game.id,
+        threshold=float(req.threshold),
+        region=req.region,
+        slot_regions=req.slot_regions or None,
+        variants=tuple(req.variants) if req.variants else None,
+    )
+    return res
+
+
+@app.get("/api/combat/adapters")
+def get_combat_adapters() -> dict[str, object]:
+    from gamesight.combat import get_combat_adapter, list_combat_adapters
+
+    adapters = []
+    for info in list_combat_adapters():
+        adapter = get_combat_adapter(info["id"])
+        adapters.append(
+            {
+                **info,
+                "default_indicators": [ind.json() for ind in adapter.default_indicators()],
+                "default_squad": [slot.json() for slot in adapter.default_squad()],
+            }
+        )
+    return {"adapters": adapters}
+
+
+@app.get("/api/games/{game_id}/combat-profiles")
+def list_game_combat_profiles(game_id: str) -> dict[str, object]:
+    from gamesight.combat import CombatProfileRegistry
+
+    game = _game_profile(game_id)
+    reg = CombatProfileRegistry(paths=profile_registry.paths)
+    if game.id in {"game_02", "endfield"}:
+        reg.ensure_endfield_default(game.id)
+    return {"game_id": game.id, "profiles": [p.json() for p in reg.list_profiles(game.id)]}
+
+
+@app.put("/api/games/{game_id}/combat-profiles")
+def save_game_combat_profile(game_id: str, request: CombatProfileRequest) -> dict[str, object]:
+    from gamesight.combat import CombatProfile, CombatProfileRegistry
+
+    game = _game_profile(game_id)
+    reg = CombatProfileRegistry(paths=profile_registry.paths)
+    try:
+        profile = CombatProfile.from_dict({**request.model_dump(), "game_id": game.id})
+        saved = reg.upsert(profile)
+    except ValueError as error:
+        raise HTTPException(422, str(error)) from error
+    return {"profile": saved.json()}
+
+
+@app.delete("/api/games/{game_id}/combat-profiles/{profile_id}")
+def delete_game_combat_profile(game_id: str, profile_id: str) -> dict[str, object]:
+    from gamesight.combat import CombatProfileRegistry
+
+    game = _game_profile(game_id)
+    reg = CombatProfileRegistry(paths=profile_registry.paths)
+    if not reg.delete(game.id, profile_id):
+        raise HTTPException(404, "Combat profile not found")
+    return {"deleted": True, "profile_id": profile_id}
+
+
+@app.post("/api/games/{game_id}/combat-profiles/{profile_id}/inspect-frame")
+def inspect_combat_profile_frame(game_id: str, profile_id: str) -> dict[str, object]:
+    import base64
+    from gamesight.combat import CombatPerception, CombatProfileRegistry, annotate_indicators_preview
+
+    game = _game_profile(game_id)
+    reg = CombatProfileRegistry(paths=profile_registry.paths)
+    profile = reg.get(game.id, profile_id)
+    if profile is None:
+        raise HTTPException(404, "Combat profile not found")
+    frame = _grab_capture_bgr()
+    perception = CombatPerception(paths=profile_registry.paths, game_id=game.id, ocr_lang=game.ocr_lang)
+    readings = perception.evaluate_all(frame, profile.indicators, force_ocr=True)
+    preview_jpg = annotate_indicators_preview(frame, profile.indicators, readings)
+    return {
+        "game_id": game.id,
+        "profile_id": profile.id,
+        "frame_size": f"{frame.shape[1]}x{frame.shape[0]}",
+        "readings": [r.json() for r in readings.values()],
+        "preview_data_url": f"data:image/jpeg;base64,{base64.b64encode(preview_jpg).decode('ascii')}" if preview_jpg else "",
+    }
+
+
+@app.post("/api/combat/quantize-macro")
+def quantize_macro_combat_steps(request: QuantizeMacroRequest | None = None) -> dict[str, object]:
+    from gamesight.combat import quantize_macro_to_rotation
+
+    raw_steps = list(request.steps) if (request and request.steps) else []
+    if not raw_steps:
+        raw_steps = list(macro_runtime.recorded_steps().get("steps", []))
+    grid = max(0.01, min(0.5, float(request.quantize_grid if request else 0.05)))
+    return {
+        "source_count": len(raw_steps),
+        "combat_steps": quantize_macro_to_rotation(raw_steps, quantize_grid=grid),
+    }
 
 
 @app.get("/api/games/{game_id}/assets/{asset_path:path}")
