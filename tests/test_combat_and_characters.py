@@ -158,10 +158,11 @@ def test_combat_engine_rotation_triggers_and_script_runner(tmp_path: Path) -> No
         adapter="endfield",
         tempo=1.0,
         squad=[
-            CombatSquadSlot(slot=1, role="main_dps", skill_key="1", ultimate_key="1", combo_key="E"),
-            CombatSquadSlot(slot=3, role="breaker", skill_key="3", ultimate_key="3", combo_key="E"),
+            CombatSquadSlot(slot=1, character_name="佩丽卡", role="main_dps", skill_key="1", ultimate_key="1", combo_key="E", skill_name="脉冲"),
+            CombatSquadSlot(slot=2, character_name="陈千语", role="sub_dps", skill_key="2", ultimate_key="2", combo_key="E", skill_name="归羽斩"),
+            CombatSquadSlot(slot=3, character_name="余烬", role="breaker", skill_key="3", ultimate_key="3", combo_key="E"),
         ],
-        opener_steps=['cast_role("main_dps", "skill")'],
+        opener_steps=['cast_role("main_dps", "skill")', 'cast_char("陈千语", "skill")'],
         loop_steps=['cast_role("breaker", "ultimate")'],
         indicators=[
             HudIndicatorSpec(id="combo_ready", kind="hsv_ratio", region="0.5 0.5 0.4 0.4", color_preset="gold", threshold=0.4),
@@ -208,6 +209,7 @@ def test_combat_engine_rotation_triggers_and_script_runner(tmp_path: Path) -> No
     assert telemetry.opener_executed is True
     assert telemetry.trigger_counts.get("trig_combo") == 1
     assert any('press_scan_codes(scan_code="1")' == e for e in executed)
+    assert any('press_scan_codes(scan_code="2")' == e for e in executed)
     assert any('press_scan_codes(scan_code="E")' == e for e in executed)
     assert any('hold_key(scan_code="3"' in e for e in executed)
     assert "目标消失" in telemetry.stop_reason

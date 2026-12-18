@@ -82,7 +82,7 @@ class CombatTriggerRule:
 
 @dataclass(slots=True)
 class CombatSquadSlot:
-    """配队中单个角色槽位定义，支持角色识别绑定与按职能/槽位调用。"""
+    """配队中单个角色槽位定义，支持角色识别绑定与按人名/职能/槽位调用。"""
 
     slot: int
     character_id: str = ""
@@ -94,6 +94,9 @@ class CombatSquadSlot:
     combo_key: str = "E"
     basic_attack_key: str = "mouse_left"
     prefer_hold_ultimate: bool = True
+    skill_name: str = ""
+    ultimate_name: str = ""
+    combo_name: str = ""
 
     @classmethod
     def from_dict(cls, data: dict[str, Any], default_slot: int = 1) -> "CombatSquadSlot":
@@ -109,6 +112,9 @@ class CombatSquadSlot:
             combo_key=str(data.get("combo_key", "E")).strip() or "E",
             basic_attack_key=str(data.get("basic_attack_key", "mouse_left")).strip() or "mouse_left",
             prefer_hold_ultimate=bool(data.get("prefer_hold_ultimate", True)),
+            skill_name=str(data.get("skill_name", "")).strip(),
+            ultimate_name=str(data.get("ultimate_name", "")).strip(),
+            combo_name=str(data.get("combo_name", "")).strip(),
         )
 
     def json(self) -> dict[str, Any]:

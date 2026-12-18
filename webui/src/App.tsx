@@ -235,6 +235,9 @@ type CombatSquadSlot = {
   combo_key: string;
   basic_attack_key: string;
   prefer_hold_ultimate: boolean;
+  skill_name?: string;
+  ultimate_name?: string;
+  combo_name?: string;
 };
 type CombatProfile = {
   id: string;
@@ -1010,6 +1013,159 @@ const getAssetDisplayInfo = (path: string | undefined, assets: Asset[], gameId: 
   };
 };
 
+const ROLE_LABEL_MAP: Record<string, string> = {
+  main_dps: "主C",
+  sub_dps: "副C",
+  breaker: "破韧",
+  support: "辅助",
+};
+
+const ACTION_KIND_LABEL: Record<string, string> = {
+  skill: "战技",
+  ultimate: "终结技",
+  combo: "连携技",
+};
+
+const describeCombatStep = (
+  expr: string,
+  squad: CombatSquadSlot[],
+  characters: CharacterCatalogEntry[],
+): {
+  title: string;
+  subtitle: string;
+  badge: string;
+  tone: "skill" | "ultimate" | "combo" | "basic" | "utility";
+  avatarUrl: string;
+  durationSec: number | null;
+  editableKind: "basic_attack" | "sleep" | null;
+} => {
+  const clean = expr.trim();
+  const findAvatar = (slot?: CombatSquadSlot) => {
+    if (!slot) return "";
+    const ch =
+      characters.find((c) => c.character_id && c.character_id === slot.character_id) ||
+      characters.find((c) => c.character_name && c.character_name === slot.character_name);
+    if (!ch) return "";
+    const matchAsset = ch.assets.find((a) => a.id === slot.asset_id) || ch.assets[0];
+    return matchAsset?.url || "";
+  };
+
+  const callMatch = clean.match(/^([a-zA-Z_][a-zA-Z0-9_]*)\((.*)\)$/);
+  if (callMatch) {
+    const fn = callMatch[1].toLowerCase();
+    const rawArgs = callMatch[2].trim();
+    const args = rawArgs
+      ? rawArgs.split(",").map((s) => s.trim().replace(/^["']|["']$/g, ""))
+      : [];
+
+    if (fn === "cast_char" || fn === "cast_slot" || fn === "cast_role") {
+      const targetArg = (args[0] || "").replace(/^(character|name|slot|role)=/i, "");
+      const actArg = ((args[1] || "skill").replace(/^(kind|action)=/i, "") || "skill").toLowerCase();
+      let matchedSlot: CombatSquadSlot | undefined;
+      let modeTag = "槽位";
+      if (fn === "cast_char") {
+        matchedSlot = squad.find(
+          (s) =>
+            s.character_name.toLowerCase() === targetArg.toLowerCase() ||
+            s.character_id.toLowerCase() === targetArg.toLowerCase(),
+        );
+        modeTag = "按人名跟随";
+      } else if (fn === "cast_slot") {
+        const sNum = Number(targetArg) || 1;
+        matchedSlot = squad.find((s) => s.slot === sNum);
+        modeTag = `#${sNum}号位`;
+      } else {
+        matchedSlot = squad.find((s) => s.role === targetArg.toLowerCase());
+        modeTag = `职能:${ROLE_LABEL_MAP[targetArg.toLowerCase()] || targetArg}`;
+      }
+      const charDisplay = matchedSlot?.character_name || (fn === "cast_char" ? targetArg : `#${matchedSlot?.slot || targetArg}号位`);
+      const actName =
+        actArg === "ultimate"
+          ? matchedSlot?.ultimate_name || ACTION_KIND_LABEL.ultimate
+          : actArg === "combo"
+          ? matchedSlot?.combo_name || ACTION_KIND_LABEL.combo
+          : matchedSlot?.skill_name || ACTION_KIND_LABEL.skill;
+      const keyUsed =
+        actArg === "ultimate"
+          ? `${matchedSlot?.prefer_hold_ultimate ? "长按 " : ""}${matchedSlot?.ultimate_key || matchedSlot?.slot || "?"}`
+          : actArg === "combo"
+          ? matchedSlot?.combo_key || "E"
+          : matchedSlot?.skill_key || String(matchedSlot?.slot || "?");
+      return {
+        title: `${charDisplay} · ${actName}`,
+        subtitle: `${modeTag} · 按键 ${keyUsed}`,
+        badge: actArg === "ultimate" ? "终结技" : actArg === "combo" ? "连携" : "战技",
+        tone: actArg === "ultimate" ? "ultimate" : actArg === "combo" ? "combo" : "skill",
+        avatarUrl: findAvatar(matchedSlot),
+        durationSec: null,
+        editableKind: null,
+      };
+    }
+
+    if (fn === "combo_link") {
+      const key = (args[0] || "E").replace(/^key=/i, "");
+      return {
+        title: `⚡ 连携技触发 (${key})`,
+        subtitle: `瞬发连携按键 ${key}`,
+        badge: "连携",
+        tone: "combo",
+        avatarUrl: "",
+        durationSec: null,
+        editableKind: null,
+      };
+    }
+
+    if (fn === "basic_attack") {
+      const sec = Number((args[0] || "1.0").replace(/^seconds=/i, "")) || 1.0;
+      return {
+        title: `🗡️ 普攻输出 (${sec}s)`,
+        subtitle: "连续左键平A填充能量/挂异常",
+        badge: "普攻",
+        tone: "basic",
+        avatarUrl: "",
+        durationSec: sec,
+        editableKind: "basic_attack",
+      };
+    }
+
+    if (fn === "dodge") {
+      const key = (args[0] || "Shift").replace(/^key=/i, "");
+      return {
+        title: `🛡️ 极限闪避 (${key})`,
+        subtitle: `瞬时闪避保命/取消后摇`,
+        badge: "闪避",
+        tone: "utility",
+        avatarUrl: "",
+        durationSec: null,
+        editableKind: null,
+      };
+    }
+
+    if (fn === "sleep") {
+      const sec = Number((args[0] || "0.5").replace(/^seconds=/i, "")) || 0.5;
+      return {
+        title: `⏱️ 节奏等待 (${sec}s)`,
+        subtitle: "等待技能动画或能量恢复",
+        badge: "延时",
+        tone: "utility",
+        avatarUrl: "",
+        durationSec: sec,
+        editableKind: "sleep",
+      };
+    }
+  }
+
+  return {
+    title: clean,
+    subtitle: "底层原生动作指令",
+    badge: "原生",
+    tone: "utility",
+    avatarUrl: "",
+    durationSec: null,
+    editableKind: null,
+  };
+};
+
 export default function App() {
   const dragSourceId = useRef<string | null>(null);
   const macroState = useRef<MacroStatus["state"]>("idle");
@@ -1067,6 +1223,80 @@ export default function App() {
   const [combatProfile, setCombatProfile] = useState<CombatProfile | null>(null);
   const [combatInspect, setCombatInspect] = useState<CombatInspectResult | null>(null);
   const [combatBusy, setCombatBusy] = useState<boolean>(false);
+  const [gameSubTab, setGameSubTab] = useState<"basic" | "combat">("basic");
+  const [combatRotationTarget, setCombatRotationTarget] = useState<"opener" | "loop">("loop");
+  const [combatSubPanel, setCombatSubPanel] = useState<"timeline" | "triggers" | "hud">("timeline");
+  const [combatCodeMode, setCombatCodeMode] = useState<boolean>(false);
+  const [quickCharName, setQuickCharName] = useState<string>("");
+
+  const addCombatStep = (expr: string, targetOverride?: "opener" | "loop") => {
+    if (!combatProfile) return;
+    const target = targetOverride || combatRotationTarget;
+    if (target === "opener") {
+      setCombatProfile({ ...combatProfile, opener_steps: [...combatProfile.opener_steps, expr] });
+    } else {
+      setCombatProfile({ ...combatProfile, loop_steps: [...combatProfile.loop_steps, expr] });
+    }
+  };
+
+  const moveCombatStep = (index: number, delta: -1 | 1) => {
+    if (!combatProfile) return;
+    const list = combatRotationTarget === "opener" ? [...combatProfile.opener_steps] : [...combatProfile.loop_steps];
+    const targetIdx = index + delta;
+    if (targetIdx < 0 || targetIdx >= list.length) return;
+    const [item] = list.splice(index, 1);
+    list.splice(targetIdx, 0, item);
+    setCombatProfile(
+      combatRotationTarget === "opener"
+        ? { ...combatProfile, opener_steps: list }
+        : { ...combatProfile, loop_steps: list },
+    );
+  };
+
+  const removeCombatStep = (index: number) => {
+    if (!combatProfile) return;
+    const list = combatRotationTarget === "opener" ? [...combatProfile.opener_steps] : [...combatProfile.loop_steps];
+    list.splice(index, 1);
+    setCombatProfile(
+      combatRotationTarget === "opener"
+        ? { ...combatProfile, opener_steps: list }
+        : { ...combatProfile, loop_steps: list },
+    );
+  };
+
+  const updateCombatStepValue = (index: number, nextExpr: string) => {
+    if (!combatProfile) return;
+    const list = combatRotationTarget === "opener" ? [...combatProfile.opener_steps] : [...combatProfile.loop_steps];
+    list[index] = nextExpr;
+    setCombatProfile(
+      combatRotationTarget === "opener"
+        ? { ...combatProfile, opener_steps: list }
+        : { ...combatProfile, loop_steps: list },
+    );
+  };
+
+  const testRunCombatProfile = async () => {
+    if (!combatProfile || !game.id) return;
+    setCombatBusy(true);
+    try {
+      await saveCombatProfile();
+      showToast("正在试跑战斗轴", "info", `档案：${combatProfile.name}（请确保游戏在战斗中）`);
+      await api("/api/steps/run", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          game_id: game.id,
+          step_expr: `run_combat(profile="${combatProfile.id}", timeout_seconds=45)`,
+          snap_back: false,
+        }),
+      });
+      showToast("战斗轴试跑结束", "success", "可在【日志】页查看完整耗时与触发次数遥测。");
+    } catch (error) {
+      showToast("试跑战斗轴失败", "error", error instanceof Error ? error.message : "请检查捕获窗口是否已绑定");
+    } finally {
+      setCombatBusy(false);
+    }
+  };
 
   const blankCombatProfile = (gid: string, adapterId = "generic"): CombatProfile => {
     const adapter = combatAdapters.find((a) => a.id === adapterId) || combatAdapters[0];
@@ -3418,6 +3648,33 @@ export default function App() {
               ))}
             </section>
             <div className="game-right-col">
+            {game.id && !isCreatingGame && (
+              <div className="game-subtabs" role="tablist">
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={gameSubTab === "basic"}
+                  className={gameSubTab === "basic" ? "active" : ""}
+                  onClick={() => setGameSubTab("basic")}
+                >
+                  ⚙️ 基础档案与运行设置
+                </button>
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={gameSubTab === "combat"}
+                  className={gameSubTab === "combat" ? "active" : ""}
+                  onClick={() => {
+                    setGameSubTab("combat");
+                    if (game.id) void loadCombatWorkspace(game.id);
+                  }}
+                >
+                  ⚔️ 配队与可视化战斗轴
+                  <span className="subtab-count">{combatProfiles.length}</span>
+                </button>
+              </div>
+            )}
+            {(gameSubTab === "basic" || isCreatingGame) && (
             <form className="editor" onSubmit={saveGame}>
               <div className="editor-title">
                 <div className="panel-actions">
@@ -3617,12 +3874,13 @@ export default function App() {
                 <button type="submit">保存配置</button>
               </footer>
             </form>
-            {game.id && (
+            )}
+            {game.id && !isCreatingGame && gameSubTab === "combat" && (
               <section className="combat-panel">
                 <div className="asset-library-heading">
                   <div>
-                    <small>COMBAT ARCHITECTURE &amp; SQUAD ROTATION</small>
-                    <h2>⚔️ 战斗系统与配队轴（{game.name || game.id}）</h2>
+                    <small>COMBAT WORKBENCH · CHARACTER &amp; SKILL ROTATION</small>
+                    <h2>⚔️ 配队与战斗轴工作台（{game.name || game.id}）</h2>
                   </div>
                   <div className="combat-head-actions">
                     <select
@@ -3659,7 +3917,7 @@ export default function App() {
                 </div>
                 {!combatProfile ? (
                   <p className="asset-empty">
-                    当前游戏尚未选中或配置战斗档案。可点击「＋ 新建战斗轴」，即可配合人物识别素材与 HUD 微区感知器构建可复用的配队循环轴。
+                    当前游戏尚未选中或配置战斗档案。可点击「＋ 新建战斗轴」，使用人物头像库与技能名称直接可视化编排战斗轴。
                   </p>
                 ) : (
                   <div className="combat-editor-body">
@@ -3709,8 +3967,8 @@ export default function App() {
                           value={combatProfile.auto_identify_squad ? "true" : "false"}
                           onChange={(e) => setCombatProfile({ ...combatProfile, auto_identify_squad: e.target.value === "true" })}
                         >
-                          <option value="false">关闭（使用下方固定槽位）</option>
-                          <option value="true">开启（用人物头像库自动校正槽位）</option>
+                          <option value="false">关闭（按下方固定配队与人名）</option>
+                          <option value="true">开启（用人物头像库自动校正站位）</option>
                         </select>
                       </label>
                       <label>
@@ -3725,139 +3983,696 @@ export default function App() {
 
                     <div className="combat-squad-section">
                       <div className="combat-subhead">
-                        <strong>🧑‍🤝‍🧑 配队槽位配置（1~4 号位，已录入 {characters.length} 位人物识别素材）</strong>
-                        <button type="button" className="secondary" onClick={() => void identifyCharactersNow(game.id)}>
-                          🔍 识别当前画面人物
-                        </button>
+                        <strong>🧑‍🤝‍🧑 阵容与技能名称配置（填写人名后，组轴可自动“按人名跟随站位”）</strong>
+                        <div className="combat-subhead-btns">
+                          <button type="button" className="secondary" onClick={() => void identifyCharactersNow(game.id)}>
+                            🔍 识别当前画面人物
+                          </button>
+                          <button type="button" className="secondary" onClick={() => switchView("设置")}>
+                            🖼️ 管理人物识别素材 ({characters.length})
+                          </button>
+                        </div>
                       </div>
                       <div className="combat-squad-grid">
-                        {combatProfile.squad.map((slotItem, sIdx) => (
-                          <div className="combat-slot-card" key={slotItem.slot}>
-                            <div className="combat-slot-title">#{slotItem.slot} 号位</div>
-                            <select
-                              aria-label={`${slotItem.slot}号位人物`}
-                              value={slotItem.character_id}
-                              onChange={(e) => {
-                                const cid = e.target.value;
-                                const ch = characters.find((c) => c.character_id === cid);
-                                const next = [...combatProfile.squad];
-                                next[sIdx] = {
-                                  ...slotItem,
-                                  character_id: cid,
-                                  character_name: ch?.character_name || "",
-                                  asset_id: ch?.primary_asset_id || "",
-                                  role: ch?.role || slotItem.role,
-                                };
-                                setCombatProfile({ ...combatProfile, squad: next });
-                              }}
-                            >
-                              <option value="">未绑定人物素材</option>
-                              {characters.map((ch) => (
-                                <option key={ch.character_id} value={ch.character_id}>
-                                  {ch.character_name} ({ch.character_id})
-                                </option>
-                              ))}
-                            </select>
-                            <select
-                              aria-label={`${slotItem.slot}号位职能`}
-                              value={slotItem.role}
-                              onChange={(e) => {
-                                const next = [...combatProfile.squad];
-                                next[sIdx] = { ...slotItem, role: e.target.value };
-                                setCombatProfile({ ...combatProfile, squad: next });
-                              }}
-                            >
-                              <option value="main_dps">主C (main_dps)</option>
-                              <option value="sub_dps">副C (sub_dps)</option>
-                              <option value="breaker">破韧 (breaker)</option>
-                              <option value="support">辅助生存 (support)</option>
-                            </select>
-                            <div className="combat-slot-keys">
-                              <input
-                                value={slotItem.skill_key}
-                                onChange={(e) => {
-                                  const next = [...combatProfile.squad];
-                                  next[sIdx] = { ...slotItem, skill_key: e.target.value };
-                                  setCombatProfile({ ...combatProfile, squad: next });
-                                }}
-                                title="战技键"
-                                placeholder="战技"
-                              />
-                              <input
-                                value={slotItem.combo_key}
-                                onChange={(e) => {
-                                  const next = [...combatProfile.squad];
-                                  next[sIdx] = { ...slotItem, combo_key: e.target.value };
-                                  setCombatProfile({ ...combatProfile, squad: next });
-                                }}
-                                title="连携键"
-                                placeholder="连携"
-                              />
-                              <label className="combat-hold-check">
-                                <input
-                                  type="checkbox"
-                                  checked={slotItem.prefer_hold_ultimate}
+                        {combatProfile.squad.map((slotItem, sIdx) => {
+                          const charEntry =
+                            characters.find((c) => c.character_id && c.character_id === slotItem.character_id) ||
+                            characters.find((c) => c.character_name && c.character_name === slotItem.character_name);
+                          const avatarUrl =
+                            charEntry?.assets.find((a) => a.id === slotItem.asset_id)?.url ||
+                            charEntry?.assets[0]?.url ||
+                            "";
+                          return (
+                            <div className={`combat-slot-card role-${slotItem.role || "main_dps"}`} key={slotItem.slot}>
+                              <div className="combat-slot-top">
+                                {avatarUrl ? (
+                                  <img className="combat-slot-avatar" src={avatarUrl} alt={slotItem.character_name || `槽位${slotItem.slot}`} />
+                                ) : (
+                                  <div className="combat-slot-avatar-placeholder">#{slotItem.slot}</div>
+                                )}
+                                <div className="combat-slot-idmeta">
+                                  <span className="combat-slot-title">
+                                    #{slotItem.slot} 号位 · {ROLE_LABEL_MAP[slotItem.role] || "主C"}
+                                  </span>
+                                  <input
+                                    aria-label={`${slotItem.slot}号位人物名称`}
+                                    value={slotItem.character_name}
+                                    onChange={(e) => {
+                                      const val = e.target.value;
+                                      const next = [...combatProfile.squad];
+                                      next[sIdx] = { ...slotItem, character_name: val };
+                                      setCombatProfile({ ...combatProfile, squad: next });
+                                    }}
+                                    placeholder="输入人物名，如 佩丽卡"
+                                  />
+                                </div>
+                              </div>
+                              {characters.length > 0 && (
+                                <select
+                                  aria-label={`${slotItem.slot}号位关联素材库人物`}
+                                  value={slotItem.character_id}
                                   onChange={(e) => {
+                                    const cid = e.target.value;
+                                    const ch = characters.find((c) => c.character_id === cid);
                                     const next = [...combatProfile.squad];
-                                    next[sIdx] = { ...slotItem, prefer_hold_ultimate: e.target.checked };
+                                    next[sIdx] = {
+                                      ...slotItem,
+                                      character_id: cid,
+                                      character_name: ch?.character_name || slotItem.character_name,
+                                      asset_id: ch?.primary_asset_id || "",
+                                      role: ch?.role || slotItem.role,
+                                    };
                                     setCombatProfile({ ...combatProfile, squad: next });
                                   }}
+                                >
+                                  <option value="">关联人物头像素材（可选）...</option>
+                                  {characters.map((ch) => (
+                                    <option key={ch.character_id} value={ch.character_id}>
+                                      {ch.character_name} ({ch.character_id})
+                                    </option>
+                                  ))}
+                                </select>
+                              )}
+                              <div className="combat-slot-role-row">
+                                <select
+                                  aria-label={`${slotItem.slot}号位职能`}
+                                  value={slotItem.role}
+                                  onChange={(e) => {
+                                    const next = [...combatProfile.squad];
+                                    next[sIdx] = { ...slotItem, role: e.target.value };
+                                    setCombatProfile({ ...combatProfile, squad: next });
+                                  }}
+                                >
+                                  <option value="main_dps">主C (main_dps)</option>
+                                  <option value="sub_dps">副C (sub_dps)</option>
+                                  <option value="breaker">破韧 (breaker)</option>
+                                  <option value="support">辅助 (support)</option>
+                                </select>
+                                <label className="combat-hold-check">
+                                  <input
+                                    type="checkbox"
+                                    checked={slotItem.prefer_hold_ultimate}
+                                    onChange={(e) => {
+                                      const next = [...combatProfile.squad];
+                                      next[sIdx] = { ...slotItem, prefer_hold_ultimate: e.target.checked };
+                                      setCombatProfile({ ...combatProfile, squad: next });
+                                    }}
+                                  />
+                                  长按大招
+                                </label>
+                              </div>
+                              <div className="combat-slot-skill-names">
+                                <input
+                                  value={slotItem.skill_name || ""}
+                                  onChange={(e) => {
+                                    const next = [...combatProfile.squad];
+                                    next[sIdx] = { ...slotItem, skill_name: e.target.value };
+                                    setCombatProfile({ ...combatProfile, squad: next });
+                                  }}
+                                  placeholder="战技名称(选填)"
                                 />
-                                长按大招
-                              </label>
+                                <input
+                                  className="combat-key-badge-input"
+                                  value={slotItem.skill_key}
+                                  onChange={(e) => {
+                                    const next = [...combatProfile.squad];
+                                    next[sIdx] = { ...slotItem, skill_key: e.target.value };
+                                    setCombatProfile({ ...combatProfile, squad: next });
+                                  }}
+                                  title="战技键位"
+                                  placeholder="键"
+                                />
+                              </div>
+                              <div className="combat-slot-skill-names">
+                                <input
+                                  value={slotItem.ultimate_name || ""}
+                                  onChange={(e) => {
+                                    const next = [...combatProfile.squad];
+                                    next[sIdx] = { ...slotItem, ultimate_name: e.target.value };
+                                    setCombatProfile({ ...combatProfile, squad: next });
+                                  }}
+                                  placeholder="终结技名称(选填)"
+                                />
+                                <input
+                                  className="combat-key-badge-input"
+                                  value={slotItem.ultimate_key}
+                                  onChange={(e) => {
+                                    const next = [...combatProfile.squad];
+                                    next[sIdx] = { ...slotItem, ultimate_key: e.target.value };
+                                    setCombatProfile({ ...combatProfile, squad: next });
+                                  }}
+                                  title="大招键位"
+                                  placeholder="键"
+                                />
+                              </div>
                             </div>
+                          );
+                        })}
+                      </div>
+                    </div>
+
+                    <div className="combat-workbench-tabs">
+                      <button
+                        type="button"
+                        className={combatSubPanel === "timeline" ? "" : "secondary"}
+                        onClick={() => setCombatSubPanel("timeline")}
+                      >
+                        🎼 人名/技能组轴编排 ({combatProfile.opener_steps.length}+{combatProfile.loop_steps.length})
+                      </button>
+                      <button
+                        type="button"
+                        className={combatSubPanel === "triggers" ? "" : "secondary"}
+                        onClick={() => setCombatSubPanel("triggers")}
+                      >
+                        ⚡ 反应式插轴与结束条件 ({combatProfile.triggers.length})
+                      </button>
+                      <button
+                        type="button"
+                        className={combatSubPanel === "hud" ? "" : "secondary"}
+                        onClick={() => setCombatSubPanel("hud")}
+                      >
+                        📡 HUD 感知点与抓帧实测 ({combatProfile.indicators.length})
+                      </button>
+                    </div>
+
+                    {combatSubPanel === "timeline" && (
+                      <div className="combat-timeline-workbench">
+                        <div className="combat-palette-card">
+                          <div className="combat-palette-header">
+                            <strong>点击角色技能或战术动作，直接添加到右侧：</strong>
+                            <div className="combat-target-switch">
+                              <button
+                                type="button"
+                                className={combatRotationTarget === "opener" ? "" : "secondary"}
+                                onClick={() => setCombatRotationTarget("opener")}
+                              >
+                                🚀 正在编排：起手轴 ({combatProfile.opener_steps.length})
+                              </button>
+                              <button
+                                type="button"
+                                className={combatRotationTarget === "loop" ? "" : "secondary"}
+                                onClick={() => setCombatRotationTarget("loop")}
+                              >
+                                🔁 正在编排：主循环轴 ({combatProfile.loop_steps.length})
+                              </button>
+                            </div>
+                          </div>
+
+                          <div className="combat-char-skill-rows">
+                            {combatProfile.squad.map((slotItem) => {
+                              const hasName = Boolean(slotItem.character_name.trim() || slotItem.character_id.trim());
+                              const charTarget = slotItem.character_name.trim() || slotItem.character_id.trim();
+                              const displayLabel = charTarget || `#${slotItem.slot}号位`;
+                              const chEntry = characters.find(
+                                (c) => c.character_id === slotItem.character_id || c.character_name === slotItem.character_name,
+                              );
+                              const avatarUrl =
+                                chEntry?.assets.find((a) => a.id === slotItem.asset_id)?.url || chEntry?.assets[0]?.url || "";
+                              const skillExpr = hasName
+                                ? `cast_char("${charTarget}", "skill")`
+                                : `cast_slot(${slotItem.slot}, "skill")`;
+                              const ultExpr = hasName
+                                ? `cast_char("${charTarget}", "ultimate")`
+                                : `cast_slot(${slotItem.slot}, "ultimate")`;
+                              const skillLabel = slotItem.skill_name?.trim() || "战技";
+                              const ultLabel = slotItem.ultimate_name?.trim() || "终结技";
+                              return (
+                                <div className="combat-palette-char-row" key={slotItem.slot}>
+                                  <div className="combat-palette-char-who">
+                                    {avatarUrl ? (
+                                      <img src={avatarUrl} alt={displayLabel} />
+                                    ) : (
+                                      <span className="mini-slot-dot">#{slotItem.slot}</span>
+                                    )}
+                                    <b>{displayLabel}</b>
+                                    <small>{ROLE_LABEL_MAP[slotItem.role] || "队员"}</small>
+                                  </div>
+                                  <div className="combat-palette-char-btns">
+                                    <button
+                                      type="button"
+                                      className="skill-chip skill"
+                                      onClick={() => addCombatStep(skillExpr)}
+                                      title={skillExpr}
+                                    >
+                                      ＋ {skillLabel} ({slotItem.skill_key || slotItem.slot})
+                                    </button>
+                                    <button
+                                      type="button"
+                                      className="skill-chip ultimate"
+                                      onClick={() => addCombatStep(ultExpr)}
+                                      title={ultExpr}
+                                    >
+                                      ＋ {ultLabel} ({slotItem.prefer_hold_ultimate ? "长按" : ""}{slotItem.ultimate_key || slotItem.slot})
+                                    </button>
+                                  </div>
+                                </div>
+                              );
+                            })}
+                          </div>
+
+                          <div className="combat-global-palette">
+                            <button type="button" className="skill-chip combo" onClick={() => addCombatStep("combo_link()")}>
+                              ⚡ ＋ 连携技 (E)
+                            </button>
+                            <button type="button" className="skill-chip basic" onClick={() => addCombatStep("basic_attack(0.8)")}>
+                              🗡️ ＋ 普攻 0.8s
+                            </button>
+                            <button type="button" className="skill-chip basic" onClick={() => addCombatStep("basic_attack(1.5)")}>
+                              🗡️ ＋ 普攻 1.5s
+                            </button>
+                            <button type="button" className="skill-chip utility" onClick={() => addCombatStep("dodge()")}>
+                              🛡️ ＋ 闪避 (Shift)
+                            </button>
+                            <button type="button" className="skill-chip utility" onClick={() => addCombatStep("sleep(seconds=0.5)")}>
+                              ⏱️ ＋ 等待 0.5s
+                            </button>
+                            <div className="combat-quick-char-add">
+                              <input
+                                value={quickCharName}
+                                onChange={(e) => setQuickCharName(e.target.value)}
+                                placeholder="按任意人名插入..."
+                              />
+                              <button
+                                type="button"
+                                className="secondary"
+                                disabled={!quickCharName.trim()}
+                                onClick={() => {
+                                  addCombatStep(`cast_char("${quickCharName.trim()}", "skill")`);
+                                  setQuickCharName("");
+                                }}
+                              >
+                                插战技
+                              </button>
+                            </div>
+                          </div>
+                        </div>
+
+                        <div className="combat-sequence-card">
+                          <div className="combat-sequence-head">
+                            <strong>
+                              {combatRotationTarget === "opener" ? "🚀 起手轴步骤流" : "🔁 主循环轴步骤流"}
+                            </strong>
+                            <div className="combat-sequence-tools">
+                              <button
+                                type="button"
+                                className="secondary"
+                                disabled={combatBusy}
+                                onClick={() => void importMacroToCombatLoop()}
+                              >
+                                🎙️ 从宏录制导入
+                              </button>
+                              <button
+                                type="button"
+                                className={combatCodeMode ? "" : "secondary"}
+                                onClick={() => setCombatCodeMode((v) => !v)}
+                              >
+                                {combatCodeMode ? "积木视图" : "源码视图"}
+                              </button>
+                            </div>
+                          </div>
+
+                          {combatCodeMode ? (
+                            <textarea
+                              rows={8}
+                              value={(combatRotationTarget === "opener" ? combatProfile.opener_steps : combatProfile.loop_steps).join("\n")}
+                              onChange={(e) => {
+                                const parsed = e.target.value.split(/\r?\n/).map((s) => s.trim()).filter(Boolean);
+                                setCombatProfile(
+                                  combatRotationTarget === "opener"
+                                    ? { ...combatProfile, opener_steps: parsed }
+                                    : { ...combatProfile, loop_steps: parsed },
+                                );
+                              }}
+                            />
+                          ) : (
+                            <div className="combat-block-list">
+                              {(combatRotationTarget === "opener" ? combatProfile.opener_steps : combatProfile.loop_steps).length === 0 ? (
+                                <p className="asset-empty">暂无步骤，点击上方「人名 + 技能」积木按钮即可快速组轴。</p>
+                              ) : (
+                                (combatRotationTarget === "opener" ? combatProfile.opener_steps : combatProfile.loop_steps).map((expr, sIdx) => {
+                                  const info = describeCombatStep(expr, combatProfile.squad, characters);
+                                  return (
+                                    <div className={`combat-block-item tone-${info.tone}`} key={`${expr}-${sIdx}`}>
+                                      <span className="combat-block-idx">{sIdx + 1}</span>
+                                      {info.avatarUrl && <img className="combat-block-avatar" src={info.avatarUrl} alt="" />}
+                                      <div className="combat-block-main">
+                                        <div className="combat-block-title-row">
+                                          <span className={`combat-block-badge tone-${info.tone}`}>{info.badge}</span>
+                                          <b>{info.title}</b>
+                                        </div>
+                                        <small>{info.subtitle} · <code>{expr}</code></small>
+                                      </div>
+                                      {info.editableKind && info.durationSec !== null && (
+                                        <input
+                                          type="number"
+                                          step="0.1"
+                                          min="0.1"
+                                          max="10"
+                                          className="combat-block-sec-input"
+                                          value={info.durationSec}
+                                          onChange={(e) => {
+                                            const v = Math.max(0.1, Number(e.target.value) || 0.5);
+                                            const nextExpr = info.editableKind === "sleep" ? `sleep(seconds=${v})` : `basic_attack(${v})`;
+                                            updateCombatStepValue(sIdx, nextExpr);
+                                          }}
+                                          title="调整秒数"
+                                        />
+                                      )}
+                                      <div className="combat-block-ops">
+                                        <button type="button" className="secondary" onClick={() => moveCombatStep(sIdx, -1)} title="上移">↑</button>
+                                        <button type="button" className="secondary" onClick={() => moveCombatStep(sIdx, 1)} title="下移">↓</button>
+                                        <button type="button" className="secondary" onClick={() => addCombatStep(expr)} title="复制">＋</button>
+                                        <button type="button" className="secondary remove-btn" onClick={() => removeCombatStep(sIdx)} title="删除">✕</button>
+                                      </div>
+                                    </div>
+                                  );
+                                })
+                              )}
+                            </div>
+                          )}
+                        </div>
+                      </div>
+                    )}
+
+                    {combatSubPanel === "triggers" && (
+                      <div className="combat-triggers-panel">
+                        <div className="combat-subhead">
+                          <strong>⚡ 高优先级反应式插轴规则（检测亮起即打断平A插入技能）</strong>
+                          <button
+                            type="button"
+                            className="secondary"
+                            onClick={() => {
+                              const firstInd = combatProfile.indicators[0]?.id || "combo_ready";
+                              const newRule: CombatTriggerRule = {
+                                id: `trig_${Date.now().toString(36).slice(-4)}`,
+                                name: "新插轴规则",
+                                indicator_id: firstInd,
+                                when: "active",
+                                priority: 100,
+                                cooldown_seconds: 1.5,
+                                steps: ["combo_link()"],
+                                enabled: true,
+                              };
+                              setCombatProfile({ ...combatProfile, triggers: [...combatProfile.triggers, newRule] });
+                            }}
+                          >
+                            ＋ 新增插轴规则
+                          </button>
+                        </div>
+                        {combatProfile.triggers.map((rule, rIdx) => (
+                          <div className="combat-rule-row" key={rule.id}>
+                            <label className="combat-hold-check">
+                              <input
+                                type="checkbox"
+                                checked={rule.enabled}
+                                onChange={(e) => {
+                                  const next = [...combatProfile.triggers];
+                                  next[rIdx] = { ...rule, enabled: e.target.checked };
+                                  setCombatProfile({ ...combatProfile, triggers: next });
+                                }}
+                              />
+                              启用
+                            </label>
+                            <input
+                              value={rule.name}
+                              onChange={(e) => {
+                                const next = [...combatProfile.triggers];
+                                next[rIdx] = { ...rule, name: e.target.value };
+                                setCombatProfile({ ...combatProfile, triggers: next });
+                              }}
+                              placeholder="规则名"
+                            />
+                            <select
+                              value={rule.indicator_id}
+                              onChange={(e) => {
+                                const next = [...combatProfile.triggers];
+                                next[rIdx] = { ...rule, indicator_id: e.target.value };
+                                setCombatProfile({ ...combatProfile, triggers: next });
+                              }}
+                            >
+                              {combatProfile.indicators.map((ind) => (
+                                <option key={ind.id} value={ind.id}>{ind.label || ind.id}</option>
+                              ))}
+                              {!combatProfile.indicators.some((i) => i.id === rule.indicator_id) && (
+                                <option value={rule.indicator_id}>{rule.indicator_id}</option>
+                              )}
+                            </select>
+                            <select
+                              value={rule.when}
+                              onChange={(e) => {
+                                const next = [...combatProfile.triggers];
+                                next[rIdx] = { ...rule, when: e.target.value as "active" | "inactive" };
+                                setCombatProfile({ ...combatProfile, triggers: next });
+                              }}
+                            >
+                              <option value="active">满足/亮起时</option>
+                              <option value="inactive">消失/不满足时</option>
+                            </select>
+                            <input
+                              value={rule.steps.join("; ")}
+                              onChange={(e) => {
+                                const next = [...combatProfile.triggers];
+                                next[rIdx] = {
+                                  ...rule,
+                                  steps: e.target.value.split(";").map((s) => s.trim()).filter(Boolean),
+                                };
+                                setCombatProfile({ ...combatProfile, triggers: next });
+                              }}
+                              placeholder="执行动作如 combo_link()"
+                            />
+                            <input
+                              type="number"
+                              step="0.2"
+                              value={rule.cooldown_seconds}
+                              onChange={(e) => {
+                                const next = [...combatProfile.triggers];
+                                next[rIdx] = { ...rule, cooldown_seconds: Number(e.target.value) || 0 };
+                                setCombatProfile({ ...combatProfile, triggers: next });
+                              }}
+                              title="冷却秒数"
+                              style={{ width: 68 }}
+                            />
+                            <button
+                              type="button"
+                              className="secondary remove-btn"
+                              onClick={() =>
+                                setCombatProfile({
+                                  ...combatProfile,
+                                  triggers: combatProfile.triggers.filter((_, idx) => idx !== rIdx),
+                                })
+                              }
+                            >
+                              ✕
+                            </button>
+                          </div>
+                        ))}
+                        <div className="combat-completion-grid">
+                          <label>
+                            胜利/结束指标 ID
+                            <select
+                              value={combatProfile.completion.until_indicator_id}
+                              onChange={(e) =>
+                                setCombatProfile({
+                                  ...combatProfile,
+                                  completion: { ...combatProfile.completion, until_indicator_id: e.target.value },
+                                })
+                              }
+                            >
+                              <option value="">不使用</option>
+                              {combatProfile.indicators.map((ind) => (
+                                <option key={ind.id} value={ind.id}>{ind.label || ind.id}</option>
+                              ))}
+                            </select>
+                          </label>
+                          <label>
+                            目标存活指标 ID
+                            <select
+                              value={combatProfile.completion.target_indicator_id}
+                              onChange={(e) =>
+                                setCombatProfile({
+                                  ...combatProfile,
+                                  completion: { ...combatProfile.completion, target_indicator_id: e.target.value },
+                                })
+                              }
+                            >
+                              <option value="">不使用</option>
+                              {combatProfile.indicators.map((ind) => (
+                                <option key={ind.id} value={ind.id}>{ind.label || ind.id}</option>
+                              ))}
+                            </select>
+                          </label>
+                          <label>
+                            最少循环轮数
+                            <input
+                              type="number"
+                              value={combatProfile.completion.min_loops}
+                              onChange={(e) =>
+                                setCombatProfile({
+                                  ...combatProfile,
+                                  completion: { ...combatProfile.completion, min_loops: Number(e.target.value) || 0 },
+                                })
+                              }
+                            />
+                          </label>
+                          <label>
+                            最大循环轮数
+                            <input
+                              type="number"
+                              value={combatProfile.completion.max_loops}
+                              onChange={(e) =>
+                                setCombatProfile({
+                                  ...combatProfile,
+                                  completion: { ...combatProfile.completion, max_loops: Number(e.target.value) || 1 },
+                                })
+                              }
+                            />
+                          </label>
+                          <label>
+                            总超时(秒)
+                            <input
+                              type="number"
+                              value={combatProfile.completion.max_duration_seconds}
+                              onChange={(e) =>
+                                setCombatProfile({
+                                  ...combatProfile,
+                                  completion: { ...combatProfile.completion, max_duration_seconds: Number(e.target.value) || 90 },
+                                })
+                              }
+                            />
+                          </label>
+                        </div>
+                      </div>
+                    )}
+
+                    {combatSubPanel === "hud" && (
+                      <div className="combat-hud-panel">
+                        <div className="combat-subhead">
+                          <strong>📡 微区视觉感知点配置（纯 OpenCV 颜色/亮度毫秒级判定，OCR 自带节流）</strong>
+                          <button
+                            type="button"
+                            className="secondary"
+                            onClick={() => {
+                              const newInd: HudIndicatorSpec = {
+                                id: `ind_${Date.now().toString(36).slice(-4)}`,
+                                label: "新 HUD 感知区",
+                                kind: "hsv_ratio",
+                                region: "0.70 0.60 0.15 0.15",
+                                color_preset: "gold",
+                                threshold: 0.2,
+                                comparator: "gte",
+                                pattern: "",
+                                check_interval_seconds: 0.9,
+                              };
+                              setCombatProfile({ ...combatProfile, indicators: [...combatProfile.indicators, newInd] });
+                            }}
+                          >
+                            ＋ 新增 HUD 感知点
+                          </button>
+                        </div>
+                        {combatProfile.indicators.map((ind, iIdx) => (
+                          <div className="combat-ind-edit-row" key={ind.id}>
+                            <input
+                              value={ind.id}
+                              onChange={(e) => {
+                                const next = [...combatProfile.indicators];
+                                next[iIdx] = { ...ind, id: e.target.value };
+                                setCombatProfile({ ...combatProfile, indicators: next });
+                              }}
+                              placeholder="指标ID"
+                            />
+                            <input
+                              value={ind.label}
+                              onChange={(e) => {
+                                const next = [...combatProfile.indicators];
+                                next[iIdx] = { ...ind, label: e.target.value };
+                                setCombatProfile({ ...combatProfile, indicators: next });
+                              }}
+                              placeholder="说明名称"
+                            />
+                            <select
+                              value={ind.kind}
+                              onChange={(e) => {
+                                const next = [...combatProfile.indicators];
+                                next[iIdx] = { ...ind, kind: e.target.value as HudIndicatorSpec["kind"] };
+                                setCombatProfile({ ...combatProfile, indicators: next });
+                              }}
+                            >
+                              <option value="hsv_ratio">HSV 色块占比</option>
+                              <option value="luma_threshold">亮度均值</option>
+                              <option value="template">图像模板</option>
+                              <option value="ocr_text">节流 OCR 文字</option>
+                            </select>
+                            <input
+                              value={ind.region}
+                              onChange={(e) => {
+                                const next = [...combatProfile.indicators];
+                                next[iIdx] = { ...ind, region: e.target.value };
+                                setCombatProfile({ ...combatProfile, indicators: next });
+                              }}
+                              placeholder="比例 x y w h"
+                            />
+                            {ind.kind === "hsv_ratio" ? (
+                              <select
+                                value={ind.color_preset}
+                                onChange={(e) => {
+                                  const next = [...combatProfile.indicators];
+                                  next[iIdx] = { ...ind, color_preset: e.target.value };
+                                  setCombatProfile({ ...combatProfile, indicators: next });
+                                }}
+                              >
+                                <option value="gold">金色(gold)</option>
+                                <option value="cyan">青蓝(cyan)</option>
+                                <option value="green">绿色(green)</option>
+                                <option value="red">红色(red)</option>
+                                <option value="white">纯白(white)</option>
+                                <option value="bright">高亮(bright)</option>
+                              </select>
+                            ) : (
+                              <input
+                                value={ind.pattern}
+                                onChange={(e) => {
+                                  const next = [...combatProfile.indicators];
+                                  next[iIdx] = { ...ind, pattern: e.target.value };
+                                  setCombatProfile({ ...combatProfile, indicators: next });
+                                }}
+                                placeholder={ind.kind === "ocr_text" ? "关键词如 击败|敌人" : "asset://..."}
+                              />
+                            )}
+                            <input
+                              type="number"
+                              step="0.05"
+                              value={ind.threshold}
+                              onChange={(e) => {
+                                const next = [...combatProfile.indicators];
+                                next[iIdx] = { ...ind, threshold: Number(e.target.value) || 0 };
+                                setCombatProfile({ ...combatProfile, indicators: next });
+                              }}
+                              title="判定阈值"
+                              style={{ width: 68 }}
+                            />
+                            <button
+                              type="button"
+                              className="secondary remove-btn"
+                              onClick={() =>
+                                setCombatProfile({
+                                  ...combatProfile,
+                                  indicators: combatProfile.indicators.filter((_, idx) => idx !== iIdx),
+                                })
+                              }
+                            >
+                              ✕
+                            </button>
                           </div>
                         ))}
                       </div>
-                    </div>
-
-                    <div className="combat-rotations-grid">
-                      <label>
-                        起手轴 opener（每行一条：如 cast_slot(1, "skill")）
-                        <textarea
-                          rows={5}
-                          value={combatProfile.opener_steps.join("\n")}
-                          onChange={(e) =>
-                            setCombatProfile({
-                              ...combatProfile,
-                              opener_steps: e.target.value.split(/\r?\n/).map((s) => s.trim()).filter(Boolean),
-                            })
-                          }
-                        />
-                      </label>
-                      <label>
-                        主循环轴 loop（支持 cast_role / combo_link / basic_attack）
-                        <textarea
-                          rows={5}
-                          value={combatProfile.loop_steps.join("\n")}
-                          onChange={(e) =>
-                            setCombatProfile({
-                              ...combatProfile,
-                              loop_steps: e.target.value.split(/\r?\n/).map((s) => s.trim()).filter(Boolean),
-                            })
-                          }
-                        />
-                      </label>
-                    </div>
-
-                    <div className="combat-indicators-summary">
-                      <strong>📡 HUD 微区感知指标（{combatProfile.indicators.length} 项） · 插轴规则（{combatProfile.triggers.length} 条）</strong>
-                      <div className="combat-ind-chips">
-                        {combatProfile.indicators.map((ind) => (
-                          <span className="combat-ind-chip" key={ind.id}>
-                            <b>{ind.label || ind.id}</b>
-                            <small>{ind.kind} · {ind.region}</small>
-                          </span>
-                        ))}
-                      </div>
-                    </div>
+                    )}
 
                     <div className="combat-footer-actions">
-                      <button type="button" className="secondary" disabled={combatBusy} onClick={() => void importMacroToCombatLoop()}>
-                        🎙️ 从宏录制导入循环轴
-                      </button>
                       <button type="button" className="secondary" disabled={combatBusy} onClick={() => void inspectCombatFrame()}>
                         📡 抓帧测试 HUD 指标
+                      </button>
+                      <button type="button" className="secondary" disabled={combatBusy} onClick={() => void testRunCombatProfile()}>
+                        🧪 在游戏中试跑战斗轴
                       </button>
                       <button
                         type="button"
@@ -3868,7 +4683,7 @@ export default function App() {
                         删除档案
                       </button>
                       <button type="button" disabled={combatBusy} onClick={() => void saveCombatProfile()}>
-                        {combatBusy ? "处理中..." : "💾 保存战斗轴档案"}
+                        {combatBusy ? "处理中..." : "💾 保存配队与战斗轴"}
                       </button>
                     </div>
 

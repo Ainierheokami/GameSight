@@ -100,7 +100,19 @@ class CombatAdapter:
             CombatSquadSlot(slot=4, role="support", skill_key="4", ultimate_key="4", combo_key="E", prefer_hold_ultimate=True),
         ]
 
-    def _find_slot(self, profile: CombatProfile, *, slot: int | None = None, role: str = "") -> CombatSquadSlot:
+    def _find_slot(
+        self,
+        profile: CombatProfile,
+        *,
+        slot: int | None = None,
+        role: str = "",
+        character: str = "",
+    ) -> CombatSquadSlot:
+        clean_char = character.strip().lower()
+        if clean_char:
+            for item in profile.squad:
+                if item.character_id.lower() == clean_char or item.character_name.lower() == clean_char:
+                    return item
         if slot is not None:
             for item in profile.squad:
                 if item.slot == slot:
@@ -122,8 +134,12 @@ class CombatAdapter:
         if name in {"sleep", "hold_key"}:
             return [self._scale_timing_step(expr, tempo)]
 
-        if name in {"cast_slot", "cast_role"}:
-            if name == "cast_slot":
+        if name in {"cast_slot", "cast_role", "cast_char"}:
+            if name == "cast_char":
+                char_key = kw.get("character") or kw.get("name") or (pos[0] if pos else "")
+                action_type = (kw.get("kind") or kw.get("action") or (pos[1] if len(pos) > 1 else "skill")).lower()
+                target = self._find_slot(profile, character=char_key)
+            elif name == "cast_slot":
                 slot_num = int(kw.get("slot") or (pos[0] if pos else "1"))
                 action_type = (kw.get("kind") or kw.get("action") or (pos[1] if len(pos) > 1 else "skill")).lower()
                 target = self._find_slot(profile, slot=slot_num)
