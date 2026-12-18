@@ -14,7 +14,7 @@ from gamesight.stamina.models import GameStaminaConfig, StaminaTargetOption
 _STAMINA_PAIR_RE = re.compile(r"(\d{1,4})\s*/\s*(\d{2,4})")
 _COUNTDOWN_HMS_RE = re.compile(r"(\d{1,2})\s*[:：]\s*(\d{2})\s*[:：]\s*(\d{2})")
 _COUNTDOWN_MS_RE = re.compile(r"(\d{1,2})\s*[:：]\s*(\d{2})")
-_COUNTDOWN_ZH_RE = re.compile(r"(?:(\d{1,2})\s*小时)?\s*(?:(\d{1,2})\s*分)?\s*(\d{1,2})\s*秒")
+_COUNTDOWN_ZH_RE = re.compile(r"(?:(\d{1,2})\s*小时)?\s*(?:(\d{1,2})\s*分钟?)?\s*(\d{1,2})\s*秒")
 
 
 @dataclass(frozen=True, slots=True)
@@ -124,20 +124,11 @@ def read_stamina_details_from_frame(
     if ocr_lines_provider is not None:
         lines = ocr_lines_provider(frame, region, lang)
     else:
-        from gamesight.vision.ocr import read_screen_lines
+        from gamesight.vision.ocr import parse_region, text_reader
 
-        roi = frame
-        if region and region.strip():
-            h, w = frame.shape[:2]
-            parts = [float(v) for v in region.replace(",", " ").split()]
-            if len(parts) == 4:
-                rx, ry, rw, rh = parts
-                x1 = max(0, min(w - 1, int(round(rx * w))))
-                y1 = max(0, min(h - 1, int(round(ry * h))))
-                x2 = max(x1 + 1, min(w, int(round((rx + rw) * w))))
-                y2 = max(y1 + 1, min(h, int(round((ry + rh) * h))))
-                roi = frame[y1:y2, x1:x2]
-        lines = [line.text for line in read_screen_lines(roi, lang=lang)]
+        h, w = frame.shape[:2]
+        parsed_region = parse_region(region, (w, h)) if (region and region.strip()) else None
+        lines = [line.text for line in text_reader.read(frame, region=parsed_region, lang=lang)]
     parsed = parse_stamina_from_lines(lines, expected_max=expected_max)
     if parsed is None:
         return None

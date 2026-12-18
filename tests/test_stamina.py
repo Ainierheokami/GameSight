@@ -34,7 +34,7 @@ def test_parse_stamina_prefers_pair_near_expected_max() -> None:
     assert parse_stamina_from_lines(endfield_lines, expected_max=200) == (162, 200)
 
 
-def test_read_stamina_from_frame_with_provider() -> None:
+def test_read_stamina_from_frame_with_provider(monkeypatch: pytest.MonkeyPatch) -> None:
     frame = np.zeros((1080, 1920, 3), dtype=np.uint8)
     parsed = read_stamina_from_frame(
         frame,
@@ -43,6 +43,17 @@ def test_read_stamina_from_frame_with_provider() -> None:
         ocr_lines_provider=lambda _f, _r, _l: ["186/300"],
     )
     assert parsed == (186, 300)
+
+    import gamesight.vision.ocr as ocr_mod
+    from gamesight.stamina import read_stamina_details_from_frame
+
+    monkeypatch.setattr(
+        ocr_mod.text_reader,
+        "read",
+        lambda _img, region=None, lang="": [SimpleNamespace(text="258/300"), SimpleNamespace(text="下一点回复 04:12")],
+    )
+    det = read_stamina_details_from_frame(frame, region="0.68 0.02 0.25 0.14", expected_max=300)
+    assert det == (258, 300, 252.0)
 
 
 def test_build_stamina_clear_plan_splits_batches_and_respects_reserve() -> None:
@@ -240,6 +251,7 @@ def test_offline_phase_lock_consumption_and_error_tracking(tmp_path: Path) -> No
     from gamesight.stamina import parse_recovery_countdown_from_lines
 
     assert parse_recovery_countdown_from_lines(["距离下一点恢复 02:30"], recovery_seconds=360.0) == 150.0
+    assert parse_recovery_countdown_from_lines(["下次恢复：04分钟21秒"], recovery_seconds=360.0) == 261.0
     assert parse_recovery_countdown_from_lines(["全部恢复 01:02:15"], recovery_seconds=360.0) == 135.0
 
     paths = AppPaths.for_project(tmp_path)
