@@ -1,0 +1,17 @@
+{
+  "schema_version": 2,
+  "id": "endfield_helper_cancel_no_stamina",
+  "game_id": "game_02",
+  "name": "助手-理智不足取消并退出",
+  "description": "遇到当前理智不足提示时点取消、点离开(若有)并退回大世界",
+  "enabled": true,
+  "steps": [
+    "find_text(text=\"取消\", region=\"0.30 0.55 0.25 0.16\", action=\"click\", timeout_seconds=3, on_failure=\"skip\")",
+    "sleep(seconds=1.0)",
+    "find_text(text=\"离开\", region=\"0.55 0.82 0.22 0.14\", action=\"click\", timeout_seconds=3, on_failure=\"skip\")",
+    "sleep(seconds=4.5)",
+    "find_text(text=\"F7|F8|F9|ESC\", region=\"0.70 0.0 0.30 0.05\", action=\"none\", timeout_seconds=25, on_failure=\"skip\")",
+    "run_script(script_id=\"endfield_helper_back_to_world\")"
+  ],
+  "scope": "game"
+}

@@ -3,15 +3,22 @@
   "id": "starrail_script_06",
   "game_id": "starrail",
   "name": "自动领取委托",
-  "description": "",
+  "description": "打开手机菜单 -> 委托 -> 领取奖励，最后关闭右上角退回大世界",
   "enabled": true,
   "steps": [
-    "find_template(path=\"asset://crop_046836\", confidence=0.75, action=\"none\", timeout_seconds=60, stable_frames=2, stable_tolerance_px=8, on_failure=\"skip_script\")",
-    "press_scan_codes(scan_code=Esc)",
-    "find_template(path=\"asset://crop_258096\", confidence=0.85, action=\"click\", timeout_seconds=5, stable_frames=2, stable_tolerance_px=8, on_failure=\"skip_script\")",
-    "find_template(path=\"asset://crop_330804\", confidence=0.85, action=\"click\", timeout_seconds=5, stable_frames=2, stable_tolerance_px=8, on_failure=\"skip_script\")",
-    "find_template(path=\"asset://crop_033310\", confidence=0.85, action=\"click\", timeout_seconds=5, stable_frames=2, stable_tolerance_px=8, on_failure=\"skip_script\")",
-    "while_template(path=\"asset://crop_073683\", confidence=0.8, initial_wait=10, max_duration=120, on_failure=\"skip_script\", script_id=\"starrail_script_07\", max_iterations=3, interval_seconds=1)"
+    "foreground_window",
+    "sleep(seconds=0.8)",
+    "retry_until(scan_code=\"Esc\", until_text=\"委托\", max_attempts=3, interval_seconds=1.8, on_failure=\"skip_script\")",
+    "find_text(text=\"委托\", region=\"0.68 0.30 0.25 0.20\", action=\"click\", timeout_seconds=5, on_failure=\"skip_script\")",
+    "sleep(seconds=1.5)",
+    "find_text(text=\"领取奖励\", region=\"0.62 0.85 0.36 0.14\", action=\"click\", timeout_seconds=4, on_failure=\"skip\")",
+    "sleep(seconds=1.5)",
+    "click(x=960, y=150)",
+    "sleep(seconds=0.8)",
+    "click(x=1858, y=64)",
+    "sleep(seconds=1.2)",
+    "press_scan_codes(scan_code=\"Esc\")",
+    "sleep(seconds=1.2)"
   ],
   "scope": "game"
 }

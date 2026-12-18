@@ -1,0 +1,28 @@
+{
+  "schema_version": 2,
+  "id": "endfield_helper_combat_burst",
+  "game_id": "game_02",
+  "name": "助手-协议空间战斗连招",
+  "description": "释放 1/2/3/4 技能、连携技 E、普攻与终结技",
+  "enabled": true,
+  "steps": [
+    "press_scan_codes(scan_code=\"1\")",
+    "sleep(seconds=0.3)",
+    "press_scan_codes(scan_code=\"E\")",
+    "sleep(seconds=0.25)",
+    "press_scan_codes(scan_code=\"2\")",
+    "sleep(seconds=0.3)",
+    "press_scan_codes(scan_code=\"E\")",
+    "sleep(seconds=0.25)",
+    "press_scan_codes(scan_code=\"3\")",
+    "sleep(seconds=0.3)",
+    "press_scan_codes(scan_code=\"4\")",
+    "sleep(seconds=0.3)",
+    "press_scan_codes(scan_code=\"E\")",
+    "sleep(seconds=0.25)",
+    "hold_key(scan_code=\"3\", seconds=0.6)",
+    "hold_key(scan_code=\"4\", seconds=0.6)",
+    "sleep(seconds=1.2)"
+  ],
+  "scope": "game"
+}

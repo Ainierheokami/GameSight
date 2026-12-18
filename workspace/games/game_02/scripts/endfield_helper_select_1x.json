@@ -1,0 +1,13 @@
+{
+  "schema_version": 2,
+  "id": "endfield_helper_select_1x",
+  "game_id": "game_02",
+  "name": "助手-兜底选择1倍体力奖励",
+  "description": "当理智消耗许可不足未选中2倍时，兜底选择1倍80理智奖励",
+  "enabled": true,
+  "steps": [
+    "find_text(text=\"80获得奖励|消耗\", region=\"0.25 0.40 0.50 0.16\", action=\"click\", timeout_seconds=2, on_failure=\"skip\")",
+    "sleep(seconds=0.4)"
+  ],
+  "scope": "game"
+}

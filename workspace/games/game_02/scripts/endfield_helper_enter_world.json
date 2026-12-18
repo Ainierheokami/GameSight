@@ -1,0 +1,16 @@
+{
+  "schema_version": 2,
+  "id": "endfield_helper_enter_world",
+  "game_id": "game_02",
+  "name": "助手-标题界面点击进入大世界",
+  "description": "在标题登录界面点击继续并等待进入大世界主界面",
+  "enabled": true,
+  "steps": [
+    "find_text(text=\"点击任意位置继续\", action=\"click\", timeout_seconds=45, on_failure=\"skip\")",
+    "sleep(seconds=4.0)",
+    "find_text(text=\"F7|F8|F9|ESC\", region=\"0.70 0.0 0.30 0.05\", action=\"none\", timeout_seconds=45, on_failure=\"skip\")",
+    "sleep(seconds=1.5)",
+    "run_script(script_id=\"endfield_helper_back_to_world\")"
+  ],
+  "scope": "game"
+}

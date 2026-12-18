@@ -1,0 +1,9 @@
+{
+  "schema_version": 2,
+  "id": "game_02",
+  "name": "终末地",
+  "process_name": "endfield.exe",
+  "reference_resolution": "1920x1080",
+  "ocr_lang": "",
+  "archived": false
+}

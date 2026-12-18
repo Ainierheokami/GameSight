@@ -1,0 +1,13 @@
+{
+  "schema_version": 2,
+  "id": "endfield_helper_click_blank",
+  "game_id": "game_02",
+  "name": "助手-点击底部空白关闭结算",
+  "description": "关闭制作成功/获得奖励等无法被Esc关闭的结算弹窗",
+  "enabled": true,
+  "steps": [
+    "click(x=960, y=900)",
+    "sleep(seconds=0.8)"
+  ],
+  "scope": "game"
+}

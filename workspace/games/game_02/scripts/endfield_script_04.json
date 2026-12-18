@@ -1,0 +1,22 @@
+{
+  "schema_version": 2,
+  "id": "endfield_script_04",
+  "game_id": "game_02",
+  "name": "收取每日信用",
+  "description": "按 F5 进入采购中心 -> 信用交易所，点击左下角收取信用",
+  "enabled": true,
+  "steps": [
+    "run_script(script_id=\"endfield_helper_back_to_world\")",
+    "press_scan_codes(scan_code=\"F5\")",
+    "sleep(seconds=1.5)",
+    "find_text(text=\"信用交易所\", region=\"0.55 0.04 0.30 0.12\", action=\"click\", timeout_seconds=4, on_failure=\"skip_script\")",
+    "sleep(seconds=1.2)",
+    "find_text(text=\"收取信用\", region=\"0.02 0.86 0.22 0.12\", action=\"click\", timeout_seconds=3, on_failure=\"skip\")",
+    "sleep(seconds=1.2)",
+    "sleep(seconds=1.2)",
+    "click(x=960, y=900)",
+    "sleep(seconds=0.8)",
+    "run_script(script_id=\"endfield_helper_back_to_world\")"
+  ],
+  "scope": "game"
+}

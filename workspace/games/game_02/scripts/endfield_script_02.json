@@ -1,0 +1,14 @@
+{
+  "schema_version": 2,
+  "id": "endfield_script_02",
+  "game_id": "game_02",
+  "name": "登录并进入大世界",
+  "description": "过开机忠告与资源加载，点击进入游戏并等待到达大世界界面",
+  "enabled": true,
+  "steps": [
+    "foreground_window(process_name=\"endfield.exe\")",
+    "sleep(seconds=1.0)",
+    "if_not_text(text=\"F7|F8|F9|ESC\", region=\"0.70 0.0 0.30 0.05\", timeout=2.0, then_script=\"endfield_helper_enter_world\")"
+  ],
+  "scope": "game"
+}

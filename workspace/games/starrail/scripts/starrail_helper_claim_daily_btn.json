@@ -1,0 +1,13 @@
+{
+  "schema_version": 2,
+  "id": "starrail_helper_claim_daily_btn",
+  "game_id": "starrail",
+  "name": "助手-点击单条活跃度领取",
+  "description": "在每日实训界面点击一次「领取」",
+  "enabled": true,
+  "steps": [
+    "find_text(text=\"领取\", region=\"0.14 0.68 0.78 0.16\", action=\"click\", timeout_seconds=2, on_failure=\"skip\")",
+    "sleep(seconds=0.7)"
+  ],
+  "scope": "game"
+}

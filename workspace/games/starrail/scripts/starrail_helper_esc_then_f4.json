@@ -1,0 +1,15 @@
+{
+  "schema_version": 2,
+  "id": "starrail_helper_esc_then_f4",
+  "game_id": "starrail",
+  "name": "助手-退回大世界并开指南",
+  "description": "从地图/弹窗按一次 Esc 退到大世界，稳定后单次按 F4 打开指南",
+  "enabled": true,
+  "steps": [
+    "press_scan_codes(scan_code=\"Esc\")",
+    "sleep(seconds=1.8)",
+    "press_scan_codes(scan_code=\"F4\")",
+    "sleep(seconds=2.2)"
+  ],
+  "scope": "game"
+}

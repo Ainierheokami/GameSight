@@ -1,0 +1,13 @@
+{
+  "schema_version": 2,
+  "id": "endfield_helper_esc_once",
+  "game_id": "game_02",
+  "name": "助手-按一次Esc",
+  "description": "按一次 Esc 并等待界面响应",
+  "enabled": true,
+  "steps": [
+    "press_scan_codes(scan_code=\"Esc\")",
+    "sleep(seconds=1.0)"
+  ],
+  "scope": "game"
+}

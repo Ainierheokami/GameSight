@@ -1,0 +1,13 @@
+{
+  "schema_version": 2,
+  "id": "starrail_helper_calyx_plus",
+  "game_id": "starrail",
+  "name": "助手-增加花萼挑战次数",
+  "description": "点击花萼界面 + 号按钮一次",
+  "enabled": true,
+  "steps": [
+    "click(x=1840, y=888)",
+    "sleep(seconds=0.08)"
+  ],
+  "scope": "game"
+}

@@ -1,0 +1,13 @@
+{
+  "schema_version": 2,
+  "id": "endfield_helper_grid_leg4",
+  "game_id": "game_02",
+  "name": "助手-裂隙寻路第4区(前深)",
+  "description": "回中前探3再左右扫(-2..+2,+2..+5)",
+  "enabled": true,
+  "steps": [
+    "loop(script_id=\"endfield_helper_guard_seek_s\", count=3, interval_seconds=0.08)",
+    "loop(script_id=\"endfield_helper_guard_seek_a\", count=4, interval_seconds=0.08)"
+  ],
+  "scope": "game"
+}

@@ -1,0 +1,21 @@
+{
+  "schema_version": 2,
+  "id": "endfield_script_06",
+  "game_id": "game_02",
+  "name": "刷协议空间清体力",
+  "description": "进入行动手册-索引-协议空间·干员经验（五级）连续通关2轮消耗理智并离开返回大世界",
+  "enabled": true,
+  "steps": [
+    "run_script(script_id=\"endfield_helper_back_to_world\")",
+    "press_scan_codes(scan_code=\"F8\")",
+    "sleep(seconds=1.2)",
+    "find_text(text=\"索引\", region=\"0.20 0.18 0.65 0.08\", action=\"click\", timeout_seconds=3)",
+    "sleep(seconds=1.0)",
+    "find_text(text=\"前往\", region=\"0.70 0.30 0.25 0.20\", nth=1, action=\"click\", timeout_seconds=3)",
+    "sleep(seconds=1.5)",
+    "find_text(text=\"进入协议空间\", region=\"0.70 0.85 0.28 0.12\", action=\"click\", timeout_seconds=4)",
+    "sleep(seconds=2.0)",
+    "if_text(text=\"理智不足|无法领取奖励\", region=\"0.25 0.35 0.50 0.25\", timeout=2.0, then_script=\"endfield_helper_cancel_no_stamina\", else_script=\"endfield_helper_stage_squad_and_enter\")"
+  ],
+  "scope": "game"
+}

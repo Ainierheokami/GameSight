@@ -1,0 +1,14 @@
+{
+  "schema_version": 2,
+  "id": "endfield_helper_stage_squad_and_enter",
+  "game_id": "game_02",
+  "name": "助手-编队确认并进入协议空间",
+  "description": "在编队界面点击进入协议空间并执行第1与第2轮挑战",
+  "enabled": true,
+  "steps": [
+    "find_text(text=\"进入协议空间\", region=\"0.72 0.85 0.26 0.14\", action=\"click\", timeout_seconds=25)",
+    "sleep(seconds=2.5)",
+    "run_script(script_id=\"endfield_helper_stage_enter_and_run2\")"
+  ],
+  "scope": "game"
+}

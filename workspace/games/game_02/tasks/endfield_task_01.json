@@ -1,0 +1,48 @@
+{
+  "schema_version": 2,
+  "id": "endfield_task_01",
+  "game_id": "game_02",
+  "name": "终末地-自动每日",
+  "description": "冷热启动进入终末地 -> 收邮件/信用/活动签到 -> 协议空间2连刷消耗理智 -> 背包简易制作 -> 领取行动手册全部日常与活跃度/通行证奖励 -> 关闭游戏",
+  "enabled": true,
+  "scripts": [
+    {
+      "script_id": "endfield_script_01",
+      "enabled": true
+    },
+    {
+      "script_id": "endfield_script_02",
+      "enabled": true
+    },
+    {
+      "script_id": "endfield_script_03",
+      "enabled": true
+    },
+    {
+      "script_id": "endfield_script_04",
+      "enabled": true
+    },
+    {
+      "script_id": "endfield_script_05",
+      "enabled": true
+    },
+    {
+      "script_id": "endfield_script_06",
+      "enabled": true
+    },
+    {
+      "script_id": "endfield_script_07",
+      "enabled": true
+    },
+    {
+      "script_id": "endfield_script_08",
+      "enabled": true
+    },
+    {
+      "script_id": "endfield_script_09",
+      "enabled": true
+    }
+  ],
+  "steps": [],
+  "scope": "game"
+}

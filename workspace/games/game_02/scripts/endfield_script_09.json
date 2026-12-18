@@ -1,0 +1,14 @@
+{
+  "schema_version": 2,
+  "id": "endfield_script_09",
+  "game_id": "game_02",
+  "name": "关闭游戏",
+  "description": "安全分离 HUD 并结束终末地与鹰角启动器进程，自动释放虚拟屏",
+  "enabled": true,
+  "steps": [
+    "detach_hud",
+    "kill_process(process_name=\"endfield.exe\", force=true, tree=true)",
+    "kill_process(process_name=\"games.exe\", force=true, tree=true, on_failure=\"skip\")"
+  ],
+  "scope": "game"
+}

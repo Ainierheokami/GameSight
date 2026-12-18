@@ -1,0 +1,13 @@
+{
+  "schema_version": 2,
+  "id": "starrail_helper_survival_tab",
+  "game_id": "starrail",
+  "name": "助手-切换生存索引页",
+  "description": "在星际和平指南界面点击顶部第2个纯图标Tab「生存索引」",
+  "enabled": true,
+  "steps": [
+    "find_template(path=\"asset://guide_survival_tab\", confidence=0.80, action=\"click\", timeout_seconds=5, on_failure=\"skip\")",
+    "sleep(seconds=1.2)"
+  ],
+  "scope": "game"
+}

@@ -1,0 +1,19 @@
+{
+  "schema_version": 2,
+  "id": "endfield_script_01",
+  "game_id": "game_02",
+  "name": "打开游戏并等待就绪",
+  "description": "冷启动时拉起鹰角启动器并点击开始游戏；已运行时自动复用并移入虚拟屏",
+  "enabled": true,
+  "steps": [
+    "launch_process(skip_if_running=true)",
+    "sleep(seconds=1.5)",
+    "if_not_text(text=\"UID:|点击任意位置继续|正在加载|撤离|ESC\", timeout=1.0, then_script=\"endfield_helper_launcher_start\")",
+    "wait_window(process_name=\"endfield.exe\", timeout_seconds=45)",
+    "move_to_monitor(process_name=\"endfield.exe\", monitor_index=1, ensure_vdd=true, hide_from_taskbar=false, on_failure=\"skip\")",
+    "bind_capture(process_name=\"endfield.exe\")",
+    "foreground_window(process_name=\"endfield.exe\")",
+    "sleep(seconds=2.0)"
+  ],
+  "scope": "game"
+}

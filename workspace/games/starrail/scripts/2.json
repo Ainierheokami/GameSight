@@ -3,11 +3,12 @@
   "id": "2",
   "game_id": "starrail",
   "name": "登陆游戏",
-  "description": "",
+  "description": "登陆游戏：只在登录界面上点「进入」。找不到按钮说明人已经在游戏里，短超时后跳过即可，不再死等 120 秒 abort",
   "enabled": true,
   "steps": [
     "foreground_window",
-    "find_template(path=\"asset://crop_096637\", confidence=0.85, action=\"click\", timeout_seconds=120, stable_frames=2, stable_tolerance_px=8, on_failure=\"abort\")"
+    "find_template(path=\"asset://login_enter_btn2\", confidence=0.85, action=\"click\", timeout_seconds=8, stable_frames=2, stable_tolerance_px=8, on_failure=\"skip\")",
+    "sleep(seconds=12)"
   ],
   "scope": "game"
 }

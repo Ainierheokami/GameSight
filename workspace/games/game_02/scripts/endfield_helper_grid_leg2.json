@@ -1,0 +1,13 @@
+{
+  "schema_version": 2,
+  "id": "endfield_helper_grid_leg2",
+  "game_id": "game_02",
+  "name": "助手-裂隙寻路第2区(左侧)",
+  "description": "左移2后退4覆盖(-2,-2..+2)",
+  "enabled": true,
+  "steps": [
+    "loop(script_id=\"endfield_helper_guard_seek_d\", count=6, interval_seconds=0.08)",
+    "loop(script_id=\"endfield_helper_guard_seek_s\", count=4, interval_seconds=0.08)"
+  ],
+  "scope": "game"
+}

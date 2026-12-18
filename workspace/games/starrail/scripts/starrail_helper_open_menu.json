@@ -1,0 +1,14 @@
+{
+  "schema_version": 2,
+  "id": "starrail_helper_open_menu",
+  "game_id": "starrail",
+  "name": "助手-打开星际和平指南",
+  "description": "单次 F4 打开星际和平指南；若停在地图/弹窗界面导致 F4 无效，再先 Esc 退回大世界并按一次 F4",
+  "enabled": true,
+  "steps": [
+    "press_scan_codes(scan_code=\"F4\")",
+    "sleep(seconds=2.2)",
+    "if_not_text(text=\"星际和平指南\", then_script=\"starrail_helper_esc_then_f4\")"
+  ],
+  "scope": "game"
+}

@@ -1,0 +1,12 @@
+{
+  "schema_version": 2,
+  "id": "endfield_helper_guard_seek_w",
+  "game_id": "game_02",
+  "name": "助手-未见领奖提示则前探",
+  "description": "未出现领取奖励时向前探一步",
+  "enabled": true,
+  "steps": [
+    "if_not_text(text=\"领取奖励\", region=\"0.45 0.40 0.40 0.40\", timeout=0.3, then_script=\"endfield_helper_seek_w\")"
+  ],
+  "scope": "game"
+}

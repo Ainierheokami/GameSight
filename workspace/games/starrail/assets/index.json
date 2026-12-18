@@ -110,6 +110,351 @@
       "id": "crop_066250",
       "name": "crop_066250",
       "file": "files/crop_066250.png"
+    },
+    {
+      "id": "login_enter_btn",
+      "name": "login_enter_btn",
+      "file": "files/login_enter_btn.png"
+    },
+    {
+      "id": "login_enter_btn2",
+      "name": "login_enter_btn2",
+      "file": "files/login_enter_btn2.png"
+    },
+    {
+      "id": "daily_active_clean",
+      "name": "daily_active_clean",
+      "file": "files/daily_active_clean.png"
+    },
+    {
+      "id": "weituo_icon",
+      "name": "weituo_icon",
+      "file": "files/weituo_icon.png"
+    },
+    {
+      "id": "task_icon",
+      "name": "task_icon",
+      "file": "files/task_icon.png"
+    },
+    {
+      "id": "task_red_dot",
+      "name": "task_red_dot",
+      "file": "files/task_red_dot.png"
+    },
+    {
+      "id": "task_cell_reddot",
+      "name": "task_cell_reddot",
+      "file": "files/task_cell_reddot.png"
+    },
+    {
+      "id": "zhinan_icon",
+      "name": "zhinan_icon",
+      "file": "files/zhinan_icon.png"
+    },
+    {
+      "id": "zhinan_icon2",
+      "name": "zhinan_icon2",
+      "file": "files/zhinan_icon2.png"
+    },
+    {
+      "id": "lingqu_btn",
+      "name": "lingqu_btn",
+      "file": "files/lingqu_btn.png"
+    },
+    {
+      "id": "lingqu_btn2",
+      "name": "lingqu_btn2",
+      "file": "files/lingqu_btn2.png"
+    },
+    {
+      "id": "lingqu_btn3",
+      "name": "lingqu_btn3",
+      "file": "files/lingqu_btn3.png"
+    },
+    {
+      "id": "box_ready",
+      "name": "box_ready",
+      "file": "files/box_ready.png"
+    },
+    {
+      "id": "box_ready2",
+      "name": "box_ready2",
+      "file": "files/box_ready2.png"
+    },
+    {
+      "id": "box_ready3",
+      "name": "box_ready3",
+      "file": "files/box_ready3.png"
+    },
+    {
+      "id": "tmp_panel_zone",
+      "name": "tmp_panel_zone",
+      "file": "files/tmp_panel_zone.png"
+    },
+    {
+      "id": "challenge_btn",
+      "name": "challenge_btn",
+      "file": "files/challenge_btn.png"
+    },
+    {
+      "id": "team_confirm_btn",
+      "name": "team_confirm_btn",
+      "file": "files/team_confirm_btn.png"
+    },
+    {
+      "id": "team_confirm_btn2",
+      "name": "team_confirm_btn2",
+      "file": "files/team_confirm_btn2.png"
+    },
+    {
+      "id": "start_challenge_btn",
+      "name": "start_challenge_btn",
+      "file": "files/start_challenge_btn.png"
+    },
+    {
+      "id": "exit_stage_btn",
+      "name": "exit_stage_btn",
+      "file": "files/exit_stage_btn.png"
+    },
+    {
+      "id": "zhinan_icon_real",
+      "name": "zhinan_icon_real",
+      "file": "files/zhinan_icon_real.png"
+    },
+    {
+      "id": "jinru_btn",
+      "name": "jinru_btn",
+      "file": "files/jinru_btn.png"
+    },
+    {
+      "id": "jinru_btn2",
+      "name": "jinru_btn2",
+      "file": "files/jinru_btn2.png"
+    },
+    {
+      "id": "jinru_btn3",
+      "name": "jinru_btn3",
+      "file": "files/jinru_btn3.png"
+    },
+    {
+      "id": "challenge_btn2",
+      "name": "challenge_btn2",
+      "file": "files/challenge_btn2.png"
+    },
+    {
+      "id": "start_challenge_btn-2",
+      "name": "start_challenge_btn",
+      "file": "files/start_challenge_btn-2.png"
+    },
+    {
+      "id": "crop_topbar",
+      "name": "crop_topbar",
+      "file": "files/crop_topbar.png"
+    },
+    {
+      "id": "weituo_icon2",
+      "name": "weituo_icon2",
+      "file": "files/weituo_icon2.png"
+    },
+    {
+      "id": "zhinan_icon3",
+      "name": "zhinan_icon3",
+      "file": "files/zhinan_icon3.png"
+    },
+    {
+      "id": "weituo_icon_1872",
+      "name": "weituo_icon_1872",
+      "file": "files/weituo_icon_1872.png",
+      "source_size": {
+        "width": 1872,
+        "height": 872
+      },
+      "source_rect": {
+        "x": 1672,
+        "y": 250,
+        "width": 70,
+        "height": 70
+      }
+    },
+    {
+      "id": "zhinan_icon_1920",
+      "name": "zhinan_icon_1920",
+      "file": "files/zhinan_icon_1920.png",
+      "source_size": {
+        "width": 1920,
+        "height": 1080
+      },
+      "source_rect": {
+        "x": 1255,
+        "y": 695,
+        "width": 100,
+        "height": 100
+      }
+    },
+    {
+      "id": "lingqu_btn_1920",
+      "name": "lingqu_btn_1920",
+      "file": "files/lingqu_btn_1920.png",
+      "source_size": {
+        "width": 1920,
+        "height": 1080
+      },
+      "source_rect": {
+        "x": 262,
+        "y": 814,
+        "width": 176,
+        "height": 48
+      }
+    },
+    {
+      "id": "crop_youjian_1920",
+      "name": "crop_youjian_1920",
+      "file": "files/crop_youjian_1920.png",
+      "source_size": {
+        "width": 1920,
+        "height": 1080
+      },
+      "source_rect": {
+        "x": 1352,
+        "y": 12,
+        "width": 56,
+        "height": 48
+      }
+    },
+    {
+      "id": "crop_youjian_icon",
+      "name": "crop_youjian_icon",
+      "file": "files/crop_youjian_icon.png",
+      "source_size": {
+        "width": 1920,
+        "height": 1080
+      },
+      "source_rect": {
+        "x": 1462,
+        "y": 10,
+        "width": 56,
+        "height": 48
+      }
+    },
+    {
+      "id": "crop_mail_real",
+      "name": "crop_mail_real",
+      "file": "files/crop_mail_real.png",
+      "source_size": {
+        "width": 1920,
+        "height": 1080
+      },
+      "source_rect": {
+        "x": 1532,
+        "y": 10,
+        "width": 58,
+        "height": 56
+      }
+    },
+    {
+      "id": "crop_mail_menu",
+      "name": "crop_mail_menu",
+      "file": "files/crop_mail_menu.png",
+      "source_size": {
+        "width": 1920,
+        "height": 1080
+      },
+      "source_rect": {
+        "x": 1816,
+        "y": 252,
+        "width": 104,
+        "height": 104
+      }
+    },
+    {
+      "id": "crop_claim_all",
+      "name": "crop_claim_all",
+      "file": "files/crop_claim_all.png",
+      "source_size": {
+        "width": 1920,
+        "height": 1080
+      },
+      "source_rect": {
+        "x": 320,
+        "y": 690,
+        "width": 250,
+        "height": 56
+      }
+    },
+    {
+      "id": "crop_claim_all2",
+      "name": "crop_claim_all2",
+      "file": "files/crop_claim_all2.png",
+      "source_size": {
+        "width": 1920,
+        "height": 1080
+      },
+      "source_rect": {
+        "x": 338,
+        "y": 946,
+        "width": 212,
+        "height": 56
+      }
+    },
+    {
+      "id": "crop_mail_entry",
+      "name": "crop_mail_entry",
+      "file": "files/crop_mail_entry.png",
+      "source_size": {
+        "width": 1920,
+        "height": 1080
+      },
+      "source_rect": {
+        "x": 1255,
+        "y": 5,
+        "width": 70,
+        "height": 50
+      }
+    },
+    {
+      "id": "zhinan_icon_v2",
+      "name": "zhinan_icon_v2",
+      "file": "files/zhinan_icon_v2.png",
+      "source_size": {
+        "width": 1920,
+        "height": 1080
+      },
+      "source_rect": {
+        "x": 1557,
+        "y": 27,
+        "width": 62,
+        "height": 62
+      }
+    },
+    {
+      "id": "zhinan_menu_icon",
+      "name": "zhinan_menu_icon",
+      "file": "files/zhinan_menu_icon.png",
+      "source_size": {
+        "width": 1920,
+        "height": 1080
+      },
+      "source_rect": {
+        "x": 1280,
+        "y": 695,
+        "width": 125,
+        "height": 105
+      }
+    },
+    {
+      "id": "guide_survival_tab",
+      "name": "guide_survival_tab",
+      "file": "files/guide_survival_tab.png",
+      "source_size": {
+        "width": 1920,
+        "height": 1080
+      },
+      "source_rect": {
+        "x": 454,
+        "y": 183,
+        "width": 58,
+        "height": 57
+      }
     }
   ]
 }

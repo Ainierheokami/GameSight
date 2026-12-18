@@ -1,0 +1,23 @@
+{
+  "schema_version": 2,
+  "id": "endfield_script_05",
+  "game_id": "game_02",
+  "name": "活动中心签到与领奖",
+  "description": "按 F7 打开活动中心，关闭更新弹窗并尝试领取签到/活动奖励",
+  "enabled": true,
+  "steps": [
+    "run_script(script_id=\"endfield_helper_back_to_world\")",
+    "press_scan_codes(scan_code=\"F7\")",
+    "sleep(seconds=1.5)",
+    "if_text(text=\"奖励预览|新内容已开放\", region=\"0.0 0.25 0.50 0.55\", timeout=1.0, then_script=\"endfield_helper_esc_once\")",
+    "find_text(text=\"签到|报到\", region=\"0.02 0.15 0.22 0.72\", action=\"click\", timeout_seconds=2, on_failure=\"skip\")",
+    "sleep(seconds=1.0)",
+    "find_text(text=\"全部领取|一键领取|领取|签到\", region=\"0.25 0.25 0.72 0.70\", action=\"click\", timeout_seconds=2, on_failure=\"skip\")",
+    "sleep(seconds=1.0)",
+    "sleep(seconds=1.2)",
+    "click(x=960, y=900)",
+    "sleep(seconds=0.6)",
+    "run_script(script_id=\"endfield_helper_back_to_world\")"
+  ],
+  "scope": "game"
+}

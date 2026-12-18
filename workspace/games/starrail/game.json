@@ -3,5 +3,7 @@
   "id": "starrail",
   "name": "星铁",
   "process_name": "starrail.exe",
+  "reference_resolution": "",
+  "ocr_lang": "",
   "archived": false
 }

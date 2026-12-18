@@ -1,0 +1,12 @@
+{
+  "schema_version": 2,
+  "id": "endfield_helper_back_to_world",
+  "game_id": "game_02",
+  "name": "助手-安全退回大世界",
+  "description": "最多按 4 次 Esc 安全回到终末地大世界主界面（已在大世界时不误开菜单）",
+  "enabled": true,
+  "steps": [
+    "loop(script_id=\"endfield_helper_guard_esc\", count=4, interval_seconds=0.1)"
+  ],
+  "scope": "game"
+}

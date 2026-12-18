@@ -3,14 +3,20 @@
   "id": "starrail_script_08",
   "game_id": "starrail",
   "name": "自动领取邮件",
-  "description": "",
+  "description": "开手机菜单检测邮件红点，有则点入全部领取并退出；无未读邮件则安全跳过",
   "enabled": true,
   "steps": [
-    "press_scan_codes(scan_code=Esc)",
-    "find_template(path=\"asset://crop_021859\", confidence=0.75, action=\"click\", timeout_seconds=5, stable_frames=2, stable_tolerance_px=8, on_failure=\"skip_script\")",
-    "find_template(path=\"asset://crop_066250\", confidence=0.85, action=\"click\", timeout_seconds=5, stable_frames=2, stable_tolerance_px=8, on_failure=\"skip_script\")",
-    "find_template(path=\"asset://crop_033310\", confidence=0.85, action=\"click\", timeout_seconds=5, stable_frames=2, stable_tolerance_px=8, on_failure=\"skip_script\")",
-    "while_template(path=\"asset://crop_073683\", confidence=0.8, initial_wait=5, max_duration=120, on_failure=\"skip_script\", script_id=\"starrail_script_07\", max_iterations=3, interval_seconds=1)"
+    "retry_until(scan_code=\"Esc\", until_text=\"委托\", max_attempts=3, interval_seconds=1.8, on_failure=\"skip_script\")",
+    "find_template(path=\"asset://crop_mail_menu\", confidence=0.82, action=\"click\", timeout_seconds=3, stable_frames=1, on_failure=\"skip_script\")",
+    "sleep(seconds=1.2)",
+    "find_text(text=\"全部领取\", action=\"click\", timeout_seconds=4, on_failure=\"skip\")",
+    "sleep(seconds=1.2)",
+    "click(x=960, y=150)",
+    "sleep(seconds=0.8)",
+    "click(x=1858, y=64)",
+    "sleep(seconds=1.0)",
+    "press_scan_codes(scan_code=\"Esc\")",
+    "sleep(seconds=1.2)"
   ],
   "scope": "game"
 }

@@ -1,0 +1,22 @@
+{
+  "schema_version": 2,
+  "id": "endfield_script_07",
+  "game_id": "game_02",
+  "name": "背包简易制作日常",
+  "description": "按 B 打开背包进入简易制作制作1次基础药粉以补足每日活跃度",
+  "enabled": true,
+  "steps": [
+    "run_script(script_id=\"endfield_helper_back_to_world\")",
+    "press_scan_codes(scan_code=\"B\")",
+    "sleep(seconds=1.2)",
+    "find_text(text=\"简易制作\", region=\"0.72 0.20 0.18 0.10\", action=\"click\", timeout_seconds=3, on_failure=\"skip_script\")",
+    "sleep(seconds=1.0)",
+    "find_text(text=\"制作\", region=\"0.82 0.88 0.16 0.10\", action=\"click\", timeout_seconds=3, on_failure=\"skip_script\")",
+    "sleep(seconds=1.5)",
+    "sleep(seconds=1.2)",
+    "click(x=960, y=900)",
+    "sleep(seconds=0.8)",
+    "run_script(script_id=\"endfield_helper_back_to_world\")"
+  ],
+  "scope": "game"
+}
