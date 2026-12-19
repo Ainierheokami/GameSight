@@ -462,7 +462,7 @@ const stepTemplates = [
     id: "wait_window",
     category: "窗口与流程",
     hint: "⏳ 等待窗口就绪",
-    fields: [["process_name", "目标进程名", "留空自动等待所属游戏窗口就绪"], ["timeout_seconds", "超时秒数", "60 (留空为持续无限等待直至就绪)"]],
+    fields: [["process_name", "目标进程名", "留空自动等待所属游戏窗口就绪"], ["timeout_seconds", "超时秒数", "60 (留空为持续无限等待直至就绪)"], ["foreground", "是否切到前台", "true (游戏还在启动时填 false)"]],
   },
   {
     id: "sleep",

@@ -515,7 +515,7 @@ _STEP_REFERENCE: dict[str, object] = {
             "params": "skip_if_running=true, auto_bind=true, wait_window_seconds, executable, args, cwd, then_script",
             "use": "启动游戏（默认用游戏档案里的程序），并自动绑定捕获窗口；启动的是启动器时，then_script 写点「开始游戏」的脚本，游戏已在运行就不会执行",
         },
-        "wait_window": {"params": "process_name, timeout_seconds", "use": "等游戏窗口出现"},
+        "wait_window": {"params": "process_name, timeout_seconds, foreground=true", "use": "等游戏窗口出现并绑定画面；游戏还在启动时用 foreground=false，不抢焦点"},
         "foreground_window": {"params": "process_name", "use": "把游戏窗口切到前台"},
         "move_to_monitor": {
             "params": "process_name, monitor_index, device_name, hide_from_taskbar=true, ensure_vdd=false",

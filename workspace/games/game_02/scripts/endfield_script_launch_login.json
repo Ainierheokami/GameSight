@@ -1,0 +1,13 @@
+{
+  "schema_version": 2,
+  "id": "endfield_script_launch_login",
+  "game_id": "game_02",
+  "name": "启动并登录到大世界",
+  "description": "打开游戏、过标题界面，直到进入大世界；「启动」按钮和 launch_game 用的就是它",
+  "enabled": true,
+  "steps": [
+    "run_script(script_id=\"endfield_script_01\")",
+    "run_script(script_id=\"endfield_script_02\")"
+  ],
+  "scope": "game"
+}

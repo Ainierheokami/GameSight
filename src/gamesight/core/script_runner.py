@@ -42,6 +42,11 @@ _KEY_NAME_TO_SCANCODE: dict[str, int] = {
     "INSERT": 0xE052, "DELETE": 0xE053, "WIN": 0xE05B,
 }
 
+# 正常启动时游戏也会有几秒未响应，超过这个时长才算卡死
+_STUCK_WINDOW_SECONDS = 30.0
+# 刚切到前台后，游戏要过几帧才开始接收输入
+_ACTIVATION_SETTLE_SECONDS = 0.3
+
 _INPUT_STEP_KINDS = {
     "press_chord",
     "type_text",
@@ -624,6 +629,28 @@ def terminate_process_by_name(
     return killed_any
 
 
+def _is_window_hung(hwnd: int | None) -> bool:
+    """窗口所属线程已经好几秒没处理消息（Windows 的「未响应」）。"""
+    if sys.platform != "win32" or not hwnd:
+        return False
+    try:
+        return bool(ctypes.windll.user32.IsHungAppWindow(int(hwnd)))
+    except Exception:
+        return False
+
+
+def _wait_until_activated(hwnd: int, timeout: float = 1.5) -> None:
+    """切前台是异步的：等目标窗口真正激活并处理完消息，否则紧接着的第一下按键会丢。"""
+    user32 = ctypes.windll.user32
+    deadline = time.monotonic() + timeout
+    while user32.GetForegroundWindow() != hwnd and time.monotonic() < deadline:
+        time.sleep(0.02)
+    result = ctypes.c_size_t()
+    # WM_NULL + SMTO_ABORTIFHUNG：等它处理完激活消息，卡住就不等
+    user32.SendMessageTimeoutW(hwnd, 0, 0, 0, 0x0002, 1000, ctypes.byref(result))
+    time.sleep(_ACTIVATION_SETTLE_SECONDS)
+
+
 def _bring_to_foreground(hwnd: int) -> bool:
     """强制将目标窗口拉至屏幕最前台并激活焦点，突破 Windows 前台锁定与窗口遮挡。"""
     if sys.platform != "win32" or not hwnd:
@@ -636,6 +663,10 @@ def _bring_to_foreground(hwnd: int) -> bool:
         # 下方用于突破前台锁定的 Alt tap 会破坏脚本持有的按键状态。
         if user32.GetForegroundWindow() == hwnd:
             return True
+        # 对未响应的窗口发同步窗口消息会把自己也卡住，直到它恢复或被关掉
+        if _is_window_hung(hwnd):
+            log_service.warn("SCRIPT", f"窗口 [{hwnd}] 暂时没有响应，先不切到前台。")
+            return False
 
         # 1. 若窗口处于最小化状态则恢复，否则正常显示
         if user32.IsIconic(hwnd):
@@ -647,16 +678,17 @@ def _bring_to_foreground(hwnd: int) -> bool:
         current_thread_id = kernel32.GetCurrentThreadId()
         foreground_hwnd = user32.GetForegroundWindow()
         foreground_thread_id = user32.GetWindowThreadProcessId(foreground_hwnd, None)
-        target_thread_id = user32.GetWindowThreadProcessId(hwnd, None)
 
         attached_foreground = False
-        attached_target = False
 
-        # 3. 关联输入队列 (AttachThreadInput) 突破系统权限限制
-        if foreground_thread_id and foreground_thread_id != current_thread_id:
+        # 3. 关联当前前台窗口的输入队列 (AttachThreadInput) 突破系统权限限制。
+        # 不关联目标窗口：游戏启动时正在初始化登录组件，跟它共用输入队列会互相等待、把游戏卡死。
+        if (
+            foreground_thread_id
+            and foreground_thread_id != current_thread_id
+            and not _is_window_hung(foreground_hwnd)
+        ):
             attached_foreground = bool(user32.AttachThreadInput(foreground_thread_id, current_thread_id, True))
-        if target_thread_id and target_thread_id != current_thread_id:
-            attached_target = bool(user32.AttachThreadInput(target_thread_id, current_thread_id, True))
 
         # 4. 模拟按下并释放 Alt 键（Windows 核心机制：允许拥有物理输入事件的线程转移前台控制权）。
         # 若脚本本身正在长按 Alt，则绝不能补发 Alt-up，否则游戏会立刻失去长按状态。
@@ -671,18 +703,15 @@ def _bring_to_foreground(hwnd: int) -> bool:
         user32.SetWindowPos(hwnd, -1, 0, 0, 0, 0, flags)
         user32.SetWindowPos(hwnd, -2, 0, 0, 0, 0, flags)
 
-        # 6. 正式激活与聚焦
+        # 6. 正式激活（键盘焦点由目标窗口被激活时自己设置）
         user32.BringWindowToTop(hwnd)
         user32.SetForegroundWindow(hwnd)
-        user32.SetActiveWindow(hwnd)
-        user32.SetFocus(hwnd)
 
         # 7. 解除输入队列关联
         if attached_foreground:
             user32.AttachThreadInput(foreground_thread_id, current_thread_id, False)
-        if attached_target:
-            user32.AttachThreadInput(target_thread_id, current_thread_id, False)
 
+        _wait_until_activated(hwnd)
         return True
     except Exception as e:
         log_service.debug("SCRIPT", f"强制唤醒前台窗口异常: {e}")
@@ -729,6 +758,8 @@ class ScriptRunner:
         self._capture_manager = capture_manager
         self._controller: InputController | None = None
         self._lock = threading.Lock()
+        # (窗口, 开始未响应的时刻, 上次看到未响应的时刻)
+        self._hung_window: tuple[int, float, float] | None = None
         self._stop_event = Event()
         self._pause_event = Event()
         self._pause_event.set()
@@ -791,6 +822,9 @@ class ScriptRunner:
     ) -> dict[str, object] | None:
         """确保目标窗口位于非串流副屏（若已有独立副屏直接移过去；必要时可自动挂载 Parsec 虚拟屏）。"""
         if not hwnd or sys.platform != "win32":
+            return None
+        if _is_window_hung(hwnd):
+            log_service.warn("CAPTURE", f"窗口 [{hwnd}] 暂时没有响应，先不移动它。")
             return None
         from gamesight.vdd import parsec_vdd_manager
         from gamesight.windowing import _is_streaming_adapter, list_monitors, move_window_to_monitor
@@ -1047,6 +1081,21 @@ class ScriptRunner:
         with self._lock:
             self._held_mouse_buttons.discard(button)
 
+    def _raise_if_window_stuck(self, hwnd: int | None) -> None:
+        """画面来源窗口连续未响应太久就报错，不对着一张定住的画面空等到超时。"""
+        now = time.monotonic()
+        if not _is_window_hung(hwnd):
+            self._hung_window = None
+            return
+        hung = self._hung_window
+        if hung is None or hung[0] != hwnd or now - hung[2] > 10.0:
+            self._hung_window = (hwnd, now, now)
+            return
+        self._hung_window = (hwnd, hung[1], now)
+        if now - hung[1] >= _STUCK_WINDOW_SECONDS:
+            self._hung_window = None
+            raise RuntimeError(f"游戏窗口已经 {now - hung[1]:.0f} 秒没有响应，应该是卡死了；请关闭游戏后重新启动。")
+
     def _latest_match_frame(self):
         """Return a frame plus the coordinate space it actually came from.
 
@@ -1062,6 +1111,7 @@ class ScriptRunner:
                 frame, source = with_source()
                 if frame is not None:
                     hwnd = getattr(source, "hwnd", None) if source is not None else None
+                    self._raise_if_window_stuck(hwnd)
                     bounds = getattr(source, "bounds", None) if source is not None else None
                     origin = (
                         (int(getattr(bounds, "x", 0)), int(getattr(bounds, "y", 0)))
@@ -1085,6 +1135,8 @@ class ScriptRunner:
         """游戏档案设了「锁定窗口大小」时，把窗口客户区调回那个尺寸。"""
         from gamesight.windowing import hold_game_window
 
+        if _is_window_hung(hwnd):
+            return
         result = hold_game_window(game, hwnd)
         if not result or (not result.get("changed") and result.get("ok")):
             return
@@ -2080,6 +2132,8 @@ class ScriptRunner:
             game_title = _game_title_for(game, proc_name)
             raw_timeout = params.get("timeout_seconds", "").strip()
             timeout = float(raw_timeout) if (raw_timeout and float(raw_timeout) > 0) else 0.0
+            # foreground=false：只绑定画面，不抢焦点（游戏还在启动时用）
+            foreground = params.get("foreground", "true").strip().lower() in {"true", "1", "yes"}
 
             if timeout > 0:
                 log_service.info("SCRIPT", f"等待窗口就绪: 目标进程「{proc_name or '当前'}」(限时 {timeout:.1f} 秒)")
@@ -2093,9 +2147,10 @@ class ScriptRunner:
                 if proc_name or game_title:
                     hwnd = _find_window_by_process(proc_name, game_title)
                     if hwnd:
-                        _bring_to_foreground(hwnd)
+                        if foreground:
+                            _bring_to_foreground(hwnd)
                         self._sync_capture_and_overlay(hwnd, proc_name, game)
-                        log_service.info("SCRIPT", f"窗口已就绪并置顶: [{hwnd}] (进程: {proc_name})")
+                        log_service.info("SCRIPT", f"窗口已就绪{'并置顶' if foreground else ''}: [{hwnd}] (进程: {proc_name})")
                         return True
                 if timeout > 0 and (time.monotonic() - start_t >= timeout):
                     raise TimeoutError(f"等待目标进程「{proc_name or '游戏'}」窗口超时（{timeout:.1f} 秒），未检测到可见主窗口。请检查游戏是否已运行或具有管理员权限。")

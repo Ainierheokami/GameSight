@@ -7,11 +7,8 @@
   "enabled": true,
   "steps": [
     "launch_process(skip_if_running=true, then_script=\"endfield_helper_launcher_start\")",
-    "wait_window(process_name=\"endfield.exe\", timeout_seconds=90)",
-    "move_to_monitor(process_name=\"endfield.exe\", ensure_vdd=true, hide_from_taskbar=false, on_failure=\"skip\")",
-    "bind_capture(process_name=\"endfield.exe\")",
-    "foreground_window(process_name=\"endfield.exe\")",
-    "sleep(seconds=2.0)"
+    "wait_window(process_name=\"endfield.exe\", timeout_seconds=90, foreground=false)",
+    "move_to_monitor(process_name=\"endfield.exe\", ensure_vdd=true, hide_from_taskbar=false, on_failure=\"skip\")"
   ],
   "scope": "game"
 }

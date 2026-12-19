@@ -4,6 +4,8 @@
 - **必须通过官方启动器启动**：直接运行 `Endfield.exe` 会弹窗报错「请通过官方启动器打开游戏」。
 - 启动程序应配置为：`C:\Program Files\Hypergryph Launcher\Launcher.exe`，参数 `--game=Endfield --reason=4`，工作目录 `C:\Program Files\Hypergryph Launcher`。
 - 启动器窗口进程名为 `games.exe`（标题 `鹰角启动器`），绑定后点击 `开始游戏`（区域 `"0.72 0.72 0.25 0.22"`）拉起真正的游戏进程 `endfield.exe`。
+- **游戏启动期间不要抢焦点**：窗口出现后约 10 秒在初始化登录组件，这时切前台可能让游戏卡死在白色标题图上（没有「点击任意位置继续」）。登录脚本先用 `wait_window(foreground=false)` 等标题文字，再点击。
+- 标题界面在窗口出现 25~55 秒后显示；点击后加载大世界实测 50~70 秒。
 - 客户端标准分辨率为 `1920x1080`，启用虚拟屏 (`virtual_display: true`) 时可无干扰移入 `monitor_index=1`。
 
 ## 2. 核心快捷键与界面定位（1920x1080）

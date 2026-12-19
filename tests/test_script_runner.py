@@ -538,3 +538,96 @@ def test_launcher_window_is_not_treated_as_the_game(monkeypatch) -> None:
     runner._sync_capture_and_overlay(1, "games.exe", game)
     runner._sync_capture_and_overlay(2, "endfield.exe", game)
     assert held == [2]
+
+
+class _FocusUser32:
+    """记录调用；hung 里的窗口算未响应。"""
+
+    def __init__(self, hung: tuple[int, ...] = ()) -> None:
+        self.hung = hung
+        self.calls: list[tuple[str, tuple]] = []
+
+    def GetForegroundWindow(self) -> int:
+        return 11
+
+    def GetWindowThreadProcessId(self, hwnd, _pid) -> int:
+        return hwnd * 100
+
+    def IsHungAppWindow(self, hwnd) -> bool:
+        return hwnd in self.hung
+
+    def IsIconic(self, _hwnd) -> bool:
+        return False
+
+    def GetAsyncKeyState(self, _key) -> int:
+        return 0
+
+    def __getattr__(self, name: str):
+        return lambda *args: self.calls.append((name, args)) or True
+
+
+def _use_user32(monkeypatch, user32) -> None:
+    monkeypatch.setattr(script_runner.sys, "platform", "win32")
+    monkeypatch.setattr(
+        script_runner.ctypes,
+        "windll",
+        SimpleNamespace(user32=user32, kernel32=SimpleNamespace(GetCurrentThreadId=lambda: 7)),
+    )
+
+
+def test_foreground_never_shares_the_input_queue_of_the_game(monkeypatch) -> None:
+    user32 = _FocusUser32()
+    _use_user32(monkeypatch, user32)
+    activated: list[int] = []
+    monkeypatch.setattr(script_runner, "_wait_until_activated", activated.append)
+
+    assert script_runner._bring_to_foreground(22) is True
+    assert activated == [22]
+
+    attached = {args[0] for name, args in user32.calls if name == "AttachThreadInput"}
+    assert attached == {1100}
+    assert ("SetForegroundWindow", (22,)) in user32.calls
+
+
+def test_foreground_leaves_a_hung_window_alone(monkeypatch) -> None:
+    user32 = _FocusUser32(hung=(22,))
+    _use_user32(monkeypatch, user32)
+
+    assert script_runner._bring_to_foreground(22) is False
+    assert user32.calls == []
+
+
+def test_matching_fails_once_the_window_stays_hung(monkeypatch) -> None:
+    clock = [100.0]
+    hung = [True]
+    runner = ScriptRunner()
+    monkeypatch.setattr(script_runner, "_is_window_hung", lambda _hwnd: hung[0])
+    monkeypatch.setattr(script_runner.time, "monotonic", lambda: clock[0])
+
+    def look_after(seconds: float) -> None:
+        clock[0] += seconds
+        runner._raise_if_window_stuck(22)
+
+    for _ in range(6):  # 启动时短暂未响应不算
+        look_after(4)
+    hung[0] = False
+    look_after(1)
+    hung[0] = True
+    for _ in range(8):
+        look_after(4)
+    with pytest.raises(RuntimeError, match="没有响应"):
+        look_after(4)
+
+
+@pytest.mark.parametrize(("extra", "focused"), [("", [22]), (", foreground=false", [])])
+def test_wait_window_can_bind_without_taking_focus(monkeypatch, extra, focused) -> None:
+    runner = ScriptRunner()
+    events: list[int] = []
+    monkeypatch.setattr(script_runner, "_find_window_by_process", lambda *_: 22)
+    monkeypatch.setattr(script_runner, "_bring_to_foreground", lambda hwnd: events.append(hwnd) or True)
+    bound: list[int] = []
+    monkeypatch.setattr(runner, "_sync_capture_and_overlay", lambda hwnd, *_: bound.append(hwnd))
+
+    assert runner.execute_step(f'wait_window(process_name="g.exe", timeout_seconds=1{extra})') is True
+    assert events == focused
+    assert bound == [22]

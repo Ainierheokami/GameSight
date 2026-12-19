@@ -3,12 +3,13 @@
   "id": "endfield_script_02",
   "game_id": "game_02",
   "name": "登录并进入大世界",
-  "description": "过开机忠告与资源加载，点击进入游戏并等待到达大世界界面",
+  "description": "等到标题界面再点击继续，直到确认进入大世界；游戏还在启动时不抢焦点",
   "enabled": true,
   "steps": [
-    "foreground_window(process_name=\"endfield.exe\")",
+    "wait_window(process_name=\"endfield.exe\", timeout_seconds=30, foreground=false)",
     "sleep(seconds=1.0)",
-    "if_not_text(text=\"F7|F8|F9|ESC\", region=\"0.70 0.0 0.30 0.05\", timeout=2.0, then_script=\"endfield_helper_enter_world\")"
+    "if_not_text(text=\"F7|F8|F9|ESC\", region=\"0.70 0.0 0.30 0.05\", timeout=2.0, then_script=\"endfield_helper_enter_world\")",
+    "find_text(text=\"F7|F8|F9|ESC\", region=\"0.70 0.0 0.30 0.05\", action=\"none\", timeout_seconds=10)"
   ],
   "scope": "game"
 }

@@ -1,0 +1,14 @@
+{
+  "schema_version": 2,
+  "id": "endfield_helper_title_continue",
+  "game_id": "game_02",
+  "name": "助手-点击标题并等待加载",
+  "description": "点击标题界面，等大世界加载完（实测约 50 秒，最多等 3 分钟）",
+  "enabled": true,
+  "steps": [
+    "find_text(text=\"点击任意位置继续\", action=\"click\", timeout_seconds=10)",
+    "find_text(text=\"F7|F8|F9|ESC\", region=\"0.70 0.0 0.30 0.05\", action=\"none\", timeout_seconds=180, on_failure=\"skip\")",
+    "sleep(seconds=1.5)"
+  ],
+  "scope": "game"
+}
