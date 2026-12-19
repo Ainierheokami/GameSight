@@ -171,11 +171,19 @@ button.secondary {
 }
 .overview {
   padding-top: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
 }
 .stat-grid {
   display: grid;
-  grid-template-columns: repeat(3, 1fr);
+  grid-template-columns: repeat(4, minmax(0, 1fr));
   gap: 14px;
+}
+@media (max-width: 1080px) {
+  .stat-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
 }
 .stat-grid article,
 .preview,
@@ -215,7 +223,7 @@ button.secondary {
   display: grid;
   grid-template-columns: minmax(0, 2fr) minmax(260px, 1fr);
   gap: 14px;
-  margin-top: 14px;
+  margin-top: 0;
 }
 .panel-title {
   display: flex;
@@ -3776,7 +3784,7 @@ body.is-marquee-active * {
 }
 
 .running-games-strip {
-  margin-bottom: 14px;
+  margin: 0;
   border-color: #86efac;
   background: #f0fdf4;
 }
@@ -3811,6 +3819,11 @@ body.is-marquee-active * {
   flex: 1 1 280px;
 }
 
+.running-game-chip-info {
+  min-width: 0;
+  flex: 1;
+}
+
 .running-game-chip-info b {
   display: block;
   font-size: 13px;
@@ -3818,6 +3831,10 @@ body.is-marquee-active * {
 }
 
 .running-game-chip-info small {
+  display: block;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
   font-size: 11px;
   color: #64748b;
 }
@@ -4654,9 +4671,9 @@ body.is-marquee-active * {
 
 /* 智能清体力与定时调度面板 */
 .stamina-overview-strip {
-  margin: 14px 0 18px;
-  padding: 14px 16px;
-  border-radius: 12px;
+  margin: 0;
+  padding: 10px 14px;
+  border-radius: 10px;
   border: 1px solid #cbd5e1;
   background: linear-gradient(135deg, #f8fafc 0%, #eff6ff 100%);
 }
@@ -4664,48 +4681,50 @@ body.is-marquee-active * {
   display: flex;
   justify-content: space-between;
   align-items: center;
-  margin-bottom: 10px;
+  margin-bottom: 8px;
+  font-size: 13px;
 }
 .stamina-overview-cards {
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(300px, 1fr));
-  gap: 12px;
+  grid-template-columns: repeat(auto-fit, minmax(250px, 1fr));
+  gap: 10px;
 }
 .stamina-mini-card {
   background: #ffffff;
   border: 1px solid #e2e8f0;
-  border-radius: 10px;
-  padding: 12px 14px;
+  border-radius: 8px;
+  padding: 8px 11px;
   display: flex;
   flex-direction: column;
-  gap: 8px;
+  gap: 5px;
 }
 .stamina-mini-top {
   display: flex;
   justify-content: space-between;
   align-items: baseline;
+  font-size: 13px;
 }
 .stamina-mini-name {
   margin-left: 6px;
-  font-size: 12px;
+  font-size: 11px;
   color: #64748b;
 }
 .stamina-ratio {
-  font-size: 15px;
+  font-size: 13px;
   font-variant-numeric: tabular-nums;
 }
 .stamina-ratio.tone-ok { color: #059669; }
 .stamina-ratio.tone-warn { color: #d97706; }
 .stamina-ratio.tone-danger { color: #dc2626; }
 .stamina-progress-track {
-  height: 7px;
+  height: 4px;
   border-radius: 999px;
   background: #e2e8f0;
   overflow: hidden;
 }
 .stamina-progress-track.large {
-  height: 10px;
-  margin: 8px 0 10px;
+  height: 6px;
+  margin: 6px 0 8px;
 }
 .stamina-progress-fill {
   height: 100%;
@@ -4720,7 +4739,7 @@ body.is-marquee-active * {
   justify-content: space-between;
   flex-wrap: wrap;
   gap: 6px;
-  font-size: 12px;
+  font-size: 11px;
   color: #475569;
 }
 .stamina-mini-actions {
@@ -4731,7 +4750,14 @@ body.is-marquee-active * {
 .stamina-mini-actions select {
   flex: 1;
   min-width: 0;
-  font-size: 12px;
+  font-size: 11px;
+  height: 28px;
+  padding: 0 6px;
+}
+.stamina-mini-actions button {
+  height: 28px;
+  padding: 0 8px;
+  font-size: 11px;
 }
 .stamina-card {
   grid-column: 1 / -1;
@@ -4865,4 +4891,122 @@ body.is-marquee-active * {
   background: #f1f5f9;
   color: #334155;
   border: 1px solid #e2e8f0;
+}
+
+/* 预览控制栏与页面内悬浮小窗（PiP） */
+.preview-controls {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+.preview-interval-select {
+  height: 26px;
+  padding: 0 8px;
+  font-size: 12px;
+  border-radius: 6px;
+  border: 1px solid #cbd5e1;
+  background: #f8fafc;
+  color: #334155;
+}
+.preview-pip-toggle {
+  font-weight: 600;
+  color: #2563eb;
+}
+.preview-pip-placeholder {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  min-height: 180px;
+  padding: 20px;
+  border-radius: 8px;
+  border: 1px dashed #93c5fd;
+  background: #f8fafc;
+  color: #475569;
+  font-size: 13px;
+  text-align: center;
+}
+.preview-pip {
+  position: fixed;
+  right: 22px;
+  bottom: 22px;
+  z-index: 950;
+  display: flex;
+  flex-direction: column;
+  border-radius: 10px;
+  overflow: hidden;
+  border: 1px solid rgba(148, 163, 184, 0.55);
+  background: rgba(15, 23, 42, 0.94);
+  box-shadow: 0 18px 42px rgba(15, 23, 42, 0.35);
+  backdrop-filter: blur(10px);
+  max-width: calc(100vw - 24px);
+}
+.preview-pip.size-sm { width: 300px; }
+.preview-pip.size-md { width: 420px; }
+.preview-pip.size-lg { width: 560px; }
+.preview-pip.minimized { width: 240px; }
+.preview-pip-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 6px 10px;
+  background: rgba(30, 41, 59, 0.95);
+  color: #e2e8f0;
+  font-size: 12px;
+  cursor: move;
+  user-select: none;
+  touch-action: none;
+}
+.preview-pip-title {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  min-width: 0;
+}
+.preview-pip-title i {
+  font-style: normal;
+  font-size: 8px;
+  color: #22c55e;
+}
+.preview-pip-actions {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  flex-shrink: 0;
+}
+.preview-pip-actions button {
+  padding: 2px 6px;
+  min-width: 22px;
+  height: 22px;
+  border-radius: 5px;
+  border: 1px solid rgba(148, 163, 184, 0.35);
+  background: rgba(51, 65, 85, 0.75);
+  color: #f8fafc;
+  font-size: 11px;
+  line-height: 1;
+  cursor: pointer;
+}
+.preview-pip-actions button:hover {
+  background: #3b82f6;
+  border-color: #3b82f6;
+}
+.preview-pip-actions button.active {
+  background: #2563eb;
+  border-color: #60a5fa;
+}
+.preview-pip-body {
+  background: #020617;
+  line-height: 0;
+  resize: both;
+  overflow: auto;
+}
+.preview-pip-body img {
+  width: 100%;
+  height: auto;
+  display: block;
 }

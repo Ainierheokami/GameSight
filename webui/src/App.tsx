@@ -1357,6 +1357,17 @@ export default function App() {
   const [staminaSelectedGameId, setStaminaSelectedGameId] = useState<string>("starrail");
   const [staminaBusy, setStaminaBusy] = useState<boolean>(false);
   const [staminaCalibrateInput, setStaminaCalibrateInput] = useState<string>("");
+  const [previewFloating, setPreviewFloating] = useState<boolean>(false);
+  const [previewMinimized, setPreviewMinimized] = useState<boolean>(false);
+  const [previewSize, setPreviewSize] = useState<"sm" | "md" | "lg">("md");
+  const [previewIntervalMs, setPreviewIntervalMs] = useState<number>(2000);
+  const [previewPos, setPreviewPos] = useState<{ x: number; y: number } | null>(null);
+  const previewDragRef = useRef<{ startX: number; startY: number; originX: number; originY: number } | null>(null);
+  const previewBusyRef = useRef<boolean>(false);
+  const execSigRef = useRef<string>("");
+  const promptsSigRef = useRef<string>("");
+  const gameProcsSigRef = useRef<string>("");
+  const staminaSigRef = useRef<string>("");
   const [newStaminaTargetOpen, setNewStaminaTargetOpen] = useState<boolean>(false);
   const [newStaminaTarget, setNewStaminaTarget] = useState<{
     id: string;
@@ -1402,16 +1413,69 @@ export default function App() {
     }
   };
 
+  const refreshPreviewFrame = () => {
+    if (!selected || previewBusyRef.current) return;
+    const url = `/api/capture/preview?t=${Date.now()}`;
+    previewBusyRef.current = true;
+    const loader = new Image();
+    loader.onload = () => {
+      previewBusyRef.current = false;
+      setPreview(url);
+    };
+    loader.onerror = () => {
+      previewBusyRef.current = false;
+    };
+    loader.src = url;
+  };
+
+  const clampPipPos = (x: number, y: number, width: number, height: number) => ({
+    x: Math.max(12, Math.min(window.innerWidth - Math.min(width, window.innerWidth - 24) - 12, x)),
+    y: Math.max(12, Math.min(window.innerHeight - Math.min(height, window.innerHeight - 24) - 12, y)),
+  });
+
+  const startPipDrag = (e: React.PointerEvent<HTMLDivElement>) => {
+    if ((e.target as HTMLElement).closest("button, select")) return;
+    const box = e.currentTarget.closest(".preview-pip") as HTMLElement | null;
+    if (!box) return;
+    const rect = box.getBoundingClientRect();
+    previewDragRef.current = {
+      startX: e.clientX,
+      startY: e.clientY,
+      originX: rect.left,
+      originY: rect.top,
+    };
+    e.currentTarget.setPointerCapture(e.pointerId);
+  };
+
+  const movePipDrag = (e: React.PointerEvent<HTMLDivElement>) => {
+    const drag = previewDragRef.current;
+    if (!drag) return;
+    const box = e.currentTarget.closest(".preview-pip") as HTMLElement | null;
+    const w = box ? box.offsetWidth : 420;
+    const h = box ? box.offsetHeight : 260;
+    const next = clampPipPos(drag.originX + (e.clientX - drag.startX), drag.originY + (e.clientY - drag.startY), w, h);
+    setPreviewPos(next);
+  };
+
+  const endPipDrag = () => {
+    previewDragRef.current = null;
+  };
+
   const fetchStaminaStatus = async () => {
     try {
       const res = await api<{ games: GameStaminaTelemetry[]; scheduler_running: boolean }>("/api/stamina/status");
-      if (Array.isArray(res?.games)) {
-        setStaminaGames(res.games);
-        if (res.games.length && !res.games.some((g) => g.game_id === staminaSelectedGameId)) {
-          setStaminaSelectedGameId(res.games[0].game_id);
-        }
+      const nextGames = Array.isArray(res?.games) ? res.games : [];
+      const running = Boolean(res?.scheduler_running);
+      const sig = `${running}|${nextGames
+        .map((g) => `${g.game_id}:${g.estimated_stamina}:${g.max_stamina}:${g.selected_target_id}:${g.schedule_enabled}:${g.seconds_to_full}:${g.seconds_to_next_point}:${g.last_run_status}:${g.phase_locked}`)
+        .join(";")}`;
+      if (sig === staminaSigRef.current) return;
+      staminaSigRef.current = sig;
+      setStaminaGames(nextGames);
+      if (nextGames.length && !nextGames.some((g) => g.game_id === staminaSelectedGameId)) {
+        setStaminaSelectedGameId(nextGames[0].game_id);
       }
-      setStaminaSchedulerRunning(Boolean(res?.scheduler_running));
+      setStaminaSchedulerRunning(running);
     } catch {}
   };
 
@@ -1938,7 +2002,13 @@ export default function App() {
   const fetchGameProcesses = async () => {
     try {
       const res = await api<{ processes: GameProcessEntry[] }>("/api/games/processes");
-      setGameProcesses(Array.isArray(res.processes) ? res.processes : []);
+      const next = Array.isArray(res.processes) ? res.processes : [];
+      const sig = next
+        .map((p) => `${p.game_id}:${p.running}:${p.pids.length}:${p.pids[0] || ""}:${Math.round(p.memory_mb)}:${p.on_virtual_display}`)
+        .join("|");
+      if (sig === gameProcsSigRef.current) return;
+      gameProcsSigRef.current = sig;
+      setGameProcesses(next);
     } catch {}
   };
 
@@ -2849,13 +2919,22 @@ export default function App() {
       } catch {}
     };
     const syncExecution = async () => {
+      if (document.visibilityState !== "visible" && !execStatus.is_running) return;
       try {
         const res = await api<{ status: ExecutionStatus; pending_prompts?: AgentPrompt[] }>("/api/execution/status");
         if (!active) return;
         const s = res.status;
-        setExecStatus(s);
+        const eSig = `${s.is_running}|${s.is_paused}|${s.status}|${s.target_id}|${s.current_step_index}|${s.current_step_expr}|${s.current_step_hint || ""}|${s.error_message || ""}|${s.captured_hwnd || ""}|${s.virtual_display}`;
+        if (eSig !== execSigRef.current) {
+          execSigRef.current = eSig;
+          setExecStatus(s);
+        }
         const prompts = Array.isArray(res.pending_prompts) ? res.pending_prompts : [];
-        setPendingPrompts(prompts);
+        const pSig = prompts.map((p) => `${p.prompt_id}:${p.state}`).join("|");
+        if (pSig !== promptsSigRef.current) {
+          promptsSigRef.current = pSig;
+          setPendingPrompts(prompts);
+        }
         const head = prompts[0];
         if (head) {
           if (lastNotifiedPromptIdRef.current !== head.prompt_id) {
@@ -3152,12 +3231,40 @@ export default function App() {
 
   useEffect(() => {
     if (view !== "概览" && view !== "进程" && view !== "游戏") return;
-    const timer = window.setInterval(() => {
+    const tick = () => {
+      if (document.visibilityState !== "visible") return;
       void fetchGameProcesses();
       if (view === "概览" || view === "游戏") void fetchStaminaStatus();
-    }, 3500);
-    return () => window.clearInterval(timer);
+    };
+    const onVisible = () => {
+      if (document.visibilityState === "visible") tick();
+    };
+    const timer = window.setInterval(tick, 4000);
+    document.addEventListener("visibilitychange", onVisible);
+    return () => {
+      window.clearInterval(timer);
+      document.removeEventListener("visibilitychange", onVisible);
+    };
   }, [view]);
+
+  useEffect(() => {
+    if (!selected) return;
+    const shouldShowPreview = view === "概览" || view === "进程" || (previewFloating && !previewMinimized);
+    if (!shouldShowPreview) return;
+    if (!preview) refreshPreviewFrame();
+    if (previewIntervalMs <= 0) return;
+    const onVisible = () => {
+      if (document.visibilityState === "visible") refreshPreviewFrame();
+    };
+    const timer = window.setInterval(() => {
+      if (document.visibilityState === "visible") refreshPreviewFrame();
+    }, previewIntervalMs);
+    document.addEventListener("visibilitychange", onVisible);
+    return () => {
+      window.clearInterval(timer);
+      document.removeEventListener("visibilitychange", onVisible);
+    };
+  }, [selected?.id, view, previewFloating, previewMinimized, previewIntervalMs]);
 
   const attachHud = async () => {
     if (!selected) return setNote("请先在进程页选择一个窗口。");
@@ -3900,8 +4007,12 @@ export default function App() {
                       <div className="running-game-chip" key={item.game_id}>
                         <div className="running-game-chip-info">
                           <b>{item.name}</b>
-                          <small>
-                            {item.process_name} · PID {item.pids.join(", ") || "窗口活跃"} · {item.memory_mb} MB
+                          <small title={item.pids.join(", ")}>
+                            {item.process_name} ·{" "}
+                            {item.pids.length > 3
+                              ? `PID ${item.pids.slice(0, 3).join(", ")} 等 ${item.pids.length} 个`
+                              : `PID ${item.pids.join(", ") || "窗口活跃"}`}{" "}
+                            · {item.memory_mb} MB
                             {item.on_virtual_display ? " · 🖥️ 虚拟屏中" : ""}
                           </small>
                         </div>
@@ -4018,23 +4129,60 @@ export default function App() {
               <div className="preview">
                 <div className="panel-title">
                   <span>实时预览</span>
-                  <button
-                    className="link"
-                    onClick={() =>
-                      selected &&
-                      setPreview(`/api/capture/preview?t=${Date.now()}`)
-                    }
-                  >
-                    刷新帧
-                  </button>
+                  <div className="preview-controls">
+                    <select
+                      className="preview-interval-select"
+                      aria-label="预览自动刷新频率"
+                      value={previewIntervalMs}
+                      onChange={(e) => setPreviewIntervalMs(Number(e.target.value))}
+                    >
+                      <option value={1000}>1s 自动</option>
+                      <option value={2000}>2s 自动</option>
+                      <option value={5000}>5s 自动</option>
+                      <option value={0}>仅手动</option>
+                    </select>
+                    <button
+                      type="button"
+                      className="link"
+                      disabled={!selected}
+                      onClick={() => refreshPreviewFrame()}
+                    >
+                      刷新帧
+                    </button>
+                    <button
+                      type="button"
+                      className="link preview-pip-toggle"
+                      disabled={!selected}
+                      onClick={() => {
+                        setPreviewFloating((prev) => !prev);
+                        setPreviewMinimized(false);
+                      }}
+                    >
+                      {previewFloating ? "↙ 收回预览" : "⧉ 悬浮小窗"}
+                    </button>
+                  </div>
                 </div>
-                {selected ? (
+                {!selected ? (
+                  <p>选择窗口后显示实时捕获画面。</p>
+                ) : previewFloating ? (
+                  <div className="preview-pip-placeholder">
+                    <span>📺 预览画面正在页面右下角悬浮小窗中播放（切换其他菜单也会持续保留）</span>
+                    <button
+                      type="button"
+                      className="secondary"
+                      onClick={() => {
+                        setPreviewFloating(false);
+                        setPreviewMinimized(false);
+                      }}
+                    >
+                      ↙ 收回至概览
+                    </button>
+                  </div>
+                ) : (
                   <img
-                    src={preview || `/api/capture/preview?t=${Date.now()}`}
+                    src={preview || "/api/capture/preview"}
                     alt="当前捕获预览"
                   />
-                ) : (
-                  <p>选择窗口后显示实时捕获画面。</p>
                 )}
               </div>
               <div className="quick">
@@ -7362,11 +7510,9 @@ export default function App() {
                 <span>{selected ? selected.label : "请选择窗口"}</span>
                 <div className="capture-actions">
                   <button
+                    type="button"
                     className="link"
-                    onClick={() =>
-                      selected &&
-                      setPreview(`/api/capture/preview?t=${Date.now()}`)
-                    }
+                    onClick={() => refreshPreviewFrame()}
                   >
                     刷新帧
                   </button>
@@ -8662,6 +8808,85 @@ export default function App() {
           </div>
         )}
       </section>
+      {/* 页面内可拖拽悬浮预览小窗（类视频画中画） */}
+      {previewFloating && selected && (
+        <aside
+          className={`preview-pip size-${previewSize} ${previewMinimized ? "minimized" : ""}`}
+          style={
+            previewPos
+              ? { left: `${previewPos.x}px`, top: `${previewPos.y}px`, right: "auto", bottom: "auto" }
+              : undefined
+          }
+        >
+          <div
+            className="preview-pip-header"
+            onPointerDown={startPipDrag}
+            onPointerMove={movePipDrag}
+            onPointerUp={endPipDrag}
+            onPointerCancel={endPipDrag}
+            title="按住拖动小窗位置"
+          >
+            <span className="preview-pip-title">
+              <i>●</i> {selected.label || selected.process_name || "实时预览"}
+            </span>
+            <div className="preview-pip-actions">
+              {!previewMinimized && (
+                <>
+                  <button
+                    type="button"
+                    className={previewSize === "sm" ? "active" : ""}
+                    title="小尺寸 (300px)"
+                    onClick={() => setPreviewSize("sm")}
+                  >
+                    S
+                  </button>
+                  <button
+                    type="button"
+                    className={previewSize === "md" ? "active" : ""}
+                    title="中尺寸 (420px)"
+                    onClick={() => setPreviewSize("md")}
+                  >
+                    M
+                  </button>
+                  <button
+                    type="button"
+                    className={previewSize === "lg" ? "active" : ""}
+                    title="大尺寸 (560px)"
+                    onClick={() => setPreviewSize("lg")}
+                  >
+                    L
+                  </button>
+                  <button type="button" title="刷新帧" onClick={() => refreshPreviewFrame()}>
+                    ↻
+                  </button>
+                </>
+              )}
+              <button
+                type="button"
+                title={previewMinimized ? "展开小窗" : "折叠最小化"}
+                onClick={() => setPreviewMinimized((v) => !v)}
+              >
+                {previewMinimized ? "□" : "—"}
+              </button>
+              <button
+                type="button"
+                title="收回至概览"
+                onClick={() => {
+                  setPreviewFloating(false);
+                  setPreviewMinimized(false);
+                }}
+              >
+                ×
+              </button>
+            </div>
+          </div>
+          {!previewMinimized && (
+            <div className="preview-pip-body">
+              <img src={preview || "/api/capture/preview"} alt="悬浮实时预览" draggable={false} />
+            </div>
+          )}
+        </aside>
+      )}
       {/* 全局浮动轻量 Toast 通知气泡 */}
       <div className="toast-container" aria-live="polite" aria-atomic="true">
         {toasts.map((t) => (
