@@ -2,6 +2,7 @@ from fastapi.testclient import TestClient
 import cv2
 import numpy as np
 
+from gamesight.mcp_follow import RUNNING_BUILD
 from gamesight.osd import OsdRegistry
 from gamesight.input.macro_runtime import MacroRuntime
 from gamesight.profiles import ProfileRegistry
@@ -16,7 +17,7 @@ def test_health_endpoint_reports_current_version() -> None:
     response = client.get("/api/health")
 
     assert response.status_code == 200
-    assert response.json() == {"status": "ready", "version": "0.1.0"}
+    assert response.json() == {"status": "ready", "version": "0.1.0", "build": RUNNING_BUILD}
 
 
 def test_favicon_is_served_for_the_built_webui() -> None:

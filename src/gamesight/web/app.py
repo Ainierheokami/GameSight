@@ -20,6 +20,7 @@ from fastapi.staticfiles import StaticFiles
 from threading import Thread
 from typing import Any
 from gamesight import __version__
+from gamesight.mcp_follow import RUNNING_BUILD
 from gamesight.web import system_ops
 from gamesight.capture import CaptureManager
 from gamesight.core.capture import capture_screen
@@ -330,7 +331,7 @@ def favicon() -> FileResponse:
 def health() -> dict[str, str]:
     """Return a small, dependency-free service readiness response."""
 
-    return {"status": "ready", "version": __version__}
+    return {"status": "ready", "version": __version__, "build": RUNNING_BUILD}
 
 
 @app.get("/api/storage")

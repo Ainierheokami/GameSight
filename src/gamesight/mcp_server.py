@@ -25,7 +25,7 @@ from mcp.server.fastmcp.utilities.types import Image
 from mcp.types import CallToolResult, TextContent
 from pydantic import Field
 
-from gamesight import __version__, mcp_artifacts
+from gamesight import __version__, mcp_artifacts, mcp_follow
 from gamesight.core.script_runner import (
     ExecutionStatus,
     _capture_error_snapshot,
@@ -38,7 +38,18 @@ from gamesight.storage import app_paths, read_json, safe_id, write_json
 from gamesight.platform_windows import enable_per_monitor_dpi_awareness
 from gamesight.web.app import capture_manager, log_service, profile_registry, script_runner
 
-mcp = FastMCP(
+_calls = mcp_follow.CallTracker()
+
+
+class _TrackedMCP(FastMCP):
+    """记下正在处理的调用，换版本退出时不打断它们。"""
+
+    async def call_tool(self, name, arguments):
+        with _calls:
+            return await super().call_tool(name, arguments)
+
+
+mcp = _TrackedMCP(
     "GameSight",
     instructions=(
         "GameSight 是游戏画面识别 + 键鼠自动化。脚本（script）是一串步骤表达式，任务（task）按顺序跑多个脚本。"
@@ -316,7 +327,7 @@ def _notify_stealth_bar_activity(action: str) -> None:
                 headers={"Content-Type": "application/json", "Connection": "close"},
                 method="POST",
             )
-            with _NO_PROXY_OPENER.open(req, timeout=0.35):
+            with _LOCAL_WEB_OPENER.open(req, timeout=0.35):
                 pass
         except Exception:
             pass
@@ -3486,6 +3497,22 @@ async def _mcp_run_stamina_clear(game_id: str, target_id: str = "", dry_run: boo
     return await anyio.to_thread.run_sync(lambda: run_stamina_clear(game_id=game_id, target_id=target_id, dry_run=dry_run))
 
 
+def _web_build() -> str | None:
+    """WebUI 正在跑的代码版本；没开、或是不报版本的旧版返回 None。"""
+    try:
+        build = _web_json("GET", "/api/health").get("build")
+    except RuntimeError:
+        return None
+    return build if isinstance(build, str) and build else None
+
+
+def _exit_for_new_code() -> None:
+    try:
+        capture_manager.close()
+    finally:
+        mcp_follow.exit_process()
+
+
 def main() -> None:
     """Run as an MCP stdio server. Keep stdout reserved for MCP protocol frames."""
     # Mark module-based and wrapper-based launches so tool calls use the
@@ -3494,6 +3521,18 @@ def main() -> None:
     # looks like a normal library caller and may try to inject input locally.
     os.environ["GAMESIGHT_MCP_SERVER"] = "1"
     enable_per_monitor_dpi_awareness()
+    threading.Thread(
+        target=mcp_follow.follow_web_build,
+        kwargs={
+            "get_web_build": _web_build,
+            # WebUI 没开时脚本在本进程里跑，跑完才能退
+            "is_busy": lambda: script_runner.get_status().is_running,
+            "on_exit": _exit_for_new_code,
+            "calls": _calls,
+        },
+        name="mcp-follow-webui",
+        daemon=True,
+    ).start()
     mcp.run(transport="stdio")
 
 
