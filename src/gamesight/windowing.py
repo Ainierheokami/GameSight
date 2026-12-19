@@ -173,6 +173,36 @@ def restore_focus_snapshot(
     return restored
 
 
+def _is_work_window(hwnd: int) -> bool:
+    """能正常接收焦点的普通窗口；排除截图/串流软件盖在屏幕上的透明覆盖层和后台挂起的应用。"""
+    user32 = ctypes.windll.user32
+    ex_style = int(user32.GetWindowLongW(int(hwnd), -20))
+    if ex_style & (0x00000020 | 0x00000080 | 0x08000000):  # TRANSPARENT | TOOLWINDOW | NOACTIVATE
+        return False
+    cloaked = wintypes.DWORD(0)
+    try:
+        ctypes.windll.dwmapi.DwmGetWindowAttribute(int(hwnd), 14, ctypes.byref(cloaked), ctypes.sizeof(cloaked))
+    except Exception:
+        return True
+    return not cloaked.value
+
+
+def focus_is_on_primary(exclude: set[int] | None = None) -> bool:
+    """前台窗口在主屏上，且不是 ``exclude`` 里的窗口。"""
+    if sys.platform != "win32":
+        return True
+    user32 = ctypes.windll.user32
+    hwnd = int(user32.GetForegroundWindow() or 0)
+    rect = wintypes.RECT()
+    if not hwnd or hwnd in (exclude or set()) or not user32.GetWindowRect(hwnd, ctypes.byref(rect)):
+        return False
+    cx, cy = (rect.left + rect.right) // 2, (rect.top + rect.bottom) // 2
+    primary = next((m for m in list_monitors() if m.is_primary), None)
+    return primary is None or (
+        primary.x <= cx < primary.x + primary.width and primary.y <= cy < primary.y + primary.height
+    )
+
+
 def _find_primary_window(exclude_hwnd: int | None = None) -> int | None:
     """在主屏上寻找一个可见的常规工作窗口，作为 F12 紧急逃脱时的回切目标。"""
     if sys.platform != "win32":
@@ -192,7 +222,7 @@ def _find_primary_window(exclude_hwnd: int | None = None) -> int | None:
             return True
         if not user32.IsWindowVisible(hwnd) or user32.IsIconic(hwnd):
             return True
-        if user32.GetWindowTextLengthW(hwnd) <= 0:
+        if user32.GetWindowTextLengthW(hwnd) <= 0 or not _is_work_window(hwnd):
             return True
         rect = wintypes.RECT()
         if not user32.GetWindowRect(hwnd, ctypes.byref(rect)):
@@ -205,7 +235,8 @@ def _find_primary_window(exclude_hwnd: int | None = None) -> int | None:
         return True
 
     user32.EnumWindows(callback_type(_check), 0)
-    return found[0] if found else None
+    # 主屏上没有别的窗口就交给桌面，至少不留在看不见的游戏里
+    return found[0] if found else (shell_hwnd or None)
 
 
 def escape_to_primary_monitor(

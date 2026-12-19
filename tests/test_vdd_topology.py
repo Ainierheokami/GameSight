@@ -22,6 +22,7 @@ class Desk:
         monkeypatch.setattr(vdd.time, "monotonic", lambda: self.now)
         monkeypatch.setattr(vdd, "list_monitors", lambda: list(self.monitors))
         monkeypatch.setattr(vdd, "_window_rect", lambda _hwnd: self.rect)
+        monkeypatch.setattr(vdd, "_is_hung_foreground", lambda _hwnd: False)
         monkeypatch.setattr(vdd, "_place_window", self._place)
         monkeypatch.setattr(vdd, "_attach_unattached_parsec_display", self._attach)
         self.manager = vdd.ParsecVddManager()
@@ -84,3 +85,53 @@ def test_gives_up_when_the_game_keeps_moving_back(desk) -> None:
     desk.run(60)
 
     assert desk.placed == vdd._RESTORE_MAX_ATTEMPTS
+
+
+def test_focus_goes_back_to_the_main_screen_on_reconnect(desk) -> None:
+    released: list[set[int]] = []
+    desk.manager.add_focus_listener(released.append)
+    desk.run(2)
+    assert released == []
+
+    desk.stream_reconnects()
+    desk.run(0.8)
+    assert released == [{GAME}]  # 一重连就还，不等窗口放回去
+
+    desk.run(15)
+    assert desk.rect == HOME
+    assert released[-1] == {GAME} and len(released) >= 2
+
+
+def test_focus_is_released_when_the_game_hangs_in_front(desk, monkeypatch) -> None:
+    released: list[set[int]] = []
+    hung = [True]
+    monkeypatch.setattr(vdd, "_is_hung_foreground", lambda _hwnd: hung[0])
+    desk.manager.add_focus_listener(released.append)
+    desk.run(8)
+    assert released == []
+    desk.run(5)
+    assert released == [{GAME}]
+
+
+def test_launcher_left_open_does_not_keep_the_display(desk, monkeypatch) -> None:
+    alive = {7: True, GAME: True}
+    names = {70: "games.exe", 220: "g.exe"}
+    manager = desk.manager
+    manager._managed_windows = {}
+    removed: list[object] = []
+    monkeypatch.setattr(manager, "_ensure_watchdog", lambda: None)
+    monkeypatch.setattr(manager, "remove_display", lambda target: removed.append(target) or {})
+    monkeypatch.setattr(vdd, "_is_window_alive", lambda hwnd: alive[hwnd])
+    monkeypatch.setattr(vdd, "_is_process_alive", lambda _pid: True)
+    monkeypatch.setattr(vdd, "_release_cursor_on_teardown", lambda: None)
+    monkeypatch.setattr(vdd, "_is_companion", lambda pid, name: names[pid] != name)
+
+    manager.register_managed_window(7, process_name="g.exe", pid=70)
+    assert manager.reconcile_managed_windows()["auto_removed"] is False  # 启动器开着、等游戏
+
+    manager.register_managed_window(GAME, process_name="g.exe", pid=220)
+    assert manager.reconcile_managed_windows()["auto_removed"] is False
+
+    alive[GAME] = False
+    assert manager.reconcile_managed_windows()["auto_removed"] is True
+    assert removed == ["all"]

@@ -972,6 +972,30 @@ class ScriptRunner:
             log_service.info("SCRIPT", "🔓 已解除游戏锁鼠并将焦点归位到主屏工作窗口。")
         return result
 
+    def release_focus(self, game_hwnds: set[int] | None = None) -> bool:
+        """焦点还在虚拟屏的游戏上时，解除锁鼠并还给主屏；用户已经在主屏操作就不动。"""
+        from gamesight.windowing import focus_is_on_primary
+
+        hwnds = {int(item) for item in (game_hwnds or set()) if item}
+        if not hwnds and self._current_status.captured_hwnd:
+            hwnds = {int(self._current_status.captured_hwnd)}
+        if focus_is_on_primary(hwnds):
+            return False
+        return bool(self.escape_focus().get("ok"))
+
+    def _remember_work_window(self, game: Any | None) -> bool:
+        """记下开始前用户所在的窗口；游戏用虚拟屏时返回 True，表示结束后要还焦点。"""
+        if sys.platform != "win32" or not self._should_use_virtual_display(game):
+            return False
+        self._capture_work_focus(game)
+        return True
+
+    def _release_focus_after_run(self) -> None:
+        try:
+            self.release_focus()
+        except Exception as error:
+            log_service.debug("SCRIPT", f"归还主屏焦点略过: {error}")
+
     def pause(self) -> bool:
         with self._lock:
             if not self._current_status.is_running or self._current_status.is_paused:
@@ -3076,9 +3100,11 @@ class ScriptRunner:
         use_snap_back = self._snap_back if snap_back is None else bool(snap_back)
         work_hwnd: int | None = None
         work_pos: tuple[int, int] | None = None
+        return_focus = False
         if parent_task is None:
             evt.clear()
             self._pause_event.set()
+            return_focus = self._remember_work_window(resolved_game)
             if use_snap_back:
                 work_hwnd, work_pos = self._capture_work_focus(resolved_game)
 
@@ -3211,6 +3237,8 @@ class ScriptRunner:
         finally:
             if use_snap_back and parent_task is None:
                 self._restore_work_focus(work_hwnd, work_pos)
+            if return_focus:
+                self._release_focus_after_run()
             with self._lock:
                 if self._skip_stack:
                     self._skip_stack.pop()
@@ -3260,6 +3288,7 @@ class ScriptRunner:
 
         work_hwnd: int | None = None
         work_pos: tuple[int, int] | None = None
+        return_focus = self._remember_work_window(game)
         if use_snap_back:
             work_hwnd, work_pos = self._capture_work_focus(game)
 
@@ -3316,3 +3345,5 @@ class ScriptRunner:
         finally:
             if use_snap_back:
                 self._restore_work_focus(work_hwnd, work_pos)
+            if return_focus:
+                self._release_focus_after_run()

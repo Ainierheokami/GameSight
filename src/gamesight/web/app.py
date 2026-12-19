@@ -244,11 +244,21 @@ def _on_vdd_auto_teardown(expired_windows: list[Any]) -> None:
         if script_runner._current_status.captured_hwnd in expired_hwnds:
             script_runner._current_status.captured_hwnd = None
             script_runner._current_status.captured_process = ""
+    _on_vdd_focus_release(expired_hwnds)
 
 
 from gamesight.vdd import parsec_vdd_manager as _parsec_vdd_manager
 
 _parsec_vdd_manager.add_teardown_listener(_on_vdd_auto_teardown)
+
+
+def _on_vdd_focus_release(hwnds: set[int]) -> None:
+    """串流重连或游戏卡住时把焦点还给主屏；脚本正在操作游戏时不打断，跑完会自己还。"""
+    if not script_runner.get_status().is_running:
+        script_runner.release_focus(hwnds)
+
+
+_parsec_vdd_manager.add_focus_listener(_on_vdd_focus_release)
 execution_hotkey_manager = ExecutionHotkeyManager(
     config_path=app_paths.config_dir / "execution_hotkeys.json",
     script_runner=script_runner,

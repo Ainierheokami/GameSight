@@ -456,6 +456,7 @@ def test_ensure_window_on_virtual_display_waits_for_pending_vdd_without_duplicat
     monkeypatch.setattr(script_runner.ctypes, "windll", SimpleNamespace(user32=FakeUser32()))
     monkeypatch.setattr(vdd, "find_parsec_vdd_device_paths", lambda: [r"\\?\fake-vdd"])
     monkeypatch.setattr(vdd, "_close_vdd_handle", lambda _h: None)
+    monkeypatch.setattr(vdd, "_attach_unattached_parsec_display", lambda *_a, **_k: None)
 
     add_calls = []
     monkeypatch.setattr(vdd.parsec_vdd_manager, "add_display", lambda *a, **k: add_calls.append(a))
@@ -631,3 +632,31 @@ def test_wait_window_can_bind_without_taking_focus(monkeypatch, extra, focused) 
     assert runner.execute_step(f'wait_window(process_name="g.exe", timeout_seconds=1{extra})') is True
     assert events == focused
     assert bound == [22]
+
+
+@pytest.mark.parametrize("ending", ["ok", "fail"])
+@pytest.mark.parametrize("on_main_screen", [True, False])
+def test_focus_returns_to_the_main_screen_after_a_virtual_display_run(monkeypatch, ending, on_main_screen) -> None:
+    from gamesight import windowing
+
+    runner = ScriptRunner()
+    game = SimpleNamespace(id="g", process_name="g.exe", name="G", virtual_display=True, window_size="")
+    escapes: list[object] = []
+    monkeypatch.setattr(script_runner.sys, "platform", "win32")
+    monkeypatch.setattr(script_runner, "_find_window_by_process", lambda *_: 22)
+    monkeypatch.setattr(windowing, "capture_focus_snapshot", lambda: (77, (5, 6)))
+    monkeypatch.setattr(windowing, "focus_is_on_primary", lambda _hwnds: on_main_screen)
+    monkeypatch.setattr(
+        windowing, "escape_to_primary_monitor", lambda **kw: escapes.append(kw["preferred_hwnd"]) or {"ok": True}
+    )
+
+    def step(*_args, **_kwargs) -> bool:
+        if ending == "fail":
+            raise RuntimeError("x")
+        return True
+
+    monkeypatch.setattr(runner, "execute_step", step)
+    script = script_runner.ScriptProfile("s", "g", "S", steps=("sleep(seconds=0)",))
+
+    assert runner.run_script(script, game=game) is (ending == "ok")
+    assert escapes == ([] if on_main_screen else [77])

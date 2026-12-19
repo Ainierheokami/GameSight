@@ -42,6 +42,7 @@ _WATCHDOG_INTERVAL_SECONDS = 0.8
 _TOPOLOGY_SETTLE_SECONDS = 3.0
 _REATTACH_RETRY_SECONDS = 5.0
 _RESTORE_MAX_ATTEMPTS = 8
+_HUNG_FOCUS_SECONDS = 10.0
 _PROCESS_QUERY_LIMITED_INFORMATION = 0x1000
 _STILL_ACTIVE = 259
 
@@ -54,6 +55,8 @@ class ManagedVddWindow:
     pid: int | None
     process_name: str = ""
     device_name: str = ""
+    # 启动器之类的陪同窗口：游戏出现过并退出后，不再为它留着虚拟屏
+    companion: bool = False
 
     def json(self) -> dict[str, object]:
         return {
@@ -70,6 +73,20 @@ def _get_window_pid(hwnd: int) -> int | None:
     pid = wintypes.DWORD(0)
     ctypes.windll.user32.GetWindowThreadProcessId(int(hwnd), ctypes.byref(pid))
     return int(pid.value) or None
+
+
+def _is_companion(pid: int | None, process_name: str) -> bool:
+    """窗口的实际进程不是游戏本身（如启动器）；查不到进程时当作游戏，避免提前撤屏。"""
+    wanted = (process_name or "").strip().lower().removesuffix(".exe")
+    if not pid or not wanted:
+        return False
+    try:
+        import psutil
+
+        actual = psutil.Process(pid).name().lower().removesuffix(".exe")
+    except Exception:
+        return False
+    return bool(actual) and actual != wanted
 
 
 def _is_window_alive(hwnd: int) -> bool:
@@ -110,6 +127,11 @@ def _place_window(hwnd: int, x: int, y: int, width: int, height: int) -> bool:
     if user32.IsHungAppWindow(int(hwnd)):
         return False
     return bool(user32.SetWindowPos(int(hwnd), 0, x, y, width, height, 0x0004 | 0x0010))  # NOZORDER | NOACTIVATE
+
+
+def _is_hung_foreground(hwnd: int) -> bool:
+    user32 = ctypes.windll.user32
+    return int(user32.GetForegroundWindow() or 0) == int(hwnd) and bool(user32.IsHungAppWindow(int(hwnd)))
 
 
 def _monitor_at(monitors: list[MonitorInfo], rect: tuple[int, int, int, int]) -> MonitorInfo | None:
@@ -448,6 +470,7 @@ class ParsecVddManager:
     def __init__(self, *, watch_interval_seconds: float = _WATCHDOG_INTERVAL_SECONDS) -> None:
         self._lock = RLock()
         self._mode = (1920, 1080, 60)
+        self._focus_listeners: list[Callable[[set[int]], None]] = []
         self._reset_topology_state()
         self._handle: int | None = None
         self._indices: list[int] = []
@@ -468,6 +491,31 @@ class ParsecVddManager:
         self._layout_changed_at: float | None = None
         self._next_reattach_at = 0.0
         self._restore_attempts = 0
+        self._hung_since: float | None = None
+        self._had_game_window = False
+
+    def add_focus_listener(self, listener: Callable[[set[int]], None]) -> None:
+        """注册「焦点该还给主屏了」的回调，参数是托管窗口句柄。"""
+        with self._lock:
+            if listener not in self._focus_listeners:
+                self._focus_listeners.append(listener)
+
+    def _release_focus(self, hwnds: list[int]) -> None:
+        for listener in list(self._focus_listeners):
+            try:
+                listener(set(hwnds))
+            except Exception as error:
+                log_service.debug("CAPTURE", f"归还主屏焦点略过: {error}")
+
+    def _release_focus_if_hung(self, hwnds: list[int], now: float) -> None:
+        if not any(_is_hung_foreground(hwnd) for hwnd in hwnds):
+            self._hung_since = None
+        elif self._hung_since is None:
+            self._hung_since = now
+        elif now - self._hung_since >= _HUNG_FOCUS_SECONDS:
+            self._hung_since = None
+            log_service.warn("CAPTURE", "🖥️ 虚拟屏里的游戏卡住了还占着焦点，把焦点还给主屏。")
+            self._release_focus(hwnds)
 
     def reattach_display(self) -> bool:
         """虚拟屏还插着、只是被踢出桌面时接回来；已经在桌面上或接回成功返回 True。"""
@@ -492,7 +540,10 @@ class ParsecVddManager:
             if self._layout is not None:
                 self._layout_changed_at = now
                 self._restore_attempts = 0
+                self._release_focus(entries)  # 串流刚连上时用户就要能点主屏，不等窗口放回去
             self._layout = layout
+
+        self._release_focus_if_hung(entries, now)
 
         if self._layout_changed_at is None:
             for hwnd in entries:
@@ -526,6 +577,7 @@ class ParsecVddManager:
                 misplaced.append((hwnd, target))
         if not misplaced:
             self._layout_changed_at = None
+            self._release_focus(entries)
             return
         if self._restore_attempts >= _RESTORE_MAX_ATTEMPTS:
             log_service.warn("CAPTURE", f"🖥️ 没能把窗口 {[hwnd for hwnd, _ in misplaced]} 放回虚拟屏，先不再重试。")
@@ -742,8 +794,11 @@ class ParsecVddManager:
                 pid=resolved_pid,
                 process_name=(process_name or "").strip(),
                 device_name=(device_name or "").strip(),
+                companion=_is_companion(resolved_pid, process_name),
             )
             self._had_managed_windows = True
+            if not self._managed_windows[clean_hwnd].companion:
+                self._had_game_window = True
             self._ensure_watchdog()
         return True
 
@@ -796,7 +851,9 @@ class ParsecVddManager:
             for item in expired:
                 self._managed_windows.pop(item.hwnd, None)
             remaining = len(self._managed_windows)
-            should_teardown = bool(self._had_managed_windows and remaining == 0 and self._indices)
+            games_left = sum(not item.companion for item in self._managed_windows.values())
+            finished = games_left == 0 if self._had_game_window else remaining == 0
+            should_teardown = bool(self._had_managed_windows and finished and self._indices)
             if should_teardown:
                 removed_info = self.remove_display("all")
                 listeners = list(self._teardown_listeners)
