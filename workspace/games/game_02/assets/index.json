@@ -1,20 +1,4 @@
 {
   "schema_version": 2,
-  "assets": [
-    {
-      "id": "ef_reward_rift",
-      "name": "ef_reward_rift",
-      "file": "files/ef_reward_rift.png",
-      "source_size": {
-        "width": 1920,
-        "height": 1080
-      },
-      "source_rect": {
-        "x": 890,
-        "y": 80,
-        "width": 120,
-        "height": 280
-      }
-    }
-  ]
+  "assets": []
 }
