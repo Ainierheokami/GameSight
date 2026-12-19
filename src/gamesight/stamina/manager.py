@@ -56,8 +56,20 @@ class StaminaManager:
                 if prepended or appended:
                     raw[gid]["target_options"] = prepended + existing_opts + appended
                 for item in raw[gid]["target_options"]:
-                    if isinstance(item, dict) and item.get("id") == "cavern_relic" and int(item.get("max_batch", 1) or 1) == 1:
+                    if not isinstance(item, dict):
+                        continue
+                    if item.get("id") == "cavern_relic" and int(item.get("max_batch", 1) or 1) == 1:
                         item["max_batch"] = 6
+                        changed = True
+                    # 防止 endfield_script_06 改为 smart_clear_stamina 后与 protocol_exp 产生递归调用
+                    if item.get("id") == "protocol_exp" and item.get("script_id") == "endfield_script_06":
+                        item["script_id"] = "endfield_helper_protocol_clear"
+                        changed = True
+                    if item.get("id") == "protocol_gold" and int(item.get("entry_nth", 1) or 1) == 1 and not item.get("script_id"):
+                        item["entry_nth"] = 2
+                        changed = True
+                    if item.get("id") == "protocol_weapon" and int(item.get("entry_nth", 1) or 1) == 1 and not item.get("script_id"):
+                        item["entry_nth"] = 3
                         changed = True
             if changed:
                 self._write_raw(raw)

@@ -160,6 +160,8 @@ def test_only_execution_tools_are_registered() -> None:
         "inspect_combat_perception",
         "get_stamina_status",
         "configure_stamina",
+        "sync_stamina",
+        "run_stamina_clear",
     }
 
 

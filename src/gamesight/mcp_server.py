@@ -485,8 +485,8 @@ _STEP_REFERENCE: dict[str, object] = {
             "use": "按已配置的配队、起手/循环轴及微区 HUD 反应式插轴规则执行一场战斗",
         },
         "smart_clear_stamina": {
-            "params": "target_id=<去向id>, reserve=0, calibrate=true, open_survival=true, dry_run=false, on_failure=skip_script",
-            "use": "OCR校准或推算当前体力 -> 按所选材料/副本去向自动分批零浪费刷取并回写体力状态",
+            "params": "target_id=<去向id>, reserve=0, calibrate=true, open_survival=true, sync_only=false, open_detail=false, dry_run=false, on_failure=skip_script",
+            "use": "OCR校准或推算当前体力（支持星铁/终末地）-> 可选仅同步锁相(sync_only)或按所选材料/培养目标分批零浪费刷取并继承相位回写",
         },
         "loop": {"params": "script_id, count=1, interval_seconds=0", "use": "把子脚本重复执行固定次数"},
         "sleep": {"params": "seconds=1.0", "use": "等待"},
@@ -3412,6 +3412,78 @@ async def _mcp_configure_stamina(
             current_stamina=current_stamina,
         )
     )
+
+
+_STAMINA_SYNC_SCRIPTS = {
+    "starrail": "starrail_script_stamina_sync",
+    "game_02": "endfield_script_stamina_sync",
+}
+
+
+def sync_stamina(game_id: str, mode: str = "auto") -> dict[str, object]:
+    """同步并锁相校准指定游戏（starrail / game_02）体力读数。
+
+    mode:
+    - "capture": 仅从当前已捕获画面做一次 OCR 校准
+    - "script": 启动对应游戏的体力同步脚本（不消耗体力，星铁会弹详情锁秒级相位）
+    - "auto": 优先尝试 OCR 现帧，无捕获帧或识别失败时提示/回退触发 sync 脚本
+    """
+    clean_gid = (game_id or "").strip()
+    if not clean_gid:
+        raise ValueError("game_id 不能为空")
+    clean_mode = (mode or "auto").strip().lower()
+    if clean_mode not in {"auto", "capture", "script"}:
+        raise ValueError("mode 仅支持 auto / capture / script")
+
+    if _capture_backend() == "web":
+        if clean_mode in {"auto", "capture"}:
+            try:
+                res = _web_json("POST", f"/api/games/{quote(clean_gid, safe='')}/stamina/calibrate", {"from_capture": True})
+                _audit("sync_stamina", game_id=clean_gid, mode="capture", ok=True)
+                return res
+            except Exception as err:
+                if clean_mode == "capture":
+                    raise
+                sync_script_id = _STAMINA_SYNC_SCRIPTS.get(clean_gid, "")
+                if not sync_script_id:
+                    raise RuntimeError(f"OCR 现帧校准失败且游戏 {clean_gid} 暂未配备同步脚本: {err}") from err
+        sync_script_id = _STAMINA_SYNC_SCRIPTS.get(clean_gid, "")
+        if not sync_script_id:
+            raise ValueError(f"游戏 {clean_gid} 暂未配置专属体力同步脚本")
+        run_res = _web_json("POST", f"/api/scripts/{quote(sync_script_id, safe='')}/run", {})
+        _audit("sync_stamina", game_id=clean_gid, mode="script", script_id=sync_script_id)
+        return {"ok": True, "source": "script", "script_id": sync_script_id, "run": run_res}
+
+    return {"ok": False, "reason": "当前未连接 WebUI 服务，无法执行实时画面 OCR 或同步脚本"}
+
+
+def run_stamina_clear(game_id: str, target_id: str = "", dry_run: bool = False) -> dict[str, object]:
+    """按当前/指定材料去向立即执行一次智能清体力（支持 dry_run 仅规划波次不消耗体力）。"""
+    clean_gid = (game_id or "").strip()
+    if not clean_gid:
+        raise ValueError("game_id 不能为空")
+    if _capture_backend() != "web":
+        raise RuntimeError("当前未连接到 GameSight WebUI 服务 (http://127.0.0.1:8787)，无法触发清体力执行。")
+    payload = {"target_id": (target_id or "").strip(), "dry_run": bool(dry_run)}
+    res = _web_json("POST", f"/api/games/{quote(clean_gid, safe='')}/stamina/run-now", payload)
+    _audit("run_stamina_clear", game_id=clean_gid, target_id=payload["target_id"], dry_run=payload["dry_run"])
+    return res
+
+
+@mcp.tool(
+    name="sync_stamina",
+    description="同步并校准星铁(starrail)或终末地(game_02)实时体力与回复相位（不消耗体力）。支持 mode=auto|capture|script，星铁同步脚本会自动打开开拓力弹窗抓取秒级倒计时并锁相。",
+)
+async def _mcp_sync_stamina(game_id: str, mode: str = "auto") -> dict[str, object]:
+    return await anyio.to_thread.run_sync(lambda: sync_stamina(game_id=game_id, mode=mode))
+
+
+@mcp.tool(
+    name="run_stamina_clear",
+    description="触发星铁(starrail)或终末地(game_02)智能清体力脚本。可指定 target_id 覆盖默认去向，或设 dry_run=true 仅规划波次不进战不扣体力。",
+)
+async def _mcp_run_stamina_clear(game_id: str, target_id: str = "", dry_run: bool = False) -> dict[str, object]:
+    return await anyio.to_thread.run_sync(lambda: run_stamina_clear(game_id=game_id, target_id=target_id, dry_run=dry_run))
 
 
 def main() -> None:

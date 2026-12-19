@@ -1638,6 +1638,7 @@ class ScriptRunner:
         from gamesight.stamina import (
             StaminaManager,
             build_stamina_clear_plan,
+            parse_recovery_countdown_from_lines,
             read_stamina_details_from_frame,
             read_stamina_from_frame,
         )
@@ -1652,6 +1653,8 @@ class ScriptRunner:
         open_survival = params.get("open_survival", "true").strip().lower() not in {"0", "false", "no"}
         auto_calibrate = params.get("calibrate", "true").strip().lower() not in {"0", "false", "no"}
         dry_run = params.get("dry_run", "false").strip().lower() in {"1", "true", "yes"}
+        sync_only = params.get("sync_only", "false").strip().lower() in {"1", "true", "yes"}
+        open_detail = params.get("open_detail", "false").strip().lower() in {"1", "true", "yes"}
         repeat_batches = params.get("repeat_batches", "false").strip().lower() in {"1", "true", "yes"}
         raw_reserve = params.get("reserve", "").strip()
 
@@ -1692,8 +1695,24 @@ class ScriptRunner:
             _exec_sub('if_not_text(text="星际和平指南", then_script="starrail_helper_open_menu")')
             _exec_sub('if_not_text(text="生存索引", then_script="starrail_helper_survival_tab")')
 
-        if game_id == "starrail" and not target.script_id and open_survival and not dry_run:
+        def _open_endfield_index_ui() -> None:
+            has_back = bool(
+                self._profile_registry and any(s.id == "endfield_helper_back_to_world" for s in self._profile_registry.scripts())
+            )
+            if has_back:
+                _run_named_script("endfield_helper_back_to_world")
+            else:
+                _exec_sub("foreground_window")
+                _exec_sub("sleep(seconds=0.6)")
+            _exec_sub('press_scan_codes(scan_code="F8")')
+            _exec_sub("sleep(seconds=1.2)")
+            _exec_sub('find_text(text="索引", region="0.20 0.18 0.65 0.08", action="click", timeout_seconds=4, on_failure="skip")')
+            _exec_sub("sleep(seconds=1.0)")
+
+        if game_id == "starrail" and open_survival and not dry_run and (sync_only or not target.script_id):
             _open_starrail_survival_ui()
+        elif game_id == "game_02" and open_survival and not dry_run:
+            _open_endfield_index_ui()
 
         observed_cur: int | None = None
         observed_cap: int | None = None
@@ -1721,6 +1740,35 @@ class ScriptRunner:
                     if parsed is not None:
                         observed_cur, observed_cap = parsed
                 if observed_cur is not None:
+                    # 星铁未满仓时若开启 open_detail，点开拓力弹窗扫「下次恢复：XX分钟XX秒」实现亚秒级锁相
+                    if (
+                        game_id == "starrail"
+                        and open_detail
+                        and not dry_run
+                        and observed_next_sec is None
+                        and observed_cur < (observed_cap or cfg.max_stamina)
+                    ):
+                        _exec_sub('find_text(text="/300", region="0.68 0.02 0.25 0.14", offset_x=-25, action="click", timeout_seconds=4, on_failure="skip")')
+                        _exec_sub("sleep(seconds=0.9)")
+                        detail_frame, _, _ = self._latest_match_frame()
+                        if detail_frame is not None and read_stamina_from_frame is _ocr_mod.read_stamina_from_frame:
+                            from gamesight.vision.ocr import parse_region, text_reader
+
+                            dh, dw = detail_frame.shape[:2]
+                            lines = [
+                                line.text
+                                for line in text_reader.read(
+                                    detail_frame,
+                                    region=parse_region("0.22 0.58 0.56 0.18", (dw, dh)),
+                                    lang=str(getattr(game, "ocr_lang", "") or ""),
+                                )
+                            ]
+                            observed_next_sec = parse_recovery_countdown_from_lines(
+                                lines,
+                                recovery_seconds=cfg.recovery_seconds_per_point,
+                            )
+                        _exec_sub('press_scan_codes(scan_code="Esc")')
+                        _exec_sub("sleep(seconds=0.6)")
                     synced_cfg = manager.calibrate(
                         game_id,
                         observed_cur,
@@ -1734,6 +1782,23 @@ class ScriptRunner:
                     )
                     phase_info = " [相位锁定]" if synced_cfg.phase_locked else ""
                     log_service.info("SCRIPT", f"⚡ OCR 校准{cfg.stamina_name}: {observed_cur}/{observed_cap}{phase_info}{err_info}")
+
+        if sync_only:
+            if not dry_run and open_survival:
+                if game_id == "starrail":
+                    _exec_sub("click(x=1858, y=64)")
+                    _exec_sub("sleep(seconds=0.8)")
+                elif game_id == "game_02":
+                    _exec_sub('press_scan_codes(scan_code="Esc")')
+                    _exec_sub("sleep(seconds=0.8)")
+            summary = (
+                f"同步完成：{observed_cur}/{observed_cap or cfg.max_stamina}"
+                + (f"，下一点 +{round(observed_next_sec)}s" if observed_next_sec else "")
+                if observed_cur is not None
+                else f"未能在当前画面识别到{cfg.stamina_name}数值"
+            )
+            manager.record_run_result(game_id, status="synced" if observed_cur is not None else "skipped", summary=summary)
+            return True
 
         plan = build_stamina_clear_plan(
             cfg,
@@ -1871,6 +1936,32 @@ class ScriptRunner:
                 _exec_sub("click(x=1858, y=64)")
                 _exec_sub("sleep(seconds=1.5)")
 
+            manager.record_consumption(game_id, plan.total_units * target.cost_per_unit)
+            manager.record_run_result(game_id, status="succeeded", summary=plan.reason)
+            return True
+
+        if game_id == "game_02":
+            # 终末地原生索引清体力分支（未绑定 script_id 时按 entry_nth 点击对应「前往」进入协议空间）
+            _exec_sub(
+                f'find_text(text="前往", region="0.70 0.30 0.25 0.50", nth={target.entry_nth}, action="click", timeout_seconds=4, on_failure="{on_failure}")'
+            )
+            _exec_sub("sleep(seconds=1.5)")
+            _exec_sub(
+                f'find_text(text="进入协议空间", region="0.70 0.85 0.28 0.12", action="click", timeout_seconds=5, on_failure="{on_failure}")'
+            )
+            _exec_sub("sleep(seconds=2.0)")
+            has_no_stamina = bool(
+                self._profile_registry and any(s.id == "endfield_helper_cancel_no_stamina" for s in self._profile_registry.scripts())
+            )
+            has_squad_enter = bool(
+                self._profile_registry and any(s.id == "endfield_helper_stage_squad_and_enter" for s in self._profile_registry.scripts())
+            )
+            if has_no_stamina and has_squad_enter:
+                _exec_sub(
+                    'if_text(text="理智不足|无法领取奖励", region="0.25 0.35 0.50 0.25", timeout=2.0, then_script="endfield_helper_cancel_no_stamina", else_script="endfield_helper_stage_squad_and_enter")'
+                )
+            elif has_squad_enter:
+                _run_named_script("endfield_helper_stage_squad_and_enter")
             manager.record_consumption(game_id, plan.total_units * target.cost_per_unit)
             manager.record_run_result(game_id, status="succeeded", summary=plan.reason)
             return True

@@ -1,0 +1,12 @@
+{
+  "schema_version": 2,
+  "id": "endfield_script_stamina_sync",
+  "game_id": "game_02",
+  "name": "同步理智与恢复相位（不消耗体力）",
+  "description": "供 Agent 或定时巡检调用：打开行动手册-索引读取当前理智数值并校准恢复预测 -> 安全退回大世界",
+  "enabled": true,
+  "steps": [
+    "smart_clear_stamina(sync_only=true, open_survival=true, on_failure=\"skip_script\")"
+  ],
+  "scope": "game"
+}

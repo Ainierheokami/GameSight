@@ -355,3 +355,118 @@ def test_starrail_cultivation_targets_merged_and_executable(
     assert StaminaManager(paths=paths).get("starrail").last_known_stamina == 20
 
 
+def test_endfield_migration_and_sync_scripts_and_mcp(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import json
+    import gamesight.mcp_server as mcp_server
+    import gamesight.stamina as stamina_pkg
+
+    paths = AppPaths.for_project(tmp_path)
+    stamina_file = paths.config_dir / "stamina.json"
+    stamina_file.parent.mkdir(parents=True, exist_ok=True)
+    stamina_file.write_text(
+        json.dumps(
+            {
+                "schema_version": 2,
+                "games": {
+                    "game_02": {
+                        "game_id": "game_02",
+                        "stamina_name": "理智",
+                        "max_stamina": 200,
+                        "selected_target_id": "protocol_exp",
+                        "target_options": [
+                            {
+                                "id": "protocol_exp",
+                                "label": "干员经验",
+                                "category": "索引",
+                                "entry_nth": 1,
+                                "cost_per_unit": 80,
+                                "max_batch": 2,
+                                "script_id": "endfield_script_06",
+                            },
+                            {
+                                "id": "protocol_gold",
+                                "label": "折金票",
+                                "category": "索引",
+                                "entry_nth": 1,
+                                "cost_per_unit": 80,
+                                "max_batch": 2,
+                            },
+                        ],
+                    }
+                },
+            },
+            ensure_ascii=False,
+        ),
+        encoding="utf-8",
+    )
+
+    mgr = StaminaManager(paths=paths)
+    ef_cfg = mgr.get("game_02")
+    exp_opt = next(o for o in ef_cfg.target_options if o.id == "protocol_exp")
+    gold_opt = next(o for o in ef_cfg.target_options if o.id == "protocol_gold")
+    assert exp_opt.script_id == "endfield_helper_protocol_clear"
+    assert gold_opt.entry_nth == 2
+
+    # 终末地 sync_only 模式：进 F8 -> 索引 -> OCR 校准 -> Esc 返回，不进战不扣体力
+    registry = ProfileRegistry(paths=paths)
+    registry.ensure_defaults()
+    runner = ScriptRunner(overlay=None, profile_registry=registry)
+    monkeypatch.setattr(runner, "_latest_match_frame", lambda: (np.zeros((1080, 1920, 3), dtype=np.uint8), 1, None))
+    monkeypatch.setattr(stamina_pkg, "read_stamina_from_frame", lambda *_a, **_kw: (168, 200))
+    executed: list[str] = []
+    monkeypatch.setattr(runner, "execute_step", lambda expr, **_kw: executed.append(expr) or True)
+
+    ef_game = SimpleNamespace(id="game_02", name="终末地", ocr_lang="zh")
+    ok = runner._execute_smart_clear_stamina(
+        {"sync_only": "true", "on_failure": "skip_script"},
+        game=ef_game,
+        stop_event=runner._stop_event,
+        depth=0,
+        max_depth=10,
+    )
+    assert ok is True
+    assert any('scan_code="F8"' in s for s in executed)
+    assert any('text="索引"' in s for s in executed)
+    assert not any("进入协议空间" in s for s in executed)
+    assert StaminaManager(paths=paths).get("game_02").last_known_stamina == 168
+
+    # 终末地原生去向清体力（protocol_gold 无绑定脚本，走索引第 2 个「前往」并扣除 160 理智）
+    mgr.select_target("game_02", "protocol_gold")
+    executed.clear()
+    ok_clear = runner._execute_smart_clear_stamina(
+        {"on_failure": "skip_script"},
+        game=ef_game,
+        stop_event=runner._stop_event,
+        depth=0,
+        max_depth=10,
+    )
+    assert ok_clear is True
+    assert any('text="前往", region="0.70 0.30 0.25 0.50", nth=2' in s for s in executed)
+    assert any("进入协议空间" in s for s in executed)
+    assert StaminaManager(paths=paths).get("game_02").last_known_stamina == 8
+
+    # MCP sync_stamina auto 模式：无现帧报错时自动回退至专属同步脚本
+    called_paths: list[tuple[str, str]] = []
+    monkeypatch.setattr(mcp_server, "_capture_backend", lambda: "web")
+    monkeypatch.setattr(mcp_server, "_audit", lambda *_a, **_kw: None)
+
+    def _fake_web(method: str, path: str, payload=None, **_kw):
+        called_paths.append((method, path))
+        if path.endswith("/calibrate"):
+            raise RuntimeError("no active capture")
+        return {"success": True}
+
+    monkeypatch.setattr(mcp_server, "_web_json", _fake_web)
+    sync_res = mcp_server.sync_stamina("game_02", mode="auto")
+    assert sync_res["source"] == "script"
+    assert sync_res["script_id"] == "endfield_script_stamina_sync"
+    assert ("POST", "/api/scripts/endfield_script_stamina_sync/run") in called_paths
+
+    clear_res = mcp_server.run_stamina_clear("starrail", target_id="cultivate_relic_1", dry_run=True)
+    assert clear_res == {"success": True}
+    assert ("POST", "/api/games/starrail/stamina/run-now") in called_paths
+
+
+
