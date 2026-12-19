@@ -5,6 +5,7 @@
 - 启动程序应配置为：`C:\Program Files\Hypergryph Launcher\Launcher.exe`，参数 `--game=Endfield --reason=4`，工作目录 `C:\Program Files\Hypergryph Launcher`。
 - 启动器窗口进程名为 `games.exe`（标题 `鹰角启动器`），绑定后点击 `开始游戏`（区域 `"0.72 0.72 0.25 0.22"`）拉起真正的游戏进程 `endfield.exe`。
 - **游戏启动期间不要抢焦点**：窗口出现后约 10 秒在初始化登录组件，这时切前台可能让游戏卡死在白色标题图上（没有「点击任意位置继续」）。登录脚本先用 `wait_window(foreground=false)` 等标题文字，再点击。
+- 游戏里设全屏（无边框）也能放进虚拟屏：启动时先在主屏铺满约 2 秒，随后被移到虚拟屏铺满 1920x1080。串流重连会把虚拟屏踢出桌面，GameSight 会在几秒内接回并把游戏放回去。
 - 标题界面在窗口出现 25~55 秒后显示；点击后加载大世界实测 50~70 秒。
 - 客户端标准分辨率为 `1920x1080`，启用虚拟屏 (`virtual_display: true`) 时可无干扰移入 `monitor_index=1`。
 

@@ -864,7 +864,7 @@ class ScriptRunner:
                 from gamesight.vdd import find_parsec_vdd_device_paths
 
                 if find_parsec_vdd_device_paths():
-                    # 若此前已发出过 VDD 挂载指令、只是 Windows 还在枚举拓扑，先短暂等待而不重复挂第 2 块屏
+                    # 之前挂过的屏还在、只是没在桌面上（刚挂载或被串流重连踢掉）：接回来，不再多挂一块
                     with parsec_vdd_manager._lock:
                         has_pending_vdd = bool(parsec_vdd_manager._indices)
                     if has_pending_vdd:
@@ -874,7 +874,10 @@ class ScriptRunner:
                             if any(not m.is_primary and not _is_streaming_adapter(m.adapter_name) for m in monitors):
                                 has_non_streaming_secondary = True
                                 break
-                            time.sleep(0.25)
+                            parsec_vdd_manager.reattach_display()
+                            time.sleep(0.5)
+                        if not has_non_streaming_secondary:
+                            parsec_vdd_manager.remove_display("all")
                     if not has_non_streaming_secondary:
                         res = str(getattr(game, "window_size", "") or getattr(game, "reference_resolution", "") or "1920x1080")
                         parsec_vdd_manager.add_display(res, auto_install=False)

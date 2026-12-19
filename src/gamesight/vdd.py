@@ -38,6 +38,10 @@ _VDD_IOCTL_VERSION = 0x0022E010
 _VDD_MAX_DISPLAYS = 8
 _HEARTBEAT_INTERVAL_SECONDS = 0.08
 _WATCHDOG_INTERVAL_SECONDS = 0.8
+# 串流软件连接/断开时会连着改好几次显示器布局，等它停下来再动手，免得互相打架
+_TOPOLOGY_SETTLE_SECONDS = 3.0
+_REATTACH_RETRY_SECONDS = 5.0
+_RESTORE_MAX_ATTEMPTS = 8
 _PROCESS_QUERY_LIMITED_INFORMATION = 0x1000
 _STILL_ACTIVE = 259
 
@@ -89,6 +93,28 @@ def _is_process_alive(pid: int | None) -> bool:
         return int(exit_code.value) == _STILL_ACTIVE
     finally:
         kernel32.CloseHandle(handle)
+
+
+def _window_rect(hwnd: int) -> tuple[int, int, int, int] | None:
+    """窗口的 (x, y, 宽, 高)；最小化或已关闭时返回 None。"""
+    user32 = ctypes.windll.user32
+    rect = wintypes.RECT()
+    if user32.IsIconic(int(hwnd)) or not user32.GetWindowRect(int(hwnd), ctypes.byref(rect)):
+        return None
+    return rect.left, rect.top, rect.right - rect.left, rect.bottom - rect.top
+
+
+def _place_window(hwnd: int, x: int, y: int, width: int, height: int) -> bool:
+    """不抢焦点地放好窗口；窗口未响应时先不动（同步调用会一起卡住）。"""
+    user32 = ctypes.windll.user32
+    if user32.IsHungAppWindow(int(hwnd)):
+        return False
+    return bool(user32.SetWindowPos(int(hwnd), 0, x, y, width, height, 0x0004 | 0x0010))  # NOZORDER | NOACTIVATE
+
+
+def _monitor_at(monitors: list[MonitorInfo], rect: tuple[int, int, int, int]) -> MonitorInfo | None:
+    cx, cy = rect[0] + rect[2] // 2, rect[1] + rect[3] // 2
+    return next((m for m in monitors if m.x <= cx < m.x + m.width and m.y <= cy < m.y + m.height), None)
 
 
 def _release_cursor_on_teardown() -> None:
@@ -421,6 +447,8 @@ class ParsecVddManager:
 
     def __init__(self, *, watch_interval_seconds: float = _WATCHDOG_INTERVAL_SECONDS) -> None:
         self._lock = RLock()
+        self._mode = (1920, 1080, 60)
+        self._reset_topology_state()
         self._handle: int | None = None
         self._indices: list[int] = []
         self._managed_devices: dict[int, set[str]] = {}
@@ -432,6 +460,81 @@ class ParsecVddManager:
         self._watch_thread: Thread | None = None
         self._watch_interval_seconds = max(0.05, float(watch_interval_seconds))
         self._teardown_listeners: list[Callable[[list[ManagedVddWindow]], None]] = []
+
+    def _reset_topology_state(self) -> None:
+        # 托管窗口上次正常时相对虚拟屏的位置和大小
+        self._placements: dict[int, tuple[int, int, int, int]] = {}
+        self._layout: tuple[tuple[object, ...], ...] | None = None
+        self._layout_changed_at: float | None = None
+        self._next_reattach_at = 0.0
+        self._restore_attempts = 0
+
+    def reattach_display(self) -> bool:
+        """虚拟屏还插着、只是被踢出桌面时接回来；已经在桌面上或接回成功返回 True。"""
+        monitors = list_monitors()
+        if any(self.is_managed_monitor(m) for m in monitors):
+            return True
+        with self._lock:
+            if not self._indices:
+                return False
+            width, height, hz = self._mode
+        return _attach_unattached_parsec_display(width, height, hz) is not None
+
+    def keep_windows_on_display(self) -> None:
+        """显示器布局变化（如串流重连）把虚拟屏踢出桌面后，接回虚拟屏并把游戏放回去。"""
+        with self._lock:
+            entries = [item.hwnd for item in self._managed_windows.values()]
+        monitors = list_monitors()
+        ours = [m for m in monitors if self.is_managed_monitor(m)]
+        layout = tuple((m.device_name, m.x, m.y, m.width, m.height) for m in monitors)
+        now = time.monotonic()
+        if layout != self._layout:
+            if self._layout is not None:
+                self._layout_changed_at = now
+                self._restore_attempts = 0
+            self._layout = layout
+
+        if self._layout_changed_at is None:
+            for hwnd in entries:
+                rect = _window_rect(hwnd)
+                if rect is None:
+                    continue
+                home = _monitor_at(ours, rect)
+                if home is None:
+                    self._placements.pop(hwnd, None)  # 用户自己拖走的，不再管
+                else:
+                    self._placements[hwnd] = (rect[0] - home.x, rect[1] - home.y, rect[2], rect[3])
+            return
+
+        if now - self._layout_changed_at < _TOPOLOGY_SETTLE_SECONDS:
+            return
+        if not ours:
+            if now >= self._next_reattach_at:
+                self._next_reattach_at = now + _REATTACH_RETRY_SECONDS
+                if self.reattach_display():
+                    log_service.info("CAPTURE", "🖥️ 虚拟屏被移出桌面（多半是串流连接或断开），已重新接回。")
+            return
+
+        home = ours[0]
+        misplaced = []
+        for hwnd in entries:
+            placement = self._placements.get(hwnd)
+            if placement is None or _window_rect(hwnd) is None:
+                continue
+            target = (home.x + placement[0], home.y + placement[1], placement[2], placement[3])
+            if _window_rect(hwnd) != target:
+                misplaced.append((hwnd, target))
+        if not misplaced:
+            self._layout_changed_at = None
+            return
+        if self._restore_attempts >= _RESTORE_MAX_ATTEMPTS:
+            log_service.warn("CAPTURE", f"🖥️ 没能把窗口 {[hwnd for hwnd, _ in misplaced]} 放回虚拟屏，先不再重试。")
+            self._layout_changed_at = None
+            return
+        for hwnd, target in misplaced:
+            if _place_window(hwnd, *target):
+                self._restore_attempts += 1
+                log_service.info("CAPTURE", f"🖥️ 已把窗口 [{hwnd}] 放回虚拟屏 {home.device_name}")
 
     def _ensure_handle(self) -> int:
         with self._lock:
@@ -539,6 +642,7 @@ class ParsecVddManager:
                 raise RuntimeError(f"Parsec VDD 添加显示器失败 (返回索引: {idx})")
             _vdd_ioctl(handle, _VDD_IOCTL_UPDATE)
             self._indices.append(idx)
+            self._mode = (width, height, hz)
             self._ensure_heartbeat()
 
         deadline = time.monotonic() + max(0.0, float(settle_seconds))
@@ -665,6 +769,7 @@ class ParsecVddManager:
                 res = self.reconcile_managed_windows()
                 if res.get("auto_removed"):
                     return
+                self.keep_windows_on_display()
             except Exception as error:
                 log_service.debug("CAPTURE", f"Parsec VDD 窗口守护异常: {error}")
 
@@ -748,6 +853,7 @@ class ParsecVddManager:
             if not self._indices:
                 self._managed_windows.clear()
                 self._had_managed_windows = False
+                self._reset_topology_state()
                 self._watch_stop.set()
                 self._stop_event.set()
                 _close_vdd_handle(self._handle)
