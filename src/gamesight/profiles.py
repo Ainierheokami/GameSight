@@ -57,6 +57,8 @@ class GameProfile:
     ocr_lang: str = ""
     # 运行时是否自动把窗口移至独立虚拟副屏并从任务栏隐藏（本机本字段存 installations.json）
     virtual_display: bool = False
+    # 点「启动」时改跑这个脚本（写进 game.json）；要先过启动器的游戏用它，留空就直接启动程序
+    launch_script: str = ""
 
     def json(self) -> dict[str, object]:
         return asdict(self)
@@ -158,6 +160,7 @@ class ProfileRegistry:
                     str(local.get("window_size", "") or ""),
                     str(item.get("ocr_lang", "") or ""),
                     bool(local.get("virtual_display", False)),
+                    str(item.get("launch_script", "") or ""),
                 )
             )
         return result
@@ -348,6 +351,7 @@ class ProfileRegistry:
             window_size,
             ocr_lang,
             bool(profile.virtual_display),
+            (profile.launch_script or "").strip(),
         )
         if not self._legacy_mode:
             write_json(
@@ -359,6 +363,7 @@ class ProfileRegistry:
                     "process_name": normalized.process_name,
                     "reference_resolution": normalized.reference_resolution,
                     "ocr_lang": normalized.ocr_lang,
+                    "launch_script": normalized.launch_script,
                     "archived": False,
                 },
             )
@@ -376,6 +381,7 @@ class ProfileRegistry:
                 normalized.window_size,
                 normalized.ocr_lang,
                 normalized.virtual_display,
+                normalized.launch_script,
             )
         games = {item.id: item for item in self.games()}
         games[normalized.id] = normalized

@@ -512,8 +512,8 @@ _STEP_REFERENCE: dict[str, object] = {
         "input_mouse_down / input_mouse_up": {"params": "button=left", "use": "按下 / 松开鼠标"},
         "input_scroll": {"params": "dx=0, dy=-3", "use": "滚轮"},
         "launch_process": {
-            "params": "skip_if_running=true, auto_bind=true, wait_window_seconds, executable, args, cwd",
-            "use": "启动游戏（默认用游戏档案里的程序），并自动绑定捕获窗口",
+            "params": "skip_if_running=true, auto_bind=true, wait_window_seconds, executable, args, cwd, then_script",
+            "use": "启动游戏（默认用游戏档案里的程序），并自动绑定捕获窗口；启动的是启动器时，then_script 写点「开始游戏」的脚本，游戏已在运行就不会执行",
         },
         "wait_window": {"params": "process_name, timeout_seconds", "use": "等游戏窗口出现"},
         "foreground_window": {"params": "process_name", "use": "把游戏窗口切到前台"},
@@ -677,6 +677,10 @@ def _validate_step_list(steps: list[str], game_id: str = "") -> dict[str, object
             raw_code = params.get("scan_code", params.get("key", "")).strip()
             if not raw_code:
                 errors.append({"index": index, "step": step, "message": "hold_key requires scan_code"})
+        if kind == "launch_process":
+            child_id = params.get("then_script", "").strip()
+            if child_id and not any(item.id == child_id for item in profile_registry.scripts()):
+                errors.append({"index": index, "step": step, "message": f"Unknown child script: {child_id}"})
         if kind == "run_script":
             child_id = params.get("script_id", "").strip()
             if not child_id:
@@ -1635,6 +1639,18 @@ def launch_game(game_id: str, wait_seconds: float = _LAUNCH_BIND_WAIT_SECONDS) -
     if _running_window(game.process_name) is not None:
         bound = auto_bind_capture(game.id, game.process_name, "", min(wait, 10.0))
         return {"game_id": game.id, "already_running": True, "launched": False, **bound}
+    launch_script = getattr(game, "launch_script", "")
+    if launch_script:
+        run = start_run(launch_script)
+        return {
+            "game_id": game.id,
+            "already_running": False,
+            "launched": False,
+            "capture_bound": False,
+            "launch_script": launch_script,
+            **run,
+            "next": "启动脚本正在打开游戏；用 get_run_result(run_id, wait_seconds) 等它跑完，成功就已经绑定好窗口。",
+        }
     if not game.launch_path:
         raise ValueError(
             f"游戏「{game.name}」没有配置启动程序路径，请用户在 GameSight WebUI 的游戏设置里填一下 EXE 路径。"
@@ -2218,7 +2234,7 @@ def list_runnables() -> dict[str, object]:
             "id": item.id,
             "name": item.name,
             "process_name": item.process_name,
-            "can_launch": bool(getattr(item, "launch_path", "")),
+            "can_launch": bool(getattr(item, "launch_path", "") or getattr(item, "launch_script", "")),
             "reference_resolution": getattr(item, "reference_resolution", "") or None,
             "window_size_lock": getattr(item, "window_size", "") or None,
             "ocr_lang": getattr(item, "ocr_lang", "") or "auto",
@@ -2948,7 +2964,7 @@ async def _mcp_read_screen_text(
     name="launch_game",
     description=(
         "在游戏所在的电脑上启动游戏（用游戏档案里配置的程序路径），并等窗口出来后绑定为捕获源；"
-        "游戏已经开着就直接绑定。game_id 来自 list_runnables 的 games[]。截图、找图、跑脚本前游戏没开就先调它。"
+        "游戏已经开着就直接绑定。要先过启动器的游戏会改跑它的启动脚本并返回 run_id。game_id 来自 list_runnables 的 games[]。截图、找图、跑脚本前游戏没开就先调它。"
     ),
 )
 async def _mcp_launch_game(game_id: str, wait_seconds: float = _LAUNCH_BIND_WAIT_SECONDS) -> dict[str, object]:

@@ -50,3 +50,15 @@ def test_auto_select_polls_until_window_appears(monkeypatch) -> None:
 
     assert selected is source
     assert calls >= 2
+
+
+def test_window_matches_is_exact_and_does_not_trust_titles_of_other_programs() -> None:
+    from gamesight.window_match import window_matches
+
+    assert window_matches("Games.exe", "鹰角启动器", process_name="games.exe")
+    assert not window_matches("gamesperf.exe", "GamesPerf", process_name="games.exe")
+    # 浏览器标签页标题里有游戏名，不是游戏
+    assert not window_matches("vivaldi.exe", "终末地 攻略", process_name="endfield.exe", window_title="终末地")
+    # 读不到所属进程、或没给进程名时才看标题
+    assert window_matches(None, "终末地", process_name="endfield.exe", window_title="终末地")
+    assert window_matches("demo.exe", "终末地", window_title="终末地")

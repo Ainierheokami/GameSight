@@ -20,6 +20,7 @@ from gamesight.core.overlay import LogOverlay
 from gamesight.input.contracts import InputController
 from gamesight.input.sendinput import SendInputController
 from gamesight.profiles import ScriptProfile, TaskProfile
+from gamesight.window_match import window_matches
 
 # Windows Scan Code map for common keys
 _KEY_NAME_TO_SCANCODE: dict[str, int] = {
@@ -376,9 +377,6 @@ def _find_window_by_process(process_name: str, window_title: str = "") -> int | 
         return None
     user32 = ctypes.windll.user32
     kernel32 = ctypes.windll.kernel32
-    target_name = process_name.strip().lower() if process_name else ""
-    target_stem = target_name.replace(".exe", "") if target_name else ""
-    title_pattern = window_title.strip().lower() if window_title else ""
     found_hwnd: int | None = None
 
     callback_type = ctypes.WINFUNCTYPE(ctypes.c_bool, ctypes.c_void_p, ctypes.c_void_p)
@@ -393,12 +391,7 @@ def _find_window_by_process(process_name: str, window_title: str = "") -> int | 
             return True
         buf_t = ctypes.create_unicode_buffer(length + 1)
         user32.GetWindowTextW(hwnd, buf_t, length + 1)
-        w_title = buf_t.value.strip().lower()
-
-        # 标题关键词匹配优先/兜底
-        if title_pattern and title_pattern in w_title:
-            found_hwnd = hwnd
-            return False
+        exe_name: str | None = None
 
         pid = wintypes.DWORD()
         user32.GetWindowThreadProcessId(hwnd, ctypes.byref(pid))
@@ -413,14 +406,13 @@ def _find_window_by_process(process_name: str, window_title: str = "") -> int | 
                     buf = ctypes.create_unicode_buffer(1024)
                     size = wintypes.DWORD(len(buf))
                     if hasattr(kernel32, "QueryFullProcessImageNameW") and kernel32.QueryFullProcessImageNameW(h_proc, 0, buf, ctypes.byref(size)):
-                        exe_path = buf.value.replace("\\", "/").lower()
-                        exe_name = exe_path.split("/")[-1]
-                        if target_name and (exe_name == target_name or exe_name == f"{target_stem}.exe" or exe_name.startswith(target_stem)):
-                            found_hwnd = hwnd
-                            return False
+                        exe_name = buf.value.replace("\\", "/").split("/")[-1]
                 finally:
                     kernel32.CloseHandle(h_proc)
                 break
+        if window_matches(exe_name, buf_t.value, process_name=process_name, window_title=window_title):
+            found_hwnd = hwnd
+            return False
         return True
 
     cb = callback_type(enum_proc)
@@ -429,6 +421,20 @@ def _find_window_by_process(process_name: str, window_title: str = "") -> int | 
     except Exception:
         pass
     return found_hwnd
+
+
+def _is_game_process(game: Any | None, proc_name: str) -> bool:
+    """步骤里写的进程是不是游戏本身（没写就当是）；启动器这类配套程序不是。"""
+
+    own = str(getattr(game, "process_name", "") or "").strip().lower().removesuffix(".exe") if game else ""
+    asked = proc_name.strip().lower().removesuffix(".exe")
+    return not own or not asked or own == asked
+
+
+def _game_title_for(game: Any | None, proc_name: str) -> str:
+    """游戏名只能用来找游戏自己的窗口，不能拿去找启动器。"""
+
+    return getattr(game, "name", "") if game and _is_game_process(game, proc_name) else ""
 
 
 def _process_is_elevated(process_id: int | None = None) -> bool | None:
@@ -1094,12 +1100,15 @@ class ScriptRunner:
         """自动将捕获源和 HUD 叠加层绑定到已发现的游戏窗口句柄。"""
         if not hwnd or sys.platform != "win32":
             return
+        is_game = _is_game_process(game, proc_name)
         if self._should_use_virtual_display(game):
             try:
-                self._ensure_window_on_virtual_display(hwnd, game, ensure_vdd=True)
+                self._ensure_window_on_virtual_display(hwnd, game, ensure_vdd=True, hide_from_taskbar=is_game)
             except Exception as error:
                 log_service.warn("CAPTURE", f"🖥️ 自动移至虚拟屏略过: {error}")
-        self._hold_window_size(game, hwnd)
+        if is_game:
+            # 启动器不跟着锁定成游戏的窗口大小
+            self._hold_window_size(game, hwnd)
         with self._lock:
             self._current_status.captured_hwnd = hwnd
             self._current_status.captured_process = proc_name
@@ -2010,7 +2019,7 @@ class ScriptRunner:
             proc_name = params.get("process_name", "").strip()
             if not proc_name and game and getattr(game, "process_name", None):
                 proc_name = game.process_name
-            game_title = getattr(game, "name", "") if game else ""
+            game_title = _game_title_for(game, proc_name)
             hwnd = (
                 _find_window_by_process(proc_name, game_title)
                 if (proc_name or game_title)
@@ -2038,7 +2047,7 @@ class ScriptRunner:
             proc_name = params.get("process_name", "").strip()
             if not proc_name and game and getattr(game, "process_name", None):
                 proc_name = game.process_name
-            game_title = getattr(game, "name", "") if game else ""
+            game_title = _game_title_for(game, proc_name)
             if proc_name or game_title:
                 hwnd = _find_window_by_process(proc_name, game_title)
                 if hwnd:
@@ -2068,7 +2077,7 @@ class ScriptRunner:
             proc_name = params.get("process_name", "").strip()
             if not proc_name and game and getattr(game, "process_name", None):
                 proc_name = game.process_name
-            game_title = getattr(game, "name", "") if game else ""
+            game_title = _game_title_for(game, proc_name)
             raw_timeout = params.get("timeout_seconds", "").strip()
             timeout = float(raw_timeout) if (raw_timeout and float(raw_timeout) > 0) else 0.0
 
@@ -2096,7 +2105,7 @@ class ScriptRunner:
             proc_name = params.get("process_name", "").strip()
             if not proc_name and game and getattr(game, "process_name", None):
                 proc_name = game.process_name
-            game_title = getattr(game, "name", "") if game else ""
+            game_title = _game_title_for(game, proc_name)
             hwnd = _find_window_by_process(proc_name, game_title) if (proc_name or game_title) else (ctypes.windll.user32.GetForegroundWindow() if sys.platform == "win32" else None)
             if hwnd and self._overlay:
                 self._overlay.attach_to_window(hwnd)
@@ -2115,7 +2124,7 @@ class ScriptRunner:
             proc_name = params.get("process_name", "").strip()
             if not proc_name and game and getattr(game, "process_name", None):
                 proc_name = game.process_name
-            game_title = getattr(game, "name", "") if game else ""
+            game_title = _game_title_for(game, proc_name)
             hwnd = _find_window_by_process(proc_name, game_title) if (proc_name or game_title) else (ctypes.windll.user32.GetForegroundWindow() if sys.platform == "win32" else None)
             if hwnd and self._capture_manager:
                 self._capture_manager.select(f"window:{hwnd}")
@@ -2128,7 +2137,7 @@ class ScriptRunner:
             proc_name = params.get("process_name", "").strip()
             if not proc_name and game and getattr(game, "process_name", None):
                 proc_name = game.process_name
-            game_title = getattr(game, "name", "") if game else ""
+            game_title = _game_title_for(game, proc_name)
             skip_if_running = params.get("skip_if_running", "true").lower() in {"true", "1", "yes"}
 
             # 智能防重开：若目标游戏已在运行，自动跳过启动并聚焦窗口
@@ -2152,6 +2161,16 @@ class ScriptRunner:
             if not executable:
                 raise ValueError("启动进程步骤未指定路径，且所属游戏档案中未配置启动项。")
             launch_executable(executable, args=args, cwd=cwd, auto_elevate=True)
+            then_script_id = params.get("then_script", "").strip()
+            if then_script_id:
+                # 启动的是启动器：由这个脚本去点「开始游戏」，不在这里干等游戏窗口
+                return self.execute_step(
+                    f'run_script(script_id="{then_script_id}")',
+                    game=game,
+                    stop_event=evt,
+                    depth=depth + 1,
+                    max_depth=max_depth,
+                )
             auto_bind = params.get("auto_bind", "true").lower() in {"true", "1", "yes"}
             if auto_bind and (proc_name or game_title):
                 raw_wait = params.get("wait_window_seconds", "").strip()
@@ -2178,7 +2197,7 @@ class ScriptRunner:
             proc_name = params.get("process_name", "").strip()
             if not proc_name and game and getattr(game, "process_name", None):
                 proc_name = game.process_name
-            game_title = getattr(game, "name", "") if game else ""
+            game_title = _game_title_for(game, proc_name)
             hwnd = _find_window_by_process(proc_name, game_title) if (proc_name or game_title) else None
             if hwnd:
                 log_service.info("SCRIPT", f"✅ 进程状态检测: 目标「{game_title or proc_name}」正在运行 (窗口: [{hwnd}])")
@@ -2235,7 +2254,7 @@ class ScriptRunner:
             proc_name = params.get("process_name", "").strip()
             if not proc_name and game and getattr(game, "process_name", None):
                 proc_name = game.process_name
-            game_title = getattr(game, "name", "") if game else ""
+            game_title = _game_title_for(game, proc_name)
             hwnd = _find_window_by_process(proc_name, game_title) if (proc_name or game_title) else None
             if hwnd and sys.platform == "win32":
                 # 发送 WM_CLOSE (0x0010)

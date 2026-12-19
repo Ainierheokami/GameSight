@@ -133,7 +133,7 @@ agent 修脚本的循环：`get_run_result` 找到跳过/失败的步骤和最�
 
 启动/停止动作会写入 `var/logs/mcp-input.jsonl` 审计日志。结果产物保存在 `var/runs/<run_id>/`，由 MCP 进程内嵌的 HTTP 服务对外提供，该服务**只绑定本机回环地址 `127.0.0.1` 并使用随机端口**，且仅允许访问白名单文件名，无法遍历其他路径，也不会暴露到局域网或公网。
 
-WebUI 的“启动游戏”接口会在启动进程后按游戏档案中的进程名等待主窗口，并自动选择捕获源、聚焦窗口和附着 HUD。脚本中的 `launch_process(...)` 也会默认等待目标窗口并完成同样的绑定，可使用 `auto_bind=false` 关闭这一步。
+WebUI 的“启动游戏”接口会在启动进程后按游戏档案中的进程名等待主窗口，并自动选择捕获源、聚焦窗口和附着 HUD。要先过启动器的游戏，在游戏档案选「启动脚本」（写进 `game.json`），WebUI 启动和 MCP `launch_game` 都改跑这个脚本；脚本里用 `launch_process(skip_if_running=true, then_script="点开始游戏的脚本")`，游戏已在运行时不会碰启动器。脚本中的 `launch_process(...)` 也会默认等待目标窗口并完成同样的绑定，可使用 `auto_bind=false` 关闭这一步。
 
 ## 自动化工作区
 

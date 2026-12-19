@@ -985,3 +985,15 @@ def test_get_run_result_ignores_stale_terminal_status_from_previous_run(monkeypa
     done = mcp_server.get_run_result(started["run_id"], wait_seconds=0)
     assert done["state"] == "completed"
     assert done["success"] is True
+
+
+def test_launch_game_runs_the_launch_script_when_the_game_has_one(monkeypatch) -> None:
+    game = SimpleNamespace(id="g", name="某游戏", process_name="g.exe", launch_path="C:/L/Launcher.exe", launch_args="",
+                           launch_cwd="", launch_wait_seconds=8, launch_script="open_g")
+    _registry(monkeypatch, games=[game])
+    monkeypatch.setattr(mcp_server, "list_capture_sources", lambda: {"sources": []})
+    monkeypatch.setattr(mcp_server, "start_run", lambda target: {"started": True, "run_id": "r1", "target_id": target})
+
+    result = mcp_server.launch_game("g")
+
+    assert result["run_id"] == "r1" and result["target_id"] == "open_g" and result["capture_bound"] is False

@@ -492,3 +492,49 @@ def test_ensure_window_on_virtual_display_waits_for_pending_vdd_without_duplicat
             vdd.parsec_vdd_manager._managed_devices.clear()
             vdd.parsec_vdd_manager._managed_windows.clear()
             vdd.parsec_vdd_manager._had_managed_windows = False
+
+
+def _launcher_runner(monkeypatch, window: int | None):
+    from gamesight.profiles import ScriptProfile
+
+    helper = ScriptProfile("press_start", "g", "点开始", steps=('capture_and_verify(tag="pressed")',))
+    runner = ScriptRunner()
+    runner._controller = FakeController()
+    runner._profile_registry = SimpleNamespace(scripts=lambda: [helper])
+    launched: list[str] = []
+    ran: list[str] = []
+    monkeypatch.setattr(script_runner, "_find_window_by_process", lambda *_: window)
+    monkeypatch.setattr(script_runner, "_bring_to_foreground", lambda _hwnd: True)
+    monkeypatch.setattr(script_runner, "launch_executable", lambda exe, **_: launched.append(exe))
+    monkeypatch.setattr(runner, "_sync_capture_and_overlay", lambda *_: None)
+    original = runner.execute_step
+    monkeypatch.setattr(runner, "execute_step", lambda expr, **kw: ran.append(expr) or original(expr, **kw))
+    game = SimpleNamespace(process_name="endfield.exe", name="终末地", launch_path="C:/L/Launcher.exe", launch_args="",
+                           launch_cwd="", launch_wait_seconds=8)
+    original('launch_process(skip_if_running=true, then_script="press_start")', game=game)
+    return launched, ran
+
+
+def test_launch_process_runs_then_script_after_starting_the_launcher(monkeypatch) -> None:
+    launched, ran = _launcher_runner(monkeypatch, None)
+    assert launched == ["C:/L/Launcher.exe"]
+    assert 'capture_and_verify(tag="pressed")' in ran
+
+
+def test_launch_process_leaves_the_launcher_alone_when_game_is_running(monkeypatch) -> None:
+    assert _launcher_runner(monkeypatch, 4242) == ([], [])
+
+
+def test_launcher_window_is_not_treated_as_the_game(monkeypatch) -> None:
+    game = SimpleNamespace(process_name="endfield.exe", name="终末地", window_size="1920x1080", virtual_display=False)
+    assert script_runner._game_title_for(game, "games.exe") == ""
+    assert script_runner._game_title_for(game, "Endfield.exe") == "终末地"
+    runner = ScriptRunner()
+    held: list[int] = []
+    monkeypatch.setattr(script_runner.sys, "platform", "win32")
+    monkeypatch.setattr(runner, "_hold_window_size", lambda _game, hwnd: held.append(hwnd))
+    runner._capture_manager = None
+    runner._overlay = None
+    runner._sync_capture_and_overlay(1, "games.exe", game)
+    runner._sync_capture_and_overlay(2, "endfield.exe", game)
+    assert held == [2]

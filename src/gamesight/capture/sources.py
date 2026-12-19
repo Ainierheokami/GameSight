@@ -8,6 +8,7 @@ from dataclasses import asdict, dataclass
 from gamesight.core.capture import capture_screen
 from gamesight.core.contracts import Rect
 from gamesight.core.window_capture import WindowGraphicsCapture
+from gamesight.window_match import window_matches
 
 @dataclass(frozen=True, slots=True)
 class CaptureSource:
@@ -81,20 +82,11 @@ class CaptureManager:
         if not process and not title:
             raise ValueError("process_name or window_title is required")
 
-        process_stem = process.removesuffix(".exe")
         deadline = time.monotonic() + max(0.0, float(timeout))
         while True:
             candidates = [source for source in self.sources() if source.kind == "window"]
             for source in candidates:
-                source_process = (source.process_name or "").lower()
-                source_title = source.label.lower()
-                process_match = bool(process) and (
-                    source_process == process
-                    or source_process == f"{process_stem}.exe"
-                    or source_process.startswith(process_stem)
-                )
-                title_match = bool(title) and title in source_title
-                if process_match or title_match:
+                if window_matches(source.process_name, source.label, process_name=process, window_title=title):
                     return self.select(source.id)
 
             if time.monotonic() >= deadline:

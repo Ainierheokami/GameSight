@@ -358,6 +358,8 @@ class GameProfileRequest(BaseModel):
     window_size: str = ""
     ocr_lang: str = ""
     virtual_display: bool = False
+    # 没带这个字段的旧页面保存时保持原值
+    launch_script: str | None = None
 
 
 class ScriptProfileRequest(BaseModel):
@@ -517,7 +519,11 @@ def games() -> dict[str, list[dict[str, object]]]:
 @app.put("/api/games")
 def save_game(request: GameProfileRequest) -> dict[str, object]:
     try:
-        profile = profile_registry.upsert_game(GameProfile(**request.model_dump()))
+        data = request.model_dump()
+        if data["launch_script"] is None:
+            saved = next((item for item in profile_registry.games() if item.id == request.id.strip()), None)
+            data["launch_script"] = saved.launch_script if saved else ""
+        profile = profile_registry.upsert_game(GameProfile(**data))
     except ValueError as error:
         raise HTTPException(422, str(error)) from error
     return {"game": profile.json()}
@@ -1037,6 +1043,14 @@ def _hold_window_size(game: GameProfile, hwnd: int | None) -> dict[str, object] 
 @app.post("/api/games/{game_id}/launch")
 def launch_game(game_id: str) -> dict[str, object]:
     game = _game_profile(game_id)
+    if game.launch_script:
+        if script_runner.get_status().is_running:
+            raise HTTPException(409, "有脚本或任务正在执行，等它结束或先停止再启动游戏")
+        script = next((item for item in profile_registry.scripts() if item.id == game.launch_script), None)
+        if script is None:
+            raise HTTPException(422, f"游戏「{game.name}」的启动脚本不存在: {game.launch_script}")
+        run = run_script(script.id)
+        return {"started": True, "pid": 0, "capture_bound": False, "launch_script": script.id, "name": run["name"]}
     if not game.launch_path:
         raise HTTPException(409, "Set an executable path in the game profile first")
     try:

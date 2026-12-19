@@ -598,5 +598,26 @@ def test_restart_watchdog_breaks_uvicorn_hang_and_exits_with_75(monkeypatch) -> 
         system_ops.reset_restart_state_for_tests()
 
 
+def test_launch_button_runs_the_launch_script_and_old_pages_do_not_clear_it(tmp_path, monkeypatch) -> None:
+    from gamesight.profiles import GameProfile, ScriptProfile
 
+    original = web_app.profile_registry
+    registry = ProfileRegistry(tmp_path / "games.json", tmp_path / "tasks.json", tmp_path / "scripts.json")
+    registry.ensure_defaults()
+    registry.upsert_game(GameProfile("demo", "Demo", process_name="demo.exe", launch_path="C:/L/Launcher.exe", launch_script="open_demo"))
+    web_app.profile_registry = registry
+    ran: list[str] = []
+    monkeypatch.setattr(web_app.script_runner, "run_script", lambda script: ran.append(script.id))
+    try:
+        assert client.post("/api/games/demo/launch").status_code == 422  # 脚本还不存在
+        registry.upsert_script(ScriptProfile("open_demo", "demo", "打开 Demo", steps=("sleep(seconds=0)",)))
+        body = client.post("/api/games/demo/launch").json()
+        assert body["launch_script"] == "open_demo" and body["capture_bound"] is False
+        assert ran == ["open_demo"]
 
+        saved = client.put("/api/games", json={"id": "demo", "name": "Demo 2", "process_name": "demo.exe"})
+        assert saved.json()["game"]["launch_script"] == "open_demo"
+        cleared = client.put("/api/games", json={"id": "demo", "name": "Demo 2", "process_name": "demo.exe", "launch_script": ""})
+        assert cleared.json()["game"]["launch_script"] == ""
+    finally:
+        web_app.profile_registry = original

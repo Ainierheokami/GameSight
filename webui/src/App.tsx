@@ -28,6 +28,7 @@ type Game = {
   window_size: string;
   ocr_lang: string;
   virtual_display?: boolean;
+  launch_script?: string;
 };
 type ApiScript = {
   id: string;
@@ -425,6 +426,7 @@ const blankGame = (): Game => ({
   window_size: "",
   ocr_lang: "",
   virtual_display: false,
+  launch_script: "",
 });
 
 const blankScript = (): Script => ({
@@ -477,6 +479,7 @@ const stepTemplates = [
       ["args", "启动参数", "留空自动使用所属游戏配置参数"],
       ["cwd", "工作目录", "留空自动使用程序所在目录"],
       ["skip_if_running", "已运行时跳过", "true"],
+      ["then_script", "启动后执行脚本(可选)", "启动的是启动器时，选点「开始游戏」的脚本"],
     ],
   },
   {
@@ -2041,10 +2044,14 @@ export default function App() {
   const launchGameById = async (gameId: string, label: string) => {
     setGameProcBusyId(gameId);
     try {
-      const res = await api<{ pid: number; capture_bound?: boolean }>(`/api/games/${encodeURIComponent(gameId)}/launch`, {
+      const res = await api<{ pid: number; capture_bound?: boolean; capture_error?: string; launch_script?: string; name?: string }>(`/api/games/${encodeURIComponent(gameId)}/launch`, {
         method: "POST",
       });
-      setNote(`已启动「${label}」（PID ${res.pid || 0}${res.capture_bound ? "，已绑定窗口" : ""}）。`);
+      setNote(
+        res.launch_script
+          ? `正在用脚本「${res.name || res.launch_script}」启动「${label}」，进度看日志。`
+          : `已启动「${label}」（PID ${res.pid || 0}，${res.capture_bound ? "已绑定窗口" : "还没等到游戏窗口，未绑定"}）。`,
+      );
       await Promise.all([fetchGameProcesses(), fetchVddStatus()]);
       const ps = await api<{ processes: Source[] }>("/api/processes");
       setSources(ps.processes);
@@ -3217,16 +3224,7 @@ export default function App() {
   };
 
   const launch = async () => {
-    try {
-      const result = await api<{ pid: number }>(
-        `/api/games/${game.id}/launch`,
-        { method: "POST" },
-      );
-      setNote(`已启动 ${game.name}（PID ${result.pid}）。`);
-      void fetchGameProcesses();
-    } catch {
-      setNote("启动失败：请在游戏配置中填写存在的可执行文件路径。");
-    }
+    await launchGameById(game.id, game.name || game.id);
   };
 
   useEffect(() => {
@@ -4384,7 +4382,9 @@ export default function App() {
                     if (val.trim()) {
                       const normalized = val.replace(/\\/g, "/");
                       const filename = normalized.split("/").pop() || "";
-                      if (filename && filename.toLowerCase().endsWith(".exe")) {
+                      const oldFilename = game.launch_path.replace(/\\/g, "/").split("/").pop() || "";
+                      const followsPath = !newProcess || newProcess.toLowerCase() === oldFilename.toLowerCase();
+                      if (followsPath && filename.toLowerCase().endsWith(".exe")) {
                         newProcess = filename;
                       }
                       const lastSlash = normalized.lastIndexOf("/");
@@ -4432,6 +4432,23 @@ export default function App() {
                       })
                     }
                   />
+                </label>
+                <label>
+                  启动脚本
+                  <select
+                    value={game.launch_script ?? ""}
+                    onChange={(e) => setGame({ ...game, launch_script: e.target.value })}
+                    title="要先过启动器的游戏选一个脚本，点启动时改跑它"
+                  >
+                    <option value="">不用，直接启动程序</option>
+                    {scripts
+                      .filter((s) => s.game_id === game.id)
+                      .map((s) => (
+                        <option key={s.id} value={s.id}>
+                          {s.name} ({s.id})
+                        </option>
+                      ))}
+                  </select>
                 </label>
                 <label>
                   锁定窗口大小
