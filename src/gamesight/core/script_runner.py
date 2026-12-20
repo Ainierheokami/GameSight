@@ -2078,6 +2078,49 @@ class ScriptRunner:
             _exec_sub('if_not_text(text="星际和平指南", then_script="starrail_helper_open_menu")')
             _exec_sub('if_not_text(text="生存索引", then_script="starrail_helper_survival_tab")')
 
+        def _enter_recommended(heading: str, nth: int) -> bool:
+            """培养目标页往下找 heading 这个小标题，点它下面第 nth 个「进入」。
+
+            上面还有突破、行迹材料的「进入」，数量随角色养成进度变，不能只按位置点。
+            """
+            from gamesight.vision.ocr import text_reader
+
+            _exec_sub("input_move(x=1200, y=560)")
+            for _ in range(12):
+                frame, _hwnd, _origin = self._latest_match_frame()
+                if frame is None or stop_event.is_set():
+                    return False
+                height, width = frame.shape[:2]
+                lines = [
+                    line
+                    for line in text_reader.read(frame, lang=str(getattr(game, "ocr_lang", "") or ""))
+                    if line.box.x > width * 0.34 and height * 0.25 < line.box.y < height * 0.81
+                ]
+                title = next((line for line in lines if heading in line.text), None)
+                if title is not None:
+                    below = [line for line in lines if line.box.y > title.box.y + title.box.height]
+                    ends = [line.box.y for line in below if "推荐" in line.text and line.box.x < width * 0.6]
+                    entries = sorted(
+                        (line.box for line in below if line.text.strip() == "进入" and line.box.y < min(ends, default=height)),
+                        key=lambda box: box.y,
+                    )
+                    if len(entries) >= nth:
+                        box = entries[nth - 1]
+                        return _exec_sub(f"click(x={box.x + box.width // 2}, y={box.y + box.height // 2})")
+                    if ends:
+                        return False
+                # 游戏里滚一次只动一小格
+                for _ in range(5):
+                    _exec_sub("input_scroll(dx=0, dy=-1)")
+                    _exec_sub("sleep(seconds=0.08)")
+                _exec_sub("sleep(seconds=0.5)")
+            return False
+
+        def _entry_missing(option: Any) -> bool:
+            reason = f"培养目标页里没找到「{option.entry_text}」的第 {option.entry_nth} 个入口，没有进副本"
+            manager.record_run_result(game_id, status="skipped", summary=reason)
+            return self._handle_step_failure(on_failure, reason, {"game_id": game_id, "target": option.id})
+
         def _open_endfield_index_ui() -> None:
             has_back = bool(
                 self._profile_registry and any(s.id == "endfield_helper_back_to_world" for s in self._profile_registry.scripts())
@@ -2300,12 +2343,8 @@ class ScriptRunner:
                         continue
 
                     if target.id == "cultivate_ornament_1":
-                        _exec_sub("input_move(x=1200, y=560)")
-                        _exec_sub("input_scroll(dx=0, dy=-12)")
-                        _exec_sub("sleep(seconds=0.6)")
-                        _exec_sub(
-                            f'find_text(text="进入", region="{target.region_hint or "0.72 0.58 0.22 0.30"}", nth=1, action="click", timeout_seconds=5, on_failure="{on_failure}")'
-                        )
+                        if not _enter_recommended(target.entry_text, target.entry_nth):
+                            return _entry_missing(target)
                         _exec_sub("sleep(seconds=2.8)")
                         plus_clicks = max(0, batch_units - 1)
                         if target.max_batch > 1 and plus_clicks > 0:
@@ -2320,9 +2359,8 @@ class ScriptRunner:
                         continue
 
                     # 角色培养 -> 隧洞遗器推荐（第 1 或第 2 套）
-                    _exec_sub(
-                        f'find_text(text="进入", region="{target.region_hint or "0.72 0.40 0.22 0.42"}", nth={target.entry_nth}, action="click", timeout_seconds=5, on_failure="{on_failure}")'
-                    )
+                    if not _enter_recommended(target.entry_text, target.entry_nth):
+                        return _entry_missing(target)
                     _exec_sub("sleep(seconds=2.5)")
                 else:
                     if target.category and target.category != entry_kw:

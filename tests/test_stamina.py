@@ -375,6 +375,22 @@ def test_starrail_cultivation_targets_merged_and_executable(
     monkeypatch.setattr(stamina_pkg, "read_stamina_from_frame", lambda *_a, **_kw: (260, 300))
     executed: list[str] = []
     monkeypatch.setattr(runner, "execute_step", lambda expr, **_kw: executed.append(expr) or True)
+    # 页面越往下滚，各行越靠上；材料的「进入」排在推荐副本前面
+    page = [
+        ("进入", 1529, 443), ("进入", 1529, 713), ("隧洞遗器推荐", 776, 875), ("进入", 1529, 960),
+        ("进入", 1529, 1090), ("位面饰品推荐", 776, 1200), ("进入", 1529, 1290),
+    ]  # fmt: skip
+
+    def read(_frame, **_kw):
+        moved = 33 * sum(1 for step in executed if step.startswith("input_scroll"))
+        return [SimpleNamespace(text=t, box=SimpleNamespace(x=x, y=y - moved, width=60, height=36)) for t, x, y in page]
+
+    monkeypatch.setattr("gamesight.vision.ocr.text_reader", SimpleNamespace(read=read))
+
+    def clicked_row() -> int:
+        step = next(s for s in executed if s.startswith("click(x=1559"))
+        before = executed[: executed.index(step)]
+        return int(step.split("y=")[1].rstrip(")")) - 18 + 33 * sum(1 for s in before if s.startswith("input_scroll"))
 
     game = SimpleNamespace(id="starrail", name="星铁", ocr_lang="zh")
     ok = runner._execute_smart_clear_stamina(
@@ -386,12 +402,29 @@ def test_starrail_cultivation_targets_merged_and_executable(
     )
     assert ok is True
     # 260 体力刷 40 点位面饰品 -> 6 次单场连刷（加点 5 次 (1846, 824)，直接点开始挑战）
-    assert any("input_scroll(dx=0, dy=-12)" in s for s in executed)
+    assert clicked_row() == 1290
     assert sum(1 for s in executed if s == "click(x=1846, y=824)") == 5
     assert any('find_text(text="开始挑战", region="0.72 0.85 0.26 0.14"' in s for s in executed)
     assert not any('find_text(text="挑战", region="0.62 0.85 0.36 0.14"' in s for s in executed)
     # 260 - 240 = 20 点剩余
     assert StaminaManager(paths=paths).get("starrail").last_known_stamina == 20
+
+    def clear(target: str) -> bool:
+        executed.clear()
+        return runner._execute_smart_clear_stamina(
+            {"on_failure": "skip_script", "target_id": target},
+            game=game, stop_event=runner._stop_event, depth=0, max_depth=10,
+        )  # fmt: skip
+
+    for target, row in (("cultivate_relic_1", 960), ("cultivate_relic_2", 1090)):
+        assert clear(target) is True
+        assert clicked_row() == row
+
+    # 这个角色没有推荐遗器时不进别的副本
+    page[2:5] = []
+    with pytest.raises(SkipScriptException):
+        clear("cultivate_relic_1")
+    assert not any("挑战" in step for step in executed)
 
 
 def test_endfield_migration_and_sync_scripts_and_mcp(

@@ -1,0 +1,13 @@
+{
+  "schema_version": 2,
+  "id": "endfield_helper_launcher_click",
+  "game_id": "game_02",
+  "name": "助手-再点一次开始游戏",
+  "description": "点启动器的开始游戏，等按钮变成游戏中",
+  "enabled": true,
+  "steps": [
+    "find_text(text=\"开始游戏\", region=\"0.72 0.72 0.25 0.22\", action=\"click\", timeout_seconds=5, on_failure=\"skip\")",
+    "sleep(seconds=4.0)"
+  ],
+  "scope": "game"
+}

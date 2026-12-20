@@ -3,7 +3,7 @@
   "id": "endfield_helper_launcher_start",
   "game_id": "game_02",
   "name": "助手-通过鹰角启动器开始游戏",
-  "description": "绑定鹰角启动器至虚拟屏并点击开始游戏",
+  "description": "绑定鹰角启动器至虚拟屏并点击开始游戏；启动器刚打开时可能没接住点击，按钮没变就再点",
   "enabled": true,
   "steps": [
     "wait_window(process_name=\"games.exe\", timeout_seconds=30)",
@@ -11,7 +11,10 @@
     "bind_capture(process_name=\"games.exe\")",
     "sleep(seconds=1.5)",
     "find_text(text=\"开始游戏\", region=\"0.72 0.72 0.25 0.22\", action=\"click\", timeout_seconds=30)",
-    "sleep(seconds=3.0)"
+    "sleep(seconds=4.0)",
+    "if_text(text=\"开始游戏\", region=\"0.72 0.72 0.25 0.22\", then_script=\"endfield_helper_launcher_click\")",
+    "if_text(text=\"开始游戏\", region=\"0.72 0.72 0.25 0.22\", then_script=\"endfield_helper_launcher_click\")",
+    "if_text(text=\"开始游戏\", region=\"0.72 0.72 0.25 0.22\", then_script=\"endfield_helper_launcher_click\")"
   ],
   "scope": "game"
 }
