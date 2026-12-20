@@ -609,12 +609,12 @@ def test_matching_fails_once_the_window_stays_hung(monkeypatch) -> None:
         clock[0] += seconds
         runner._raise_if_window_stuck(22)
 
-    for _ in range(6):  # 启动时短暂未响应不算
+    for _ in range(20):  # 启动时短暂未响应不算
         look_after(4)
     hung[0] = False
     look_after(1)
     hung[0] = True
-    for _ in range(8):
+    for _ in range(23):
         look_after(4)
     with pytest.raises(RuntimeError, match="没有响应"):
         look_after(4)

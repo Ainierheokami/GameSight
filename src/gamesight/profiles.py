@@ -59,6 +59,8 @@ class GameProfile:
     virtual_display: bool = False
     # 点「启动」时改跑这个脚本（写进 game.json）；要先过启动器的游戏用它，留空就直接启动程序
     launch_script: str = ""
+    # 为打开游戏而开的启动器进程名（写进 game.json）；关游戏时一起关
+    launcher_process: str = ""
 
     def json(self) -> dict[str, object]:
         return asdict(self)
@@ -161,6 +163,7 @@ class ProfileRegistry:
                     str(item.get("ocr_lang", "") or ""),
                     bool(local.get("virtual_display", False)),
                     str(item.get("launch_script", "") or ""),
+                    str(item.get("launcher_process", "") or ""),
                 )
             )
         return result
@@ -352,6 +355,7 @@ class ProfileRegistry:
             ocr_lang,
             bool(profile.virtual_display),
             (profile.launch_script or "").strip(),
+            Path((profile.launcher_process or "").strip()).name.lower(),
         )
         if not self._legacy_mode:
             write_json(
@@ -364,6 +368,7 @@ class ProfileRegistry:
                     "reference_resolution": normalized.reference_resolution,
                     "ocr_lang": normalized.ocr_lang,
                     "launch_script": normalized.launch_script,
+                    "launcher_process": normalized.launcher_process,
                     "archived": False,
                 },
             )
@@ -382,6 +387,7 @@ class ProfileRegistry:
                 normalized.ocr_lang,
                 normalized.virtual_display,
                 normalized.launch_script,
+                normalized.launcher_process,
             )
         games = {item.id: item for item in self.games()}
         games[normalized.id] = normalized

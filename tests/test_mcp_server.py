@@ -221,7 +221,7 @@ def test_close_game_needs_no_running_script_and_reports_the_launcher(monkeypatch
     monkeypatch.setattr(
         mcp_server,
         "_web_json",
-        lambda method, path, payload=None, **_k: calls.append((method, path)) or {"terminated": True, "closed_companions": ["games.exe"]},
+        lambda method, path, payload=None, **_k: calls.append((method, path)) or {"terminated": True, "launcher_closed": True},
     )
 
     with pytest.raises(RuntimeError, match="stop_run"):
@@ -231,7 +231,7 @@ def test_close_game_needs_no_running_script_and_reports_the_launcher(monkeypatch
     running.is_running = False
     result = mcp_server.close_game("g")
     assert calls == [("POST", "/api/games/g/terminate")]
-    assert result["closed"] is True and result["closed_launchers"] == ["games.exe"]
+    assert result["closed"] is True and result["launcher_closed"] is True
 
 
 def test_every_tool_has_a_description() -> None:

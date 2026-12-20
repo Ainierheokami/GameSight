@@ -429,7 +429,7 @@ def test_list_game_processes_and_terminate(tmp_path, monkeypatch) -> None:
     original = web_app.profile_registry
     registry = ProfileRegistry(tmp_path / "games.json", tmp_path / "tasks.json", tmp_path / "scripts.json")
     registry.ensure_defaults()
-    registry.upsert_game(GameProfile("starrail", "星铁", process_name="starrail.exe", virtual_display=True))
+    registry.upsert_game(GameProfile("starrail", "星铁", process_name="starrail.exe", virtual_display=True, launcher_process="Launcher.exe"))
     web_app.profile_registry = registry
 
     fake_source = CaptureSource("window:555", "window", "崩坏：星穹铁道", Rect(1920, 0, 1920, 1080), hwnd=555, process_name="starrail.exe")
@@ -464,7 +464,7 @@ def test_list_game_processes_and_terminate(tmp_path, monkeypatch) -> None:
         assert term_res.status_code == 200
         body = term_res.json()
         assert body["terminated"] is True
-        assert terminated_names == ["starrail.exe"]
+        assert terminated_names == ["starrail.exe", "launcher.exe"] and body["launcher_closed"] is True
         assert web_app.capture_manager.selected is None
         assert len(reconcile_calls) == 1
     finally:

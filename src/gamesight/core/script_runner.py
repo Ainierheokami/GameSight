@@ -43,7 +43,8 @@ _KEY_NAME_TO_SCANCODE: dict[str, int] = {
 }
 
 # 正常启动时游戏也会有几秒未响应，超过这个时长才算卡死
-_STUCK_WINDOW_SECONDS = 30.0
+# 大游戏加载时本来就会几十秒不响应（终末地标题画面前约半分钟），太短会把正常启动判成卡死
+_STUCK_WINDOW_SECONDS = 90.0
 # 刚切到前台后，游戏要过几帧才开始接收输入
 _ACTIVATION_SETTLE_SECONDS = 0.3
 

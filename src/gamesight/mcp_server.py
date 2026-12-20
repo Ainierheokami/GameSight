@@ -1693,13 +1693,12 @@ def close_game(game_id: str) -> dict[str, object]:
     result = _web_json("POST", f"/api/games/{quote(game.id, safe='')}/terminate", {})
     _audit("close_game", game_id=game.id, terminated=result.get("terminated"))
     still_running = _running_window(game.process_name) is not None
-    closed = bool(result.get("terminated")) and not still_running
     return {
         "game_id": game.id,
         "name": game.name,
-        "closed": closed,
+        "closed": not still_running,
         "was_running": bool(result.get("terminated")) or still_running,
-        "closed_launchers": result.get("closed_companions") or [],
+        "launcher_closed": bool(result.get("launcher_closed")),
     }
 
 

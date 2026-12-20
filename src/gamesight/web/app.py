@@ -370,6 +370,7 @@ class GameProfileRequest(BaseModel):
     virtual_display: bool = False
     # 没带这个字段的旧页面保存时保持原值
     launch_script: str | None = None
+    launcher_process: str | None = None
 
 
 class ScriptProfileRequest(BaseModel):
@@ -530,9 +531,10 @@ def games() -> dict[str, list[dict[str, object]]]:
 def save_game(request: GameProfileRequest) -> dict[str, object]:
     try:
         data = request.model_dump()
-        if data["launch_script"] is None:
-            saved = next((item for item in profile_registry.games() if item.id == request.id.strip()), None)
-            data["launch_script"] = saved.launch_script if saved else ""
+        saved = next((item for item in profile_registry.games() if item.id == request.id.strip()), None)
+        for key in ("launch_script", "launcher_process"):
+            if data[key] is None:
+                data[key] = getattr(saved, key) if saved else ""
         profile = profile_registry.upsert_game(GameProfile(**data))
     except ValueError as error:
         raise HTTPException(422, str(error)) from error
@@ -1130,9 +1132,9 @@ def terminate_game(game_id: str, request: TerminateGameRequest | None = None) ->
     tree = request.tree if request else True
     log_service.info("SYSTEM", f"🛑 WebUI 请求关闭游戏「{game.name}」进程 ({target_proc})...")
 
-    companions = parsec_vdd_manager.companion_process_names(target_proc)
     killed = terminate_process_by_name(target_proc, force=force, tree=tree)
-    closed_companions = [name for name in companions if terminate_process_by_name(name, force=force, tree=tree)]
+    launcher = game.launcher_process
+    launcher_closed = bool(launcher) and terminate_process_by_name(launcher, force=force, tree=tree)
     target_key = target_proc.lower().removesuffix(".exe")
 
     selected = capture_manager.selected
@@ -1156,7 +1158,7 @@ def terminate_game(game_id: str, request: TerminateGameRequest | None = None) ->
         "name": game.name,
         "process_name": target_proc,
         "terminated": killed,
-        "closed_companions": closed_companions,
+        "launcher_closed": launcher_closed,
         "vdd": vdd_reconcile,
     }
 

@@ -29,6 +29,7 @@ type Game = {
   ocr_lang: string;
   virtual_display?: boolean;
   launch_script?: string;
+  launcher_process?: string;
 };
 type ApiScript = {
   id: string;
@@ -427,6 +428,7 @@ const blankGame = (): Game => ({
   ocr_lang: "",
   virtual_display: false,
   launch_script: "",
+  launcher_process: "",
 });
 
 const blankScript = (): Script => ({
@@ -4449,6 +4451,14 @@ export default function App() {
                         </option>
                       ))}
                   </select>
+                </label>
+                <label>
+                  启动器进程
+                  <input
+                    value={game.launcher_process ?? ""}
+                    onChange={(e) => setGame({ ...game, launcher_process: e.target.value })}
+                    placeholder="例如 games.exe；关闭游戏时一起关掉，留空不管"
+                  />
                 </label>
                 <label>
                   锁定窗口大小

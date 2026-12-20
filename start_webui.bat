@@ -64,6 +64,7 @@ echo.
 
 set "GAMESIGHT_OPEN_BROWSER=1"
 set "GAMESIGHT_MANAGED_BY_BAT=1"
+set "GAMESIGHT_CRASHES=0"
 
 :run_service
 if exist "%~dp0.venv\Scripts\gamesight-web.exe" (
@@ -74,7 +75,15 @@ if exist "%~dp0.venv\Scripts\gamesight-web.exe" (
     python -c "from gamesight.web.app import run; run()"
 )
 
-if "%ERRORLEVEL%"=="75" (
+set "GAMESIGHT_EXIT=%ERRORLEVEL%"
+
+rem Negative codes are native crashes; -1073741510 is Ctrl+C. Give up after 5 in one run.
+if %GAMESIGHT_EXIT% LSS 0 if not "%GAMESIGHT_EXIT%"=="-1073741510" (
+    set /a GAMESIGHT_CRASHES+=1
+    goto :crashed
+)
+
+if "%GAMESIGHT_EXIT%"=="75" (
     echo.
     echo ===================================================
     echo [重启] 收到 WebUI 重启指令，正在快速重新启动服务...
@@ -87,3 +96,15 @@ if "%ERRORLEVEL%"=="75" (
 echo.
 echo [提示] 服务已停止。
 pause
+exit /b
+
+:crashed
+if %GAMESIGHT_CRASHES% GTR 5 (
+    echo [错误] 服务连续崩溃，已停止自动重启，错误码 %GAMESIGHT_EXIT%。
+    pause
+    exit /b 1
+)
+echo [重启] 服务意外崩溃，错误码 %GAMESIGHT_EXIT%，2 秒后自动重新启动...
+set "GAMESIGHT_OPEN_BROWSER=0"
+timeout /t 2 /nobreak >nul
+goto :run_service

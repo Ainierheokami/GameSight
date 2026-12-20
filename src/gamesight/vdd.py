@@ -802,25 +802,6 @@ class ParsecVddManager:
             self._ensure_watchdog()
         return True
 
-    def companion_process_names(self, process_name: str) -> list[str]:
-        """跟着这个游戏一起放进虚拟屏的启动器进程名；关游戏时要一起关，否则窗口会掉回主屏。"""
-        wanted = (process_name or "").strip().lower().removesuffix(".exe")
-        with self._lock:
-            pids = {
-                item.pid
-                for item in self._managed_windows.values()
-                if item.companion and item.pid and item.process_name.lower().removesuffix(".exe") == wanted
-            }
-        names: set[str] = set()
-        for pid in pids:
-            try:
-                import psutil
-
-                names.add(psutil.Process(pid).name())
-            except Exception:
-                continue
-        return sorted(names)
-
     def _ensure_watchdog(self) -> None:
         with self._lock:
             if self._watch_thread is not None and self._watch_thread.is_alive():
