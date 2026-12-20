@@ -1,0 +1,14 @@
+{
+  "schema_version": 2,
+  "id": "endfield_helper_stage_retry",
+  "game_id": "game_02",
+  "name": "助手-重新挑战第2轮",
+  "description": "领奖后点重新挑战，体力不够时退出",
+  "enabled": true,
+  "steps": [
+    "find_text(text=\"重新挑战\", region=\"0.30 0.82 0.20 0.14\", action=\"click\", timeout_seconds=5, on_failure=\"skip_script\")",
+    "sleep(seconds=2.0)",
+    "if_text(text=\"理智不足|无法领取奖励\", region=\"0.25 0.35 0.50 0.25\", timeout=2.0, then_script=\"endfield_helper_cancel_no_stamina\", else_script=\"endfield_helper_stage_round2_go\")"
+  ],
+  "scope": "game"
+}

@@ -3,7 +3,7 @@
   "id": "endfield_helper_stage_round",
   "game_id": "game_02",
   "name": "助手-协议空间单轮战斗并领奖",
-  "description": "从光点原点开怪战斗、寻找裂隙按 F 领取 2 倍(兜底1倍)理智奖励",
+  "description": "开怪战斗，转视角找到裂隙走过去，按体力安排领 2 倍或 1 倍奖励",
   "enabled": true,
   "steps": [
     "hold_key(scan_code=\"W\", seconds=1.0)",
@@ -13,20 +13,17 @@
     "sleep(seconds=1.5)",
     "find_text(text=\"击败|敌人\", region=\"0.02 0.22 0.26 0.20\", action=\"none\", timeout_seconds=6, on_failure=\"skip\")",
     "loop(script_id=\"endfield_helper_combat_burst\", count=5, interval_seconds=0.2)",
-    "loop(script_id=\"endfield_helper_combat_tick\", count=4, interval_seconds=0.2)",
+    "loop(script_id=\"endfield_helper_combat_tick\", count=12, interval_seconds=0.2)",
     "sleep(seconds=1.2)",
-    "if_not_text(text=\"领取奖励\", region=\"0.45 0.40 0.40 0.40\", timeout=0.3, then_script=\"endfield_helper_grid_leg1\")",
-    "if_not_text(text=\"领取奖励\", region=\"0.45 0.40 0.40 0.40\", timeout=0.3, then_script=\"endfield_helper_grid_leg2\")",
-    "if_not_text(text=\"领取奖励\", region=\"0.45 0.40 0.40 0.40\", timeout=0.3, then_script=\"endfield_helper_grid_leg3\")",
-    "if_not_text(text=\"领取奖励\", region=\"0.45 0.40 0.40 0.40\", timeout=0.3, then_script=\"endfield_helper_grid_leg4\")",
-    "find_text(text=\"领取奖励\", region=\"0.45 0.40 0.40 0.40\", action=\"none\", timeout_seconds=2)",
+    "walk_to_glow(text=\"领取奖励\", region=\"0.45 0.40 0.40 0.40\", timeout_seconds=90)",
     "press_scan_codes(scan_code=\"F\")",
     "sleep(seconds=1.5)",
-    "find_text(text=\"消耗160|2倍奖励|使用理智消耗许可\", region=\"0.25 0.55 0.50 0.20\", action=\"click\", timeout_seconds=2, on_failure=\"skip\")",
+    "if_stamina_batch(min_units=2, then_script=\"endfield_helper_select_2x\", else_script=\"endfield_helper_select_1x\")",
     "sleep(seconds=0.5)",
     "if_text(text=\"未选择\", region=\"0.50 0.78 0.25 0.14\", timeout=0.5, then_script=\"endfield_helper_select_1x\")",
     "click(x=1145, y=885)",
-    "sleep(seconds=2.5)"
+    "sleep(seconds=2.5)",
+    "stamina_batch_done()"
   ],
   "scope": "game"
 }

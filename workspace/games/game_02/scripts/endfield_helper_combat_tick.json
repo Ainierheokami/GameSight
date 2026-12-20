@@ -6,7 +6,7 @@
   "description": "检测左侧击败所有敌人目标是否存在，存在则运行一轮战斗连招",
   "enabled": true,
   "steps": [
-    "if_text(text=\"击败|敌人|噩梦昭显\", region=\"0.02 0.22 0.26 0.20\", timeout=2.5, then_script=\"endfield_helper_combat_burst\")"
+    "if_text(text=\"击败|敌人|噩梦昭显\", region=\"0.02 0.22 0.26 0.20\", timeout=1.0, then_script=\"endfield_helper_combat_burst\")"
   ],
   "scope": "game"
 }

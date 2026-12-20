@@ -1,0 +1,12 @@
+{
+  "schema_version": 2,
+  "id": "endfield_helper_leave_stage",
+  "game_id": "game_02",
+  "name": "助手-中途退出协议空间",
+  "description": "还在副本里时退出，不在副本时不操作",
+  "enabled": true,
+  "steps": [
+    "if_text(text=\"撤离\", region=\"0.02 0.01 0.15 0.08\", timeout=1.0, then_script=\"endfield_helper_leave_stage_confirm\", else_script=\"endfield_helper_back_to_world\")"
+  ],
+  "scope": "game"
+}

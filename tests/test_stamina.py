@@ -498,6 +498,7 @@ def test_endfield_migration_and_sync_scripts_and_mcp(
         return {"success": True}
 
     monkeypatch.setattr(mcp_server, "_web_json", _fake_web)
+    monkeypatch.setattr(mcp_server, "_backend_status", lambda _backend: mcp_server.ExecutionStatus())
     started: list[str] = []
     monkeypatch.setattr(mcp_server, "start_run", lambda target: started.append(target) or {"started": True, "run_id": "r1"})
     sync_res = mcp_server.sync_stamina("game_02", mode="auto")

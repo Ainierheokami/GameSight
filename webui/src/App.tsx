@@ -723,6 +723,34 @@ const stepTemplates = [
     ],
   },
   {
+    id: "walk_to_glow",
+    category: "流程控制",
+    hint: "🧭 转视角找到光团并走过去",
+    fields: [
+      ["text", "走到后出现的文字", "例如 领取奖励"],
+      ["region", "识别区域(比例)", "留空=整个画面"],
+      ["hue", "光的色相范围", "12-27 (暗金色)"],
+      ["timeout_seconds", "最长时间(秒)", "75"],
+      ["on_failure", "失败策略", "abort"],
+    ],
+  },
+  {
+    id: "if_stamina_batch",
+    category: "流程控制",
+    hint: "🔀 按体力安排分支 (刷本脚本用)",
+    fields: [
+      ["min_units", "下一场至少几份", "1"],
+      ["then_script", "还能刷时执行", "留空则不执行额外动作"],
+      ["else_script", "不刷时执行", "留空则不执行额外动作"],
+    ],
+  },
+  {
+    id: "stamina_batch_done",
+    category: "流程控制",
+    hint: "⚡ 记一场已领奖 (刷本脚本用)",
+    fields: [],
+  },
+  {
     id: "while_template",
     category: "流程控制",
     hint: "🔄 图像条件循环 (存在时持续循环)",
@@ -795,6 +823,8 @@ const defaultStepParamValues: Record<string, Record<string, string>> = {
   wait_ocr: { timeout_seconds: "10", on_failure: "abort" },
   if_text: { timeout: "0", on_failure: "continue" },
   if_not_text: { timeout: "0", on_failure: "continue" },
+  walk_to_glow: { hue: "12-27", timeout_seconds: "75", on_failure: "abort" },
+  if_stamina_batch: { min_units: "1" },
   run_script: { on_failure: "abort" },
   smart_clear_stamina: { calibrate: "true", on_failure: "skip_script" },
   loop: { count: "3", interval_seconds: "0.5", on_failure: "abort" },

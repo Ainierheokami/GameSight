@@ -227,6 +227,9 @@ def _get_step_hint(step_expr: str) -> str:
         "retry_until": "🔁 闭环重试直到状态达成",
         "if_text": "🔀 文字条件分支",
         "if_not_text": "🔀 文字非条件分支",
+        "walk_to_glow": "🧭 找到光团并走过去",
+        "if_stamina_batch": "🔀 按体力安排分支",
+        "stamina_batch_done": "⚡ 记一场已领奖",
         "sleep": "⏱ 延时等待",
         "attach_hud": "🪟 附着 HUD 叠加层",
         "detach_hud": "🚫 关闭 HUD 叠加层",
@@ -802,6 +805,10 @@ class ScriptRunner:
         self._held_mouse_buttons: set[str] = set()
         # 追踪当前脚本执行过程中因 on_failure="skip" 被跳过的步骤原因栈
         self._skip_stack: list[list[str]] = []
+        # 正在清体力时的波次安排（batches 每场几份、done 已领几场）；单独跑刷本脚本时为 None
+        self._stamina_run: dict[str, Any] | None = None
+        # 只对本次运行有效的体力留存值
+        self._run_stamina_reserve: int | None = None
         # 虚拟屏测试模式：执行输入动作后自动解除锁鼠并归还焦点与鼠标位置到工作窗口
         self._snap_back: bool = False
         self._virtual_display: bool = False
@@ -1770,6 +1777,102 @@ class ScriptRunner:
 
         return wanted, look
 
+    def _has_script(self, script_id: str) -> bool:
+        return bool(self._profile_registry and any(s.id == script_id for s in self._profile_registry.scripts()))
+
+    def _execute_walk_to_glow(
+        self,
+        params: dict[str, str],
+        *,
+        game: Any | None,
+        stop_event: Event,
+        depth: int,
+        max_depth: int,
+    ) -> bool:
+        """转动视角找到一团在动的光（如领奖裂隙），对准后走过去，直到出现 text。"""
+        from gamesight.vision.glow import find_moving_glow
+
+        wanted, look = self._read_text_step(params, game)
+        hue_low, hue_high = (int(v) for v in params.get("hue", "12-27").split("-", 1))
+        area = tuple(float(v) for v in params.get("glow_region", "0 0 1 0.36").split())
+        if len(area) != 4:
+            raise ValueError("glow_region 需要 4 个相对坐标：x y w h")
+        turn = max(50, int(params.get("turn", "620")))
+        # 转满一圈大约需要的鼠标位移；画面一半宽对应的位移由视野决定，实测约为一圈的 0.15
+        full_turn = max(turn, int(params.get("full_turn", "4300")))
+        min_score = float(params.get("min_score_pixels", "120"))
+        sure_score = float(params.get("sure_score_pixels", "400"))
+        timeout = max(5.0, float(params.get("timeout_seconds", "75")))
+        deadline = time.monotonic() + timeout
+
+        def act(expr: str) -> None:
+            if not self.execute_step(expr, game=game, stop_event=stop_event, depth=depth + 1, max_depth=max_depth):
+                raise InterruptedError
+
+        def arrived() -> bool:
+            frame, _, _ = self._latest_match_frame()
+            return look(frame)[0] is not None
+
+        def rotate(dx: int) -> None:
+            if dx:
+                act(f"input_move_rel(dx={dx}, dy=0, steps=20, interval_seconds=0.01)")
+
+        def observe():
+            act("sleep(seconds=1.1)")  # 镜头有缓动，停稳再看，不然整幅画面都在动
+            frames = []
+            for _ in range(6):
+                frames.append(self._latest_match_frame()[0].copy())
+                act("sleep(seconds=0.15)")
+            return find_moving_glow(frames, hue=(hue_low, hue_high), region=area)  # type: ignore[arg-type]
+
+        last_score = 0.0
+        stalled = 0
+        side = "D"
+        try:
+            while time.monotonic() < deadline:
+                if arrived():
+                    log_service.info("SCRIPT", f"✅ 已走到目标旁，出现「{wanted}」")
+                    return True
+                hit = observe()
+                if hit.score < sure_score:
+                    best, best_at, turned = hit, 0, 0
+                    while turned + turn < full_turn and time.monotonic() < deadline:
+                        rotate(turn)
+                        turned += turn
+                        seen = observe()
+                        if seen.score > best.score:
+                            best, best_at = seen, turned
+                        if best.score >= sure_score:
+                            break
+                    if best.score < min_score:
+                        log_service.info("SCRIPT", "转了一圈没看到目标光团，换个位置再看。")
+                        act('hold_key(scan_code="W", seconds=0.8)')
+                        continue
+                    rotate(best_at - turned)
+                    hit = best
+                offset = hit.x - 0.5
+                log_service.info("SCRIPT", f"看到目标光团：横向 {hit.x:.2f}，大小 {hit.score:.0f}")
+                if abs(offset) > 0.03:
+                    rotate(round(offset * 0.3 * full_turn))
+                    act("sleep(seconds=0.4)")
+                stalled = stalled + 1 if hit.score <= last_score * 1.05 else 0
+                last_score = hit.score
+                if stalled >= 2:  # 走了几步没变近，多半被东西挡住，横着绕一下
+                    act(f'hold_key(scan_code="{side}", seconds=0.8)')
+                    side = "A" if side == "D" else "D"
+                    stalled, last_score = 0, 0.0
+                # 离得近就走小步，免得走过头
+                act(f'hold_key(scan_code="W", seconds={0.35 if hit.score > 1800 else 0.8})')
+        except InterruptedError:
+            return False
+        reason = f"{timeout:.0f} 秒内没走到目标光团旁（一直没出现「{wanted}」）"
+        return self._handle_step_failure(
+            params.get("on_failure", "abort"),
+            reason,
+            {"text": wanted, "error_screenshot": self._capture_error_snapshot()},
+            timed_out=True,
+        )
+
     def _execute_smart_clear_stamina(
         self,
         params: dict[str, str],
@@ -1808,6 +1911,8 @@ class ScriptRunner:
         cfg = manager.get(game_id)
         if raw_reserve:
             cfg.reserve_stamina = max(0, int(raw_reserve))
+        elif self._run_stamina_reserve is not None:
+            cfg.reserve_stamina = self._run_stamina_reserve
 
         target = cfg.current_target(target_override)
         if target is None:
@@ -1967,16 +2072,44 @@ class ScriptRunner:
             manager.record_run_result(game_id, status="dry_run", summary=plan.reason)
             return True
 
+        def _clear_batches(run_once: Any, runs: int) -> bool:
+            """跑刷本流程，按实际领到奖励的场次记账；中途失败先退出副本，再按失败策略处理。"""
+            progress: dict[str, Any] = {"batches": list(plan.batches), "done": 0}
+            self._stamina_run = progress
+            failure = ""
+            completed = 0
+            try:
+                for _ in range(runs):
+                    if run_once() is False:
+                        return False
+                    completed += 1
+            except (SkipScriptException, RuntimeError, TimeoutError) as error:
+                failure = str(getattr(error, "reason", "") or error)
+            finally:
+                self._stamina_run = None
+                # 刷本脚本没有逐场报告时，跑完几遍算几场
+                claimed = progress["done"] or completed
+                spent = sum(plan.batches[:claimed]) * target.cost_per_unit
+                if spent:
+                    manager.record_consumption(game_id, spent)
+            if not failure:
+                manager.record_run_result(game_id, status="succeeded", summary=f"消耗 {spent} {cfg.stamina_name}（{claimed} 场）")
+                return True
+            self._release_held_inputs()
+            summary = f"领到 {claimed} 场奖励后中断：{failure}"
+            manager.record_run_result(game_id, status="failed", summary=summary)
+            detail = {"game_id": game_id, "target": target.id, "error_screenshot": self._capture_error_snapshot()}
+            if game_id == "game_02" and self._has_script("endfield_helper_leave_stage"):
+                try:
+                    _run_named_script("endfield_helper_leave_stage")
+                except (SkipScriptException, RuntimeError, TimeoutError) as error:
+                    log_service.warn("SCRIPT", f"没能退出副本：{getattr(error, 'reason', '') or error}")
+            return self._handle_step_failure(on_failure, summary, detail)
+
         if target.script_id:
-            runs = len(plan.batches) if repeat_batches else 1
-            for _ in range(runs):
-                if not _run_named_script(target.script_id):
-                    return False
-            # 绑定脚本只跑了一遍时，只扣这一遍的量
-            spent_units = plan.total_units if repeat_batches else plan.batches[0]
-            manager.record_consumption(game_id, spent_units * target.cost_per_unit)
-            manager.record_run_result(game_id, status="succeeded", summary=plan.reason)
-            return True
+            return _clear_batches(
+                lambda: _run_named_script(target.script_id), len(plan.batches) if repeat_batches else 1
+            )
 
         if game_id == "starrail":
             has_plus_helper = bool(
@@ -2091,29 +2224,29 @@ class ScriptRunner:
 
         if game_id == "game_02":
             # 终末地原生索引清体力分支（未绑定 script_id 时按 entry_nth 点击对应「前往」进入协议空间）
-            _exec_sub(
-                f'find_text(text="前往", region="0.70 0.30 0.25 0.50", nth={target.entry_nth}, action="click", timeout_seconds=4, on_failure="{on_failure}")'
-            )
-            _exec_sub("sleep(seconds=1.5)")
-            _exec_sub(
-                f'find_text(text="进入协议空间", region="0.70 0.85 0.28 0.12", action="click", timeout_seconds=5, on_failure="{on_failure}")'
-            )
-            _exec_sub("sleep(seconds=2.0)")
-            has_no_stamina = bool(
-                self._profile_registry and any(s.id == "endfield_helper_cancel_no_stamina" for s in self._profile_registry.scripts())
-            )
-            has_squad_enter = bool(
-                self._profile_registry and any(s.id == "endfield_helper_stage_squad_and_enter" for s in self._profile_registry.scripts())
-            )
-            if has_no_stamina and has_squad_enter:
+            def _run_native() -> None:
                 _exec_sub(
-                    'if_text(text="理智不足|无法领取奖励", region="0.25 0.35 0.50 0.25", timeout=2.0, then_script="endfield_helper_cancel_no_stamina", else_script="endfield_helper_stage_squad_and_enter")'
+                    f'find_text(text="前往", region="0.70 0.30 0.25 0.50", nth={target.entry_nth}, action="click", timeout_seconds=4, on_failure="{on_failure}")'
                 )
-            elif has_squad_enter:
-                _run_named_script("endfield_helper_stage_squad_and_enter")
-            manager.record_consumption(game_id, plan.total_units * target.cost_per_unit)
-            manager.record_run_result(game_id, status="succeeded", summary=plan.reason)
-            return True
+                _exec_sub("sleep(seconds=1.5)")
+                _exec_sub(
+                    f'find_text(text="进入协议空间", region="0.70 0.85 0.28 0.12", action="click", timeout_seconds=5, on_failure="{on_failure}")'
+                )
+                _exec_sub("sleep(seconds=2.0)")
+                has_no_stamina = bool(
+                    self._profile_registry and any(s.id == "endfield_helper_cancel_no_stamina" for s in self._profile_registry.scripts())
+                )
+                has_squad_enter = bool(
+                    self._profile_registry and any(s.id == "endfield_helper_stage_squad_and_enter" for s in self._profile_registry.scripts())
+                )
+                if has_no_stamina and has_squad_enter:
+                    _exec_sub(
+                        'if_text(text="理智不足|无法领取奖励", region="0.25 0.35 0.50 0.25", timeout=2.0, then_script="endfield_helper_cancel_no_stamina", else_script="endfield_helper_stage_squad_and_enter")'
+                    )
+                elif has_squad_enter:
+                    _run_named_script("endfield_helper_stage_squad_and_enter")
+
+            return _clear_batches(_run_native, 1)
 
         reason = f"去向「{target.label}」未绑定 script_id 且无内置适配流程"
         manager.record_run_result(game_id, status="failed", summary=reason)
@@ -2893,6 +3026,26 @@ class ScriptRunner:
             except _CombatAborted:
                 return False
 
+        elif kind == "walk_to_glow":
+            return self._execute_walk_to_glow(params, game=game, stop_event=evt, depth=depth, max_depth=max_depth)
+
+        elif kind == "stamina_batch_done":
+            if self._stamina_run is not None:
+                self._stamina_run["done"] += 1
+            return True
+
+        elif kind == "if_stamina_batch":
+            # 不在清体力流程里（单独试跑刷本脚本）时一律按成立处理
+            met = True
+            if self._stamina_run is not None:
+                batches, done = self._stamina_run["batches"], self._stamina_run["done"]
+                met = done < len(batches) and batches[done] >= int(params.get("min_units", "1"))
+            branch = params.get("then_script" if met else "else_script", "").strip()
+            log_service.info("SCRIPT", f"🔀 体力安排：下一场{'可以' if met else '不'}刷 {params.get('min_units', '1')} 份")
+            if not branch:
+                return True
+            return self.execute_step(f'run_script(script_id="{branch}")', game=game, stop_event=evt, depth=depth + 1, max_depth=max_depth)
+
         elif kind == "smart_clear_stamina":
             return self._execute_smart_clear_stamina(params, game=game, stop_event=evt, depth=depth, max_depth=max_depth)
 
@@ -3159,7 +3312,10 @@ class ScriptRunner:
         parent_task: TaskProfile | None = None,
         *,
         snap_back: bool | None = None,
+        stamina_reserve: int | None = None,
     ) -> bool:
+        if parent_task is None:
+            self._run_stamina_reserve = stamina_reserve
         resolved_game = _resolve_game_for_script(script, game, self._profile_registry)
         game_desc = f" (所属游戏: {resolved_game.name})" if resolved_game else ""
         evt = stop_event or self._stop_event
@@ -3316,7 +3472,9 @@ class ScriptRunner:
         stop_event: Event | None = None,
         *,
         snap_back: bool | None = None,
+        stamina_reserve: int | None = None,
     ) -> bool:
+        self._run_stamina_reserve = stamina_reserve
         evt = stop_event or self._stop_event
         evt.clear()
         self._pause_event.set()

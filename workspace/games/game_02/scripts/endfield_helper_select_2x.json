@@ -1,0 +1,12 @@
+{
+  "schema_version": 2,
+  "id": "endfield_helper_select_2x",
+  "game_id": "game_02",
+  "name": "助手-选择2倍体力奖励",
+  "description": "领奖时选消耗 160 的 2 倍奖励",
+  "enabled": true,
+  "steps": [
+    "find_text(text=\"消耗160|2倍奖励|使用理智消耗许可\", region=\"0.25 0.55 0.50 0.20\", action=\"click\", timeout_seconds=2, on_failure=\"skip\")"
+  ],
+  "scope": "game"
+}

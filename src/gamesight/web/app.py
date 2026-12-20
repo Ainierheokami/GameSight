@@ -280,7 +280,16 @@ execution_hotkey_manager = ExecutionHotkeyManager(
 stamina_manager = StaminaManager(paths=app_paths)
 
 
-def _trigger_stamina_execution(cfg: GameStaminaConfig, *, target_id: str = "", dry_run: bool = False) -> tuple[bool, str]:
+def _stamina_task(cfg: GameStaminaConfig, target_id: str, dry_run: bool) -> TaskProfile | None:
+    """没指定去向时跑配置里绑定的任务；返回 None 表示只跑清体力这一步。"""
+    if target_id or dry_run or not cfg.task_id:
+        return None
+    return next((t for t in profile_registry.tasks() if t.id == cfg.task_id), None)
+
+
+def _trigger_stamina_execution(
+    cfg: GameStaminaConfig, *, target_id: str = "", dry_run: bool = False, reserve: int | None = None
+) -> tuple[bool, str]:
     """由后台定时调度器或手动触发的统一清体力入口。"""
     profile_registry.ensure_defaults()
     game = next((g for g in profile_registry.games() if g.id == cfg.game_id), None)
@@ -291,17 +300,17 @@ def _trigger_stamina_execution(cfg: GameStaminaConfig, *, target_id: str = "", d
         except Exception as error:
             log_service.debug("SYSTEM", f"清体力开启虚拟屏略过: {error}")
 
-    if not target_id and not dry_run and cfg.task_id:
-        task = next((t for t in profile_registry.tasks() if t.id == cfg.task_id), None)
-        if task is not None:
-            scripts_map = {s.id: s for s in profile_registry.scripts()}
-            Thread(
-                target=script_runner.run_task,
-                args=(task, scripts_map),
-                name=f"stamina-task-{cfg.game_id}",
-                daemon=True,
-            ).start()
-            return True, f"已启动任务「{task.name}」({task.id})"
+    task = _stamina_task(cfg, target_id, dry_run)
+    if task is not None:
+        scripts_map = {s.id: s for s in profile_registry.scripts()}
+        Thread(
+            target=script_runner.run_task,
+            args=(task, scripts_map),
+            kwargs={"stamina_reserve": reserve},
+            name=f"stamina-task-{cfg.game_id}",
+            daemon=True,
+        ).start()
+        return True, f"已启动任务「{task.name}」({task.id})"
 
     step_args = ['on_failure="skip_script"']
     if target is not None:
@@ -319,6 +328,7 @@ def _trigger_stamina_execution(cfg: GameStaminaConfig, *, target_id: str = "", d
     Thread(
         target=script_runner.run_script,
         args=(temp_script, game),
+        kwargs={"stamina_reserve": reserve},
         name=f"stamina-run-{cfg.game_id}",
         daemon=True,
     ).start()
@@ -1721,6 +1731,7 @@ class StaminaCalibrateRequest(BaseModel):
 class StaminaRunNowRequest(BaseModel):
     target_id: str = ""
     dry_run: bool = False
+    reserve_stamina: int | None = Field(default=None, ge=0)  # 只对这一次有效，不改保存的设置
 
 
 @app.get("/api/stamina/status")
@@ -1821,12 +1832,31 @@ def calibrate_game_stamina(game_id: str, request: StaminaCalibrateRequest) -> di
 @app.post("/api/games/{game_id}/stamina/run-now")
 def run_game_stamina_now(game_id: str, request: StaminaRunNowRequest | None = None) -> dict[str, object]:
     req = request or StaminaRunNowRequest()
-    if script_runner.get_status().is_running:
-        raise HTTPException(409, "当前已有脚本或任务正在执行，请等待完成或先停止后再触发。")
+    current = script_runner.get_status()
+    if current.is_running:
+        raise HTTPException(
+            409,
+            f"「{current.target_name}」正在执行（第 {current.current_step_index}/{current.total_steps} 步），"
+            "没有重复启动。等它跑完再看结果，不用再触发一次。",
+        )
     cfg = stamina_manager.get(game_id)
-    ok, summary = _trigger_stamina_execution(cfg, target_id=req.target_id, dry_run=req.dry_run)
+    task = _stamina_task(cfg, req.target_id, req.dry_run)
+    ok, summary = _trigger_stamina_execution(
+        cfg, target_id=req.target_id, dry_run=req.dry_run, reserve=req.reserve_stamina
+    )
     stamina_manager.record_run_result(game_id, status="triggered" if ok else "failed", summary=summary)
-    return {"ok": ok, "summary": summary, "stamina": stamina_manager.telemetry(game_id)}
+    run = (
+        {"kind": "task", "target_id": task.id, "target_name": task.name, "steps": [s.name for s in _task_scripts(task)]}
+        if task is not None
+        else {"kind": "script", "target_id": f"__stamina_auto_{game_id}", "target_name": "智能清体力", "steps": []}
+    )
+    return {"ok": ok, "summary": summary, "run": run, "stamina": stamina_manager.telemetry(game_id)}
+
+
+def _task_scripts(task: TaskProfile) -> list[ScriptProfile]:
+    by_id = {s.id: s for s in profile_registry.scripts()}
+    ids = [str(item.get("script_id")) for item in task.scripts if isinstance(item, dict) and item.get("enabled", True)]
+    return [by_id[i] for i in ids if i in by_id]
 
 
 @app.get("/api/hud/settings")

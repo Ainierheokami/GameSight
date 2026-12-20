@@ -21,6 +21,7 @@ from urllib.request import Request, ProxyHandler, build_opener
 
 import anyio
 from mcp.server.fastmcp import FastMCP
+from mcp.server.fastmcp.utilities.func_metadata import ArgModelBase
 from mcp.server.fastmcp.utilities.types import Image
 from mcp.types import CallToolResult, TextContent
 from pydantic import Field
@@ -41,6 +42,8 @@ from gamesight.platform_windows import enable_per_monitor_dpi_awareness
 from gamesight.web.app import capture_manager, log_service, profile_registry, script_runner
 
 _calls = mcp_follow.CallTracker()
+# 默认会悄悄丢掉不认识的参数，调用方以为生效了其实没有；改成报错。要在注册工具之前设。
+ArgModelBase.model_config["extra"] = "forbid"
 
 
 class _TrackedMCP(FastMCP):
@@ -419,6 +422,9 @@ _KNOWN_STEP_KINDS = {
     "retry_until",
     "if_text",
     "if_not_text",
+    "walk_to_glow",
+    "if_stamina_batch",
+    "stamina_batch_done",
     "wait_ocr",
     "run_script",
     "run_combat",
@@ -482,6 +488,15 @@ _STEP_REFERENCE: dict[str, object] = {
         "if_text / if_not_text": {
             "params": "text, match, region, lang, min_score, timeout=0, then_script, else_script, on_failure=continue",
             "use": "按画面里有没有某段文字分支执行子脚本。",
+        },
+        "walk_to_glow": {
+            "params": "text=\"领取奖励\"（走到后会出现的文字）, region=\"...\", hue=12-27（光的 OpenCV 色相范围）, "
+            "glow_region=\"0 0 1 0.36\", timeout_seconds=75, on_failure=abort",
+            "use": "3D 场景里转视角找一团在动的彩色光（如清场后的领奖裂隙），对准后走过去，直到出现 text。",
+        },
+        "if_stamina_batch / stamina_batch_done": {
+            "params": "min_units=1, then_script, else_script",
+            "use": "刷本脚本里用：下一场按体力安排还够不够刷 min_units 份；领完一场奖励后写 stamina_batch_done 记一场。",
         },
         "if_template / if_not_template": {
             "params": "path, confidence, timeout=0, then_script=<脚本id>, else_script=<脚本id>, on_failure=continue",
@@ -644,7 +659,7 @@ def _validate_step_list(steps: list[str], game_id: str = "") -> dict[str, object
                 for part in [p.strip() for p in raw_item.split("|") if p.strip()]:
                     if _resolve_template_path(part, game=game, profile_registry=profile_registry) is None:
                         warnings.append({"index": index, "step": step, "message": f"Template asset not found: {part}"})
-        if kind in {"find_text", "if_text", "if_not_text"} and not params.get("text", "").strip():
+        if kind in {"find_text", "if_text", "if_not_text", "walk_to_glow"} and not params.get("text", "").strip():
             errors.append({"index": index, "step": step, "message": f"{kind} requires text"})
         if kind in {"find_text", "find_any", "retry_until", "if_text", "if_not_text", "wait_ocr"}:
             from gamesight.vision.ocr import parse_region
@@ -2413,6 +2428,57 @@ def stop_run() -> dict[str, object]:
     return {"stopped": stopped, "target_id": current.target_id}
 
 
+def _adopt_external_run() -> str:
+    """执行器里最近一次运行不是从这里启动的（WebUI 点的、定时触发的），补一条记录，免得拿更早的运行当最近一次。"""
+    try:
+        backend = _preferred_backend()
+        status = _backend_status(backend)
+    except Exception:
+        return ""
+    if not status.target_id or not status.started_at:
+        return ""
+    latest = max(
+        (meta for meta in (*_load_persisted_runs().values(), *_RUN_HISTORY.values())),
+        key=lambda meta: float(meta.get("queued_at", 0.0) or 0.0),
+        default=None,
+    )
+    # 从这里启动的运行，登记时间总在真正开始之前一点
+    if latest is not None and status.started_at - float(latest.get("queued_at", 0.0) or 0.0) < _START_GRACE_SECONDS:
+        return ""
+    run_id = _new_run_id(status.target_id)
+    _remember_run(
+        run_id,
+        {
+            "kind": status.runner_type or "script",
+            "target_id": status.target_id,
+            "target_name": status.target_name,
+            "queued_at": float(status.started_at),
+            "prev_started_at": 0.0,
+            "log_since_id": _log_id_before(backend, status.started_at),
+            "backend": backend,
+            "result": None,
+        },
+    )
+    return run_id
+
+
+def _log_id_before(backend: str, started_at: float) -> int:
+    """这次运行开始之前最后一条日志的 id。"""
+    if backend != "web":
+        return 0
+    began = datetime.fromtimestamp(started_at - 1).strftime("%Y-%m-%d %H:%M:%S")
+    try:
+        logs = _web_json("GET", "/api/logs?limit=0").get("logs")
+    except Exception:
+        return 0
+    before = [
+        int(entry.get("id", 0))
+        for entry in (logs if isinstance(logs, list) else [])
+        if isinstance(entry, dict) and f"{entry.get('date', '')} {entry.get('timestamp', '')}" < began
+    ]
+    return max(before, default=0)
+
+
 def get_run_result(run_id: str = "", wait_seconds: float = 0) -> dict[str, object]:
     """Fetch a run outcome (default: latest run).
 
@@ -2423,7 +2489,7 @@ def get_run_result(run_id: str = "", wait_seconds: float = 0) -> dict[str, objec
     at this tool: poll again using its poll_args and honor retry_after instead of
     tight-looping. Once terminal is true, stop polling.
     """
-    key = run_id.strip() or (_RUN_ORDER[-1] if _RUN_ORDER else "")
+    key = run_id.strip() or _adopt_external_run() or (_RUN_ORDER[-1] if _RUN_ORDER else "")
     if not key:
         persisted = _load_persisted_runs()
         if persisted:
@@ -3555,17 +3621,49 @@ def sync_stamina(game_id: str, mode: str = "auto") -> dict[str, object]:
     return {"ok": False, "reason": "当前未连接 WebUI 服务，无法执行实时画面 OCR 或同步脚本"}
 
 
-def run_stamina_clear(game_id: str, target_id: str = "", dry_run: bool = False) -> dict[str, object]:
+def run_stamina_clear(
+    game_id: str, target_id: str = "", dry_run: bool = False, reserve_stamina: int | None = None
+) -> dict[str, object]:
     """按当前/指定材料去向立即执行一次智能清体力（支持 dry_run 仅规划波次不消耗体力）。"""
     clean_gid = (game_id or "").strip()
     if not clean_gid:
         raise ValueError("game_id 不能为空")
     if _capture_backend() != "web":
         raise RuntimeError("当前未连接到 GameSight WebUI 服务 (http://127.0.0.1:8787)，无法触发清体力执行。")
-    payload = {"target_id": (target_id or "").strip(), "dry_run": bool(dry_run)}
+    payload: dict[str, object] = {"target_id": (target_id or "").strip(), "dry_run": bool(dry_run)}
+    if reserve_stamina is not None:
+        payload["reserve_stamina"] = max(0, int(reserve_stamina))
+    previous = _backend_status("web")
+    log_since_id = _web_log_cursor()
+    queued_at = time.time()
     res = _web_json("POST", f"/api/games/{quote(clean_gid, safe='')}/stamina/run-now", payload)
-    _audit("run_stamina_clear", game_id=clean_gid, target_id=payload["target_id"], dry_run=payload["dry_run"])
-    return res
+    _audit("run_stamina_clear", game_id=clean_gid, **payload)
+    run = res.pop("run", None)
+    if not res.get("ok") or not isinstance(run, dict):
+        return res
+    run_id = _new_run_id(str(run["target_id"]))
+    _remember_run(
+        run_id,
+        {
+            "kind": run["kind"],
+            "target_id": run["target_id"],
+            "target_name": run["target_name"],
+            "queued_at": queued_at,
+            "prev_started_at": float(previous.started_at or 0.0),
+            "log_since_id": log_since_id,
+            "backend": "web",
+            "result": None,
+        },
+    )
+    return {
+        **res,
+        "started": True,
+        "run_id": run_id,
+        **run,
+        "state": "submitted",
+        "next": "刚开始跑，还没有结果。按 async_continuation 用 get_run_result(run_id) 等它结束再汇报；别重复触发。",
+        "async_continuation": _async_continuation("submitted", run_id, terminal=False),
+    }
 
 
 @mcp.tool(
@@ -3578,10 +3676,21 @@ async def _mcp_sync_stamina(game_id: str, mode: str = "auto") -> dict[str, objec
 
 @mcp.tool(
     name="run_stamina_clear",
-    description="触发星铁(starrail)或终末地(game_02)智能清体力脚本。可指定 target_id 覆盖默认去向，或设 dry_run=true 仅规划波次不进战不扣体力。",
+    description=(
+        "给星铁(starrail)或终末地(game_02)清体力，立即返回 run_id，之后用 get_run_result 等结果。"
+        "不填 target_id 时跑该游戏绑定的整套每日任务（steps 列出包含哪些，通常已含每日活跃，不用另外再跑）；"
+        "填 target_id 只刷那一个副本。reserve_stamina 是这一次要留下的体力，不改长期设置；"
+        "dry_run=true 只规划，不进战不扣体力。"
+    ),
 )
-async def _mcp_run_stamina_clear(game_id: str, target_id: str = "", dry_run: bool = False) -> dict[str, object]:
-    return await anyio.to_thread.run_sync(lambda: run_stamina_clear(game_id=game_id, target_id=target_id, dry_run=dry_run))
+async def _mcp_run_stamina_clear(
+    game_id: str, target_id: str = "", dry_run: bool = False, reserve_stamina: int | None = None
+) -> dict[str, object]:
+    return await anyio.to_thread.run_sync(
+        lambda: run_stamina_clear(
+            game_id=game_id, target_id=target_id, dry_run=dry_run, reserve_stamina=reserve_stamina
+        )
+    )
 
 
 def _web_build() -> str | None:
