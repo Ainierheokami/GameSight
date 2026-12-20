@@ -13,6 +13,7 @@ const generateCopyName = (baseName: string): string => {
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import type { FormEvent } from "react";
 import "./App.css";
+import LiveView from "./LiveView";
 
 type Health = { status: string; version: string };
 type Game = {
@@ -118,7 +119,7 @@ type AgentPrompt = {
   selected_options: string[];
   answer_text: string;
 };
-type GameProcessEntry = {
+export type GameProcessEntry = {
   game_id: string;
   name: string;
   process_name: string;
@@ -156,7 +157,7 @@ type ApiTask = {
 };
 type Task = ApiTask;
 
-type Source = {
+export type Source = {
   id: string;
   label: string;
   process_name?: string;
@@ -351,7 +352,7 @@ type HudSettings = {
   background_opacity: number;
   blur_strength: number;
 };
-type LogItem = {
+export type LogItem = {
   id: number;
   timestamp: string;
   level: "INFO" | "WARN" | "ERROR" | "DEBUG";
@@ -398,7 +399,7 @@ type SystemUpdateStatus = {
   git: SystemGitInfo;
   summary: string;
 };
-type View = "概览" | "游戏" | "脚本" | "任务" | "进程" | "设置" | "日志";
+type View = "概览" | "预览" | "游戏" | "脚本" | "任务" | "进程" | "设置" | "日志";
 
 const api = async <T,>(url: string, init?: RequestInit) => {
   const r = await fetch(url, init);
@@ -951,14 +952,14 @@ const formatDuration = (milliseconds: number) => {
 const getSavedView = (): View => {
   try {
     const saved = localStorage.getItem("gamesight_active_view");
-    if (saved && ["概览", "游戏", "脚本", "任务", "进程", "设置", "日志"].includes(saved)) {
+    if (saved && ["概览", "预览", "游戏", "脚本", "任务", "进程", "设置", "日志"].includes(saved)) {
       return saved as View;
     }
   } catch {}
   return "概览";
 };
 
-interface ExecutionStatus {
+export interface ExecutionStatus {
   is_running: boolean;
   is_paused?: boolean;
   runner_type: "script" | "task" | "step" | "idle";
@@ -1365,7 +1366,6 @@ export default function App() {
   const [previewFloating, setPreviewFloating] = useState<boolean>(false);
   const [previewMinimized, setPreviewMinimized] = useState<boolean>(false);
   const [previewSize, setPreviewSize] = useState<"sm" | "md" | "lg">("md");
-  const [previewIntervalMs, setPreviewIntervalMs] = useState<number>(2000);
   const [previewPos, setPreviewPos] = useState<{ x: number; y: number } | null>(null);
   const previewDragRef = useRef<{ startX: number; startY: number; originX: number; originY: number } | null>(null);
   const previewBusyRef = useRef<boolean>(false);
@@ -2457,7 +2457,7 @@ export default function App() {
     if (targetView === "设置") void fetchSystemUpdates(false);
     if (targetView === "设置") void fetchStealthBarStatus();
     if (targetView === "概览" || targetView === "游戏") void fetchStaminaStatus();
-    if (targetView === "概览" || targetView === "游戏" || targetView === "进程") void fetchGameProcesses();
+    if (targetView === "概览" || targetView === "预览" || targetView === "游戏" || targetView === "进程") void fetchGameProcesses();
     if (targetView === "日志") void fetchLogs();
   };
 
@@ -3230,7 +3230,7 @@ export default function App() {
   };
 
   useEffect(() => {
-    if (view !== "概览" && view !== "进程" && view !== "游戏") return;
+    if (view !== "概览" && view !== "预览" && view !== "进程" && view !== "游戏") return;
     const tick = () => {
       if (document.visibilityState !== "visible") return;
       void fetchGameProcesses();
@@ -3249,22 +3249,21 @@ export default function App() {
 
   useEffect(() => {
     if (!selected) return;
-    const shouldShowPreview = view === "概览" || view === "进程" || (previewFloating && !previewMinimized);
+    const shouldShowPreview = view === "进程" || (previewFloating && !previewMinimized);
     if (!shouldShowPreview) return;
     if (!preview) refreshPreviewFrame();
-    if (previewIntervalMs <= 0) return;
     const onVisible = () => {
       if (document.visibilityState === "visible") refreshPreviewFrame();
     };
     const timer = window.setInterval(() => {
       if (document.visibilityState === "visible") refreshPreviewFrame();
-    }, previewIntervalMs);
+    }, 1000);
     document.addEventListener("visibilitychange", onVisible);
     return () => {
       window.clearInterval(timer);
       document.removeEventListener("visibilitychange", onVisible);
     };
-  }, [selected?.id, view, previewFloating, previewMinimized, previewIntervalMs]);
+  }, [selected?.id, view, previewFloating, previewMinimized]);
 
   const attachHud = async () => {
     if (!selected) return setNote("请先在进程页选择一个窗口。");
@@ -3782,7 +3781,7 @@ export default function App() {
   const isCreatingScript = !scripts.some((s) => s.id === script.id);
   const isCreatingTask = !tasks.some((t) => t.id === task.id);
 
-  const nav: View[] = ["概览", "游戏", "脚本", "任务", "进程", "设置", "日志"];
+  const nav: View[] = ["概览", "预览", "游戏", "脚本", "任务", "进程", "设置", "日志"];
 
   return (
     <main className="app">
@@ -4125,90 +4124,49 @@ export default function App() {
                 </div>
               </section>
             )}
-            <section className="dashboard">
-              <div className="preview">
-                <div className="panel-title">
-                  <span>实时预览</span>
-                  <div className="preview-controls">
-                    <select
-                      className="preview-interval-select"
-                      aria-label="预览自动刷新频率"
-                      value={previewIntervalMs}
-                      onChange={(e) => setPreviewIntervalMs(Number(e.target.value))}
-                    >
-                      <option value={1000}>1s 自动</option>
-                      <option value={2000}>2s 自动</option>
-                      <option value={5000}>5s 自动</option>
-                      <option value={0}>仅手动</option>
-                    </select>
-                    <button
-                      type="button"
-                      className="link"
-                      disabled={!selected}
-                      onClick={() => refreshPreviewFrame()}
-                    >
-                      刷新帧
-                    </button>
-                    <button
-                      type="button"
-                      className="link preview-pip-toggle"
-                      disabled={!selected}
-                      onClick={() => {
-                        setPreviewFloating((prev) => !prev);
-                        setPreviewMinimized(false);
-                      }}
-                    >
-                      {previewFloating ? "↙ 收回预览" : "⧉ 悬浮小窗"}
-                    </button>
-                  </div>
-                </div>
-                {!selected ? (
-                  <p>选择窗口后显示实时捕获画面。</p>
-                ) : previewFloating ? (
-                  <div className="preview-pip-placeholder">
-                    <span>📺 预览画面正在页面右下角悬浮小窗中播放（切换其他菜单也会持续保留）</span>
-                    <button
-                      type="button"
-                      className="secondary"
-                      onClick={() => {
-                        setPreviewFloating(false);
-                        setPreviewMinimized(false);
-                      }}
-                    >
-                      ↙ 收回至概览
-                    </button>
-                  </div>
-                ) : (
-                  <img
-                    src={preview || "/api/capture/preview"}
-                    alt="当前捕获预览"
-                  />
-                )}
-              </div>
-              <div className="quick">
-                <h2>快速操作</h2>
-                <button onClick={() => switchView("进程")}>选择捕获窗口</button>
-                <button className="secondary" onClick={() => void attachHud()}>
-                  附着屏幕 HUD
-                </button>
-                <button
-                  className="secondary"
-                  onClick={() => void stopCapture()}
-                  disabled={!selected}
-                >
-                  关闭捕获
-                </button>
-                <button
-                  className="secondary"
-                  onClick={() => void detachHud()}
-                  disabled={!hudTarget}
-                >
-                  关闭 HUD
-                </button>
-                <p>{note}</p>
-              </div>
+            <section className="quick quick-row">
+              <h2>快速操作</h2>
+              <button onClick={() => switchView("预览")}>看实时画面</button>
+              <button className="secondary" onClick={() => switchView("进程")}>
+                选择捕获窗口
+              </button>
+              <button className="secondary" onClick={() => void attachHud()}>
+                附着屏幕 HUD
+              </button>
+              <button
+                className="secondary"
+                onClick={() => void stopCapture()}
+                disabled={!selected}
+              >
+                关闭捕获
+              </button>
+              <button
+                className="secondary"
+                onClick={() => void detachHud()}
+                disabled={!hudTarget}
+              >
+                关闭 HUD
+              </button>
+              <p>{note}</p>
             </section>
           </div>
+        )}
+
+        {view === "预览" && (
+          <LiveView
+            processes={gameProcesses}
+            selected={selected}
+            execStatus={execStatus}
+            busyGameId={gameProcBusyId}
+            floating={previewFloating}
+            onToggleFloating={() => {
+              setPreviewFloating((prev) => !prev);
+              setPreviewMinimized(false);
+            }}
+            onLaunch={(gameId, name) => void launchGameById(gameId, name)}
+            onTerminate={(gameId, name) => void terminateGameProcess(gameId, name)}
+            onEnlarge={setPreviewingImage}
+          />
         )}
 
         {view === "游戏" && (
@@ -8897,7 +8855,7 @@ export default function App() {
               </button>
               <button
                 type="button"
-                title="收回至概览"
+                title="关闭小窗"
                 onClick={() => {
                   setPreviewFloating(false);
                   setPreviewMinimized(false);

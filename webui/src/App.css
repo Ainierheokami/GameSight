@@ -219,12 +219,6 @@ button.secondary {
   color: #7b8796;
   font-size: 13px;
 }
-.dashboard {
-  display: grid;
-  grid-template-columns: minmax(0, 2fr) minmax(260px, 1fr);
-  gap: 14px;
-  margin-top: 0;
-}
 .panel-title {
   display: flex;
   align-items: center;
@@ -289,8 +283,15 @@ button:disabled {
   gap: 9px;
   background: linear-gradient(160deg, #fff, #f4f7ff);
 }
+.quick-row {
+  flex-flow: row wrap;
+  align-items: center;
+}
 .quick h2 {
   margin-bottom: 4px;
+}
+.quick-row h2 {
+  margin: 0 8px 0 0;
 }
 .split {
   display: grid;
@@ -4893,40 +4894,7 @@ body.is-marquee-active * {
   border: 1px solid #e2e8f0;
 }
 
-/* 预览控制栏与页面内悬浮小窗（PiP） */
-.preview-controls {
-  display: flex;
-  align-items: center;
-  gap: 10px;
-}
-.preview-interval-select {
-  height: 26px;
-  padding: 0 8px;
-  font-size: 12px;
-  border-radius: 6px;
-  border: 1px solid #cbd5e1;
-  background: #f8fafc;
-  color: #334155;
-}
-.preview-pip-toggle {
-  font-weight: 600;
-  color: #2563eb;
-}
-.preview-pip-placeholder {
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  justify-content: center;
-  gap: 10px;
-  min-height: 180px;
-  padding: 20px;
-  border-radius: 8px;
-  border: 1px dashed #93c5fd;
-  background: #f8fafc;
-  color: #475569;
-  font-size: 13px;
-  text-align: center;
-}
+/* 页面内悬浮小窗（PiP） */
 .preview-pip {
   position: fixed;
   right: 22px;

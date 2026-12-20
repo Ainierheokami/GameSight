@@ -52,6 +52,8 @@ def _fake_capture(monkeypatch, tmp_path, mode: str) -> WindowGraphicsCapture:
     script = tmp_path / "worker.py"
     script.write_text(_FAKE_WORKER, encoding="utf-8")
     monkeypatch.setattr(window_capture, "_window_exists", lambda _hwnd: True)
+    # 假崩溃不要写进真实日志
+    monkeypatch.setattr(window_capture, "log_service", SimpleNamespace(warn=lambda *_a: None, error=lambda *_a: None))
     monkeypatch.setattr(
         window_capture, "_worker_command", lambda *_a: [sys.executable, str(script), str(tmp_path / "runs"), mode]
     )

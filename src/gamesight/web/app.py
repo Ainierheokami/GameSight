@@ -23,6 +23,7 @@ from gamesight import __version__
 from gamesight.mcp_follow import RUNNING_BUILD
 from gamesight.web import system_ops
 from gamesight.capture import CaptureManager
+from gamesight.capture.live import LiveViewer
 from gamesight.core.capture import capture_screen
 from gamesight.core.contracts import Rect
 from gamesight.core.logging_service import log_service
@@ -139,6 +140,7 @@ def _pre_restart_cleanup() -> None:
         stealth_status_bar.stop,
         execution_hotkey_manager.stop,
         capture_manager.close,
+        live_viewer.close,
         parsec_vdd_manager.close,
     ):
         try:
@@ -170,6 +172,7 @@ async def lifespan(_app: FastAPI):
         execution_hotkey_manager.stop()
         macro_runtime.close()
         capture_manager.close()
+        live_viewer.close()
         log_service.info("SYSTEM", "GameSight 服务正在退出...")
 
 
@@ -222,6 +225,7 @@ def _macro_click_snapshot(screen_x: int, screen_y: int) -> tuple[np.ndarray, tup
 
 
 capture_manager = CaptureManager()
+live_viewer = LiveViewer()
 macro_runtime = MacroRuntime(snapshot_provider=_macro_click_snapshot)
 hud_registry = HudSettingsRegistry()
 overlay = LogOverlay(lines=4, style=hud_registry.load())
@@ -1958,20 +1962,41 @@ def capture_frame() -> Response:
     return Response(encoded.tobytes(), media_type="image/png")
 
 
-def _encode_preview_jpeg(frame: np.ndarray) -> bytes:
+def _window_exists(hwnd: int) -> bool:
+    return bool(ctypes.windll.user32.IsWindow(hwnd))
+
+
+@app.get("/api/live/{hwnd}/frame")
+def live_frame(hwnd: int, width: int = 1280) -> Response:
+    """Latest frame of any window, without changing the source that scripts use."""
+    if not _window_exists(hwnd):
+        raise HTTPException(404, "Window is gone")
+    selected = capture_manager.selected
+    try:
+        if selected is not None and selected.hwnd == hwnd:
+            frame = capture_manager.grab(timeout=2.0)
+        else:
+            frame = live_viewer.grab(hwnd, timeout=2.0)
+    except (TimeoutError, RuntimeError) as error:
+        raise HTTPException(503, str(error)) from error
+    jpeg = _encode_preview_jpeg(frame, max(160, min(1920, width)), 80)
+    return Response(jpeg, media_type="image/jpeg", headers={"Cache-Control": "no-store"})
+
+
+def _encode_preview_jpeg(frame: np.ndarray, max_width: int = 640, quality: int = 70) -> bytes:
     """Resize and encode a BGR frame without an intermediate RGB copy."""
 
     import cv2
 
     height, width = frame.shape[:2]
-    scale = min(640 / width, 360 / height, 1.0)
+    scale = min(max_width / width, max_width * 9 / 16 / height, 1.0)
     if scale < 1.0:
         frame = cv2.resize(
             frame,
             (max(1, round(width * scale)), max(1, round(height * scale))),
             interpolation=cv2.INTER_AREA,
         )
-    success, encoded = cv2.imencode(".jpg", frame, [cv2.IMWRITE_JPEG_QUALITY, 70])
+    success, encoded = cv2.imencode(".jpg", frame, [cv2.IMWRITE_JPEG_QUALITY, quality])
     if not success:
         raise HTTPException(500, "Unable to encode capture preview")
     return encoded.tobytes()
