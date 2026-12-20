@@ -1280,13 +1280,21 @@ def delete_task(task_id: str) -> dict[str, object]:
 
 
 @app.post("/api/tasks/{task_id}/run")
-def run_task(task_id: str) -> dict[str, object]:
+def run_task(task_id: str, from_script: str = "") -> dict[str, object]:
     profile_registry.ensure_defaults()
     task = next((item for item in profile_registry.tasks() if item.id == task_id), None)
     if task is None:
         raise HTTPException(404, "Task profile not found")
+    if from_script and from_script not in {str(item.get("script_id")) for item in task.scripts if isinstance(item, dict)}:
+        raise HTTPException(422, f"任务「{task.name}」里没有脚本 {from_script}")
     scripts_map = {s.id: s for s in profile_registry.scripts()}
-    Thread(target=script_runner.run_task, args=(task, scripts_map), name=f"run-task-{task_id}", daemon=True).start()
+    Thread(
+        target=script_runner.run_task,
+        args=(task, scripts_map),
+        kwargs={"from_script": from_script},
+        name=f"run-task-{task_id}",
+        daemon=True,
+    ).start()
     return {
         "success": True,
         "task_id": task.id,

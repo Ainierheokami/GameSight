@@ -422,6 +422,7 @@ _KNOWN_STEP_KINDS = {
     "retry_until",
     "if_text",
     "if_not_text",
+    "ensure_screen",
     "walk_to_glow",
     "if_stamina_batch",
     "stamina_batch_done",
@@ -488,6 +489,11 @@ _STEP_REFERENCE: dict[str, object] = {
         "if_text / if_not_text": {
             "params": "text, match, region, lang, min_score, timeout=0, then_script, else_script, on_failure=continue",
             "use": "按画面里有没有某段文字分支执行子脚本。",
+        },
+        "ensure_screen": {
+            "params": "screen=world, timeout_seconds=90, on_failure=abort",
+            "use": "认清现在停在哪个画面（按 games/<游戏>/screens.json 的规则），一步步退回目标画面。每个脚本开头用它，"
+            "不管上线时在菜单、对话、建造模式还是弹窗里都能接上。",
         },
         "walk_to_glow": {
             "params": "text=\"领取奖励\"（走到后会出现的文字）, region=\"...\", hue=12-27（光的 OpenCV 色相范围）, "
@@ -2329,6 +2335,7 @@ def start_run(
         str,
         Field(description="Exact scripts[].id or tasks[].id returned by list_runnables (for example starrail_task_01)."),
     ],
+    from_script: str = "",
 ) -> dict[str, object]:
     """Start a script or task by id; fails when another execution is already active.
 
@@ -2356,6 +2363,12 @@ def start_run(
         )
     if not profile.enabled:
         raise ValueError(f"Target '{target_id}' is disabled; enable it in the WebUI first.")
+
+    from_script = from_script.strip()
+    if from_script:
+        members = [str(item.get("script_id")) for item in task.scripts if isinstance(item, dict)] if task else []
+        if from_script not in members:
+            raise ValueError(f"from_script 只能填任务里的脚本 id：{', '.join(members) or '（这个目标不是任务）'}")
 
     kind = "script" if script is not None else "task"
     run_id = _new_run_id(target_id)
@@ -2385,7 +2398,8 @@ def start_run(
                 _web_json("POST", f"/api/scripts/{encoded_target}/run")
                 extra = {"step_count": len(script.steps)}
             else:
-                _web_json("POST", f"/api/tasks/{encoded_target}/run")
+                resume = f"?{urlencode({'from_script': from_script})}" if from_script else ""
+                _web_json("POST", f"/api/tasks/{encoded_target}/run{resume}")
                 extra = {"script_count": len(task.scripts)}
         except Exception:
             _RUN_HISTORY.pop(run_id, None)
@@ -2397,7 +2411,10 @@ def start_run(
         extra = {"step_count": len(script.steps)}
     else:
         mapping = {item.id: item for item in profile_registry.scripts()}
-        threading.Thread(target=script_runner.run_task, args=(task, mapping), name=f"mcp-run-{target_id}", daemon=True).start()
+        options = {"from_script": from_script} if from_script else {}
+        threading.Thread(
+            target=script_runner.run_task, args=(task, mapping), kwargs=options, name=f"mcp-run-{target_id}", daemon=True
+        ).start()
         extra = {"script_count": len(task.scripts)}
     return {
         "started": True,
@@ -2615,6 +2632,24 @@ def _run_outcome(status: ExecutionStatus, scripts: list[dict[str, object]]) -> t
     return "succeeded", "全部脚本都执行到了最后一步。"
 
 
+def _rescue_hint(meta: dict[str, object], status: ExecutionStatus, scripts: list[dict[str, object]]) -> dict[str, object]:
+    """中断时告诉调用方停在哪、怎么把画面处理好、从哪里接着跑。"""
+    hint: dict[str, object] = {}
+    if status.stuck_at:
+        hint["stuck_at"] = status.stuck_at
+    failed = next((str(item.get("script_id")) for item in reversed(scripts) if item.get("outcome") == "failed"), "")
+    args = {"target_id": meta["target_id"]}
+    if meta.get("kind") == "task" and failed:
+        args["from_script"] = failed
+    hint["resume"] = {"tool": "start_run", "args": args}
+    hint["next"] = (
+        "看 stuck_at 和截图判断卡在哪。画面能处理的，用 probe_step 一步步退回正常画面"
+        "（先试 ensure_screen(screen=\"world\")），再按 resume 从中断处接着跑；"
+        "登录、验证码、付费、抽卡、删除这类画面不要动，告诉用户来处理。同一处接着跑两次还失败就停下汇报。"
+    )
+    return hint
+
+
 def _build_terminal_result(run_id: str, meta: dict[str, object], status: ExecutionStatus) -> dict[str, object]:
     if meta.get("backend") == "web":
         query = urlencode({"since_id": int(meta.get("log_since_id", 0)), "limit": 0})
@@ -2665,6 +2700,8 @@ def _build_terminal_result(run_id: str, meta: dict[str, object], status: Executi
         "steps_done": status.current_step_index,
         "failed_step_expr": status.failed_step_expr,
     }
+    if outcome == "failed":
+        payload.update(_rescue_hint(meta, status, scripts))
     try:
         saved = mcp_artifacts.save_run_artifacts(run_id, result=payload, log_lines=lines, screenshot_data_uri=snapshot)
         files = saved["files"]
@@ -3202,8 +3239,12 @@ async def _mcp_start_run(
         str,
         Field(description="Exact scripts[].id or tasks[].id returned by list_runnables (for example starrail_task_01)."),
     ],
+    from_script: Annotated[
+        str,
+        Field(description="只对任务有效：从任务里的这个脚本开始跑，前面的不再执行。中断处理好后接着跑时填，按结果里的 resume.args 来。"),
+    ] = "",
 ) -> dict[str, object]:
-    return await anyio.to_thread.run_sync(lambda: start_run(target_id))
+    return await anyio.to_thread.run_sync(lambda: start_run(target_id, from_script))
 
 
 @mcp.tool(name="stop_run", description="停止正在执行的脚本或任务，游戏不会关；要退出游戏用 close_game。")

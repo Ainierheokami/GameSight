@@ -11,7 +11,7 @@
     "sleep(seconds=1.5)",
     "find_text(text=\"信用交易所\", region=\"0.55 0.04 0.30 0.12\", action=\"click\", timeout_seconds=4, on_failure=\"skip_script\")",
     "sleep(seconds=1.2)",
-    "find_text(text=\"收取信用\", region=\"0.02 0.86 0.22 0.12\", action=\"click\", timeout_seconds=3, on_failure=\"skip\")",
+    "find_text(text=\"收取信用|无待领取信用\", region=\"0.02 0.86 0.22 0.12\", action=\"click\", timeout_seconds=3, on_failure=\"skip\")",
     "sleep(seconds=1.2)",
     "sleep(seconds=1.2)",
     "click(x=960, y=900)",

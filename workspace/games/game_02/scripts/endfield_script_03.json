@@ -7,8 +7,11 @@
   "enabled": true,
   "steps": [
     "run_script(script_id=\"endfield_helper_back_to_world\")",
-    "press_scan_codes(scan_code=\"K\")",
+    "press_scan_codes(scan_code=\"Esc\")",
     "sleep(seconds=1.5)",
+    "click(x=437, y=93)",
+    "find_text(text=\"邮箱\", region=\"0.0 0.0 0.20 0.08\", action=\"none\", timeout_seconds=5, on_failure=\"skip_script\")",
+    "sleep(seconds=0.5)",
     "find_text(text=\"全部收取\", region=\"0.02 0.88 0.25 0.12\", action=\"click\", timeout_seconds=3, on_failure=\"skip\")",
     "sleep(seconds=1.5)",
     "sleep(seconds=1.2)",

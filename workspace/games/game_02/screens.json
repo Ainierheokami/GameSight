@@ -1,0 +1,21 @@
+{
+  "screens": [
+    {"id": "kicked", "name": "账号在别处登录", "kind": "stop", "all": ["登录认证已失效|在其他设备登录"], "reason": "登录认证已失效，多半是有人正在别的设备上玩；确认没人在用后再跑启动登录脚本"},
+    {"id": "loading", "name": "加载中", "kind": "wait", "all": [["NOW LOADING", "0.80 0.88 0.20 0.12"]]},
+    {"id": "title", "name": "标题界面", "all": ["点击任意位置继续"], "leave": ["find_text(text=\"点击任意位置继续\", action=\"click\", timeout_seconds=3)", "sleep(seconds=5)"]},
+    {"id": "reward", "name": "获得奖励", "kind": "popup", "all": [["获得奖励|制作成功", "0.30 0.03 0.40 0.20"]], "leave": ["click(x=960, y=900)", "sleep(seconds=0.8)"]},
+    {"id": "skip_story", "name": "是否跳过剧情", "kind": "popup", "all": ["是否跳过当前剧情"], "leave": ["find_text(text=\"确认\", region=\"0.50 0.58 0.25 0.12\", action=\"click\", timeout_seconds=3)", "sleep(seconds=2)"]},
+    {"id": "dialogue", "name": "剧情对话", "kind": "popup", "all": [["LOG", "0.0 0.0 0.10 0.12"], ["ESC", "0.88 0.0 0.12 0.08"]], "leave": ["press_scan_codes(scan_code=\"Esc\")", "sleep(seconds=1.2)", "find_text(text=\"确认\", region=\"0.50 0.58 0.25 0.12\", action=\"click\", timeout_seconds=3)", "sleep(seconds=2)"]},
+    {"id": "confirm", "name": "二次确认框", "kind": "popup", "all": [["取消", "0.25 0.55 0.50 0.20"], ["确认", "0.25 0.55 0.50 0.20"]], "leave": ["find_text(text=\"取消\", region=\"0.25 0.55 0.50 0.20\", action=\"click\", timeout_seconds=2)", "sleep(seconds=0.8)"]},
+    {"id": "notice", "name": "提示框", "kind": "popup", "all": [["确认", "0.40 0.62 0.22 0.12"]], "leave": ["find_text(text=\"确认\", region=\"0.40 0.62 0.22 0.12\", action=\"click\", timeout_seconds=2)", "sleep(seconds=1.5)"]},
+    {"id": "stage", "name": "协议空间内", "all": [["撤离", "0.0 0.0 0.20 0.10"]], "leave": ["run_script(script_id=\"endfield_helper_leave_stage_confirm\")"]},
+    {"id": "placing", "name": "正在放置设备", "all": [["建造状态", "0.0 0.0 0.20 0.08"]], "leave": ["press_scan_codes(scan_code=\"Esc\")"]},
+    {"id": "storing", "name": "收纳模式", "all": [["收纳状态", "0.0 0.0 0.20 0.08"]], "leave": ["press_scan_codes(scan_code=\"Esc\")"]},
+    {"id": "industry", "name": "工业（建造）模式", "all": [["工业", "0.0 0.02 0.14 0.06"], ["F8|F9|ESC", "0.75 0.0 0.25 0.032"]], "leave": ["press_scan_codes(scan_code=\"Tab\")"]},
+    {"id": "menu", "name": "主菜单", "all": [["通行证|行动手册", "0.80 0.15 0.20 0.20"], ["采购中心|寻访", "0.0 0.50 0.20 0.30"]], "leave": ["press_scan_codes(scan_code=\"Esc\")"]},
+    {"id": "backpack", "name": "背包", "all": [["一键存放|简易制作", "0.55 0.15 0.40 0.65"]], "leave": ["press_scan_codes(scan_code=\"Esc\")"]},
+    {"id": "battle_pass", "name": "通行证", "all": ["协议定制", "协议通行证"], "leave": ["press_scan_codes(scan_code=\"Esc\")"]},
+    {"id": "page", "name": "二级页面", "all": [["//", "0.0 0.0 0.20 0.08"]], "leave": ["press_scan_codes(scan_code=\"Esc\")"]},
+    {"id": "world", "name": "大世界", "all": [["F8|F9|ESC", "0.75 0.0 0.25 0.032"]]}
+  ]
+}

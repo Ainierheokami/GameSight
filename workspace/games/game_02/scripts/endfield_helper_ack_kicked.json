@@ -1,0 +1,13 @@
+{
+  "schema_version": 2,
+  "id": "endfield_helper_ack_kicked",
+  "game_id": "game_02",
+  "name": "助手-确认登录失效提示",
+  "description": "按一次 Esc 并等待界面响应",
+  "enabled": true,
+  "steps": [
+    "find_text(text=\"确认\", region=\"0.40 0.60 0.20 0.12\", action=\"click\", timeout_seconds=3)",
+    "sleep(seconds=3.0)"
+  ],
+  "scope": "game"
+}

@@ -7,8 +7,7 @@
   "enabled": true,
   "steps": [
     "find_text(text=\"点击任意位置继续\", action=\"click\", timeout_seconds=10)",
-    "find_text(text=\"F7|F8|F9|ESC\", region=\"0.70 0.0 0.30 0.05\", action=\"none\", timeout_seconds=180, on_failure=\"skip\")",
-    "sleep(seconds=1.5)"
+    "sleep(seconds=5)"
   ],
   "scope": "game"
 }

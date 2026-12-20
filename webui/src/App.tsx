@@ -723,6 +723,16 @@ const stepTemplates = [
     ],
   },
   {
+    id: "ensure_screen",
+    category: "流程控制",
+    hint: "🧭 认清画面并退回 (关弹窗、退菜单)",
+    fields: [
+      ["screen", "要回到的画面", "world (大世界)"],
+      ["timeout_seconds", "最长时间(秒)", "90"],
+      ["on_failure", "失败策略", "abort"],
+    ],
+  },
+  {
     id: "walk_to_glow",
     category: "流程控制",
     hint: "🧭 转视角找到光团并走过去",
@@ -823,6 +833,7 @@ const defaultStepParamValues: Record<string, Record<string, string>> = {
   wait_ocr: { timeout_seconds: "10", on_failure: "abort" },
   if_text: { timeout: "0", on_failure: "continue" },
   if_not_text: { timeout: "0", on_failure: "continue" },
+  ensure_screen: { screen: "world", timeout_seconds: "90", on_failure: "abort" },
   walk_to_glow: { hue: "12-27", timeout_seconds: "75", on_failure: "abort" },
   if_stamina_batch: { min_units: "1" },
   run_script: { on_failure: "abort" },
@@ -998,6 +1009,7 @@ export interface ExecutionStatus {
   current_step_expr: string;
   status: "idle" | "running" | "paused" | "completed" | "failed" | "stopped";
   error_message: string | null;
+  stuck_at?: { screen: string; seen_text: string[] } | null;
   failed_step_index: number | null;
   failed_step_expr: string | null;
   started_at: number;
@@ -8488,7 +8500,10 @@ export default function App() {
 
                 <div className="error-message-box">
                   <div className="error-message-label">失败原因详情</div>
-                  <div className="error-message-text">{execStatus.error_message || "执行遇到未捕获的错误。"}</div>
+                  <div className="error-message-text">
+                    {execStatus.error_message || "执行遇到未捕获的错误。"}
+                    {execStatus.stuck_at && `\n停在：${execStatus.stuck_at.screen}`}
+                  </div>
                 </div>
 
                 {execStatus.error_screenshot && (

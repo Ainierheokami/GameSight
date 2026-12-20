@@ -1,0 +1,85 @@
+"""认出游戏现在停在哪个画面，并给出从那里回到目标画面的操作。
+
+规则放在 ``workspace/games/<游戏>/screens.json``，按顺序匹配，第一条符合的算数：
+
+    {"id": "menu", "name": "主菜单", "kind": "page",
+     "all": [["通行证", "0.8 0.1 0.2 0.3"]], "none": [["撤离", "0 0 0.2 0.1"]],
+     "leave": ["press_scan_codes(scan_code=\\"Esc\\")"]}
+
+kind：
+- page：普通画面，按 leave 退出；
+- popup：盖在别的画面上的弹窗，脚本中途碰到也可以随手关掉；
+- wait：加载、过场，等它自己过去；
+- stop：自动处理不合适（例如账号在别处登录），说明原因后停下。
+"""
+
+from __future__ import annotations
+
+import json
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any
+
+from gamesight.vision.ocr import TextLine, find_in_lines, parse_region
+
+KINDS = {"page", "popup", "wait", "stop"}
+
+
+@dataclass(frozen=True)
+class ScreenRule:
+    id: str
+    name: str
+    kind: str
+    all: tuple[tuple[str, str], ...]
+    none: tuple[tuple[str, str], ...]
+    leave: tuple[str, ...]
+    reason: str = ""
+
+    def matches(self, lines: list[TextLine], frame_size: tuple[int, int]) -> bool:
+        return all(_present(lines, text, region, frame_size) for text, region in self.all) and not any(
+            _present(lines, text, region, frame_size) for text, region in self.none
+        )
+
+
+def _present(lines: list[TextLine], text: str, region: str, frame_size: tuple[int, int]) -> bool:
+    area = parse_region(region, frame_size)
+    for hit in find_in_lines(lines, text):
+        x, y = hit.center
+        if area is None or (area.x <= x < area.x + area.width and area.y <= y < area.y + area.height):
+            return True
+    return False
+
+
+def _pairs(raw: Any) -> tuple[tuple[str, str], ...]:
+    return tuple((item, "") if isinstance(item, str) else (str(item[0]), str(item[1])) for item in raw or ())
+
+
+def parse_rules(data: dict[str, Any]) -> list[ScreenRule]:
+    rules = []
+    for item in data.get("screens", []):
+        rule = ScreenRule(
+            id=str(item["id"]),
+            name=str(item.get("name") or item["id"]),
+            kind=str(item.get("kind", "page")),
+            all=_pairs(item.get("all")),
+            none=_pairs(item.get("none")),
+            leave=tuple(str(step) for step in item.get("leave") or ()),
+            reason=str(item.get("reason", "")),
+        )
+        if rule.kind not in KINDS:
+            raise ValueError(f"画面「{rule.id}」的 kind 只能是 {', '.join(sorted(KINDS))}")
+        if not rule.all:
+            raise ValueError(f"画面「{rule.id}」缺少 all（靠什么文字认出它）")
+        rules.append(rule)
+    return rules
+
+
+def load_rules(workspace_dir: Path, game_id: str) -> list[ScreenRule]:
+    path = workspace_dir / "games" / game_id / "screens.json"
+    if not path.is_file():
+        return []
+    return parse_rules(json.loads(path.read_text(encoding="utf-8")))
+
+
+def recognize(rules: list[ScreenRule], lines: list[TextLine], frame_size: tuple[int, int]) -> ScreenRule | None:
+    return next((rule for rule in rules if rule.matches(lines, frame_size)), None)

@@ -8,7 +8,6 @@
   "steps": [
     "find_text(text=\"离开\", region=\"0.55 0.82 0.22 0.14\", action=\"click\", timeout_seconds=5, on_failure=\"skip\")",
     "sleep(seconds=5.0)",
-    "find_text(text=\"F7|F8|F9|ESC\", region=\"0.70 0.0 0.30 0.05\", action=\"none\", timeout_seconds=25, on_failure=\"skip\")",
     "run_script(script_id=\"endfield_helper_back_to_world\")"
   ],
   "scope": "game"

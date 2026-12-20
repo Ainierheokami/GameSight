@@ -9,8 +9,7 @@
     "press_scan_codes(scan_code=\"Esc\")",
     "sleep(seconds=1.2)",
     "find_text(text=\"确认\", region=\"0.48 0.58 0.22 0.12\", action=\"click\", timeout_seconds=4)",
-    "sleep(seconds=5.0)",
-    "find_text(text=\"F7|F8|F9|ESC\", region=\"0.70 0.0 0.30 0.05\", action=\"none\", timeout_seconds=30)"
+    "sleep(seconds=5.0)"
   ],
   "scope": "game"
 }
