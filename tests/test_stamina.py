@@ -245,7 +245,7 @@ def test_web_api_stamina_endpoints(tmp_path: Path, monkeypatch: pytest.MonkeyPat
     test_mgr = StaminaManager(paths=paths)
     monkeypatch.setattr(web_app, "stamina_manager", test_mgr)
 
-    client = TestClient(web_app.app)
+    client = TestClient(web_app.app, base_url="http://127.0.0.1:8787")
     resp = client.get("/api/stamina/status")
     assert resp.status_code == 200
     data = resp.json()

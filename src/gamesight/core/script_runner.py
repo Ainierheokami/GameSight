@@ -18,6 +18,8 @@ if sys.platform == "win32":
 from gamesight.core.logging_service import log_service
 from gamesight.core.overlay import LogOverlay
 from gamesight.input.contracts import InputController
+from gamesight.core.managed import ManagedPrograms
+from gamesight.input.guarded import GuardedInputController
 from gamesight.input.sendinput import SendInputController
 from gamesight.profiles import ScriptProfile, TaskProfile
 from gamesight.window_match import window_matches
@@ -68,6 +70,39 @@ _INPUT_STEP_KINDS = {
     "retry_until",
     "wait_ocr",
 }
+
+
+# 参数里能写 process_name 的步骤
+_PROGRAM_STEP_KINDS = {
+    "foreground_window",
+    "move_to_monitor",
+    "wait_window",
+    "attach_hud",
+    "bind_capture",
+    "launch_process",
+    "check_process",
+    "is_running",
+    "kill_process",
+    "close_process",
+    "close_window",
+}
+
+# 游戏窗口重建、显示器切换时会有几秒抓不到画面
+_FRAME_WAIT_SECONDS = 6.0
+
+
+def check_step_programs(programs: ManagedPrograms, kind: str, params: dict[str, str]) -> None:
+    """步骤里另写的进程名和启动程序必须是已添加的游戏，否则抛 NotManagedError。"""
+
+    if kind not in _PROGRAM_STEP_KINDS:
+        return
+    process_name = params.get("process_name", "").strip()
+    if process_name:
+        programs.require_process(process_name)
+    if kind == "launch_process":
+        executable, args, cwd = (params.get(key, "").strip() for key in ("executable", "args", "cwd"))
+        if executable:
+            programs.require_launch(executable, args, cwd)
 
 
 import threading
@@ -143,11 +178,6 @@ def _capture_error_snapshot(capture_manager: Any | None = None) -> str | None:
                 frame = capture_manager.latest_frame()
             except Exception:
                 pass
-        if frame is None:
-            from gamesight.core.capture import capture_screen
-
-            frame = capture_screen()
-
         if frame is None:
             return None
 
@@ -299,10 +329,10 @@ def _resolve_template_path(
     profile_registry: Any | None = None,
 ) -> Path | None:
     """全路径与资产库自动寻址辅助函数，支持 asset:// 协议、ID、纯文件名、files/ 子目录及多游戏库递归查找。"""
-    from gamesight.storage import app_paths, resolve_asset_reference
+    from gamesight.storage import app_paths, is_network_path, resolve_asset_reference
 
     clean_raw = raw_path.strip()
-    if not clean_raw:
+    if not clean_raw or is_network_path(clean_raw):
         return None
 
     # 1. 尝试直接作为绝对或当前工作目录相对路径
@@ -737,10 +767,8 @@ def _resolve_game_for_script(
             matched = next((g for g in all_games if g.id.strip().lower() == target_gid), None)
             if matched:
                 return matched
-        configured = [g for g in all_games if g.launch_path or g.process_name]
-        if configured:
-            return configured[0]
-        if all_games:
+        # 没写所属游戏时不去猜是哪个，只有一个游戏才算它
+        if len(all_games) == 1:
             return all_games[0]
     except Exception as e:
         log_service.warn("SCRIPT", f"解析游戏上下文异常: {e}")
@@ -758,6 +786,9 @@ class ScriptRunner:
         self._profile_registry = profile_registry
         self._capture_manager = capture_manager
         self._controller: InputController | None = None
+        # 只操作已添加的游戏；没有档案（单元测试里直接用）时不核对
+        self._programs = ManagedPrograms(profile_registry.games) if profile_registry is not None else None
+        self._step_game: Any | None = None
         self._lock = threading.Lock()
         # (窗口, 开始未响应的时刻, 上次看到未响应的时刻)
         self._hung_window: tuple[int, float, float] | None = None
@@ -1127,12 +1158,39 @@ class ScriptRunner:
     def _latest_match_frame(self):
         """Return a frame plus the coordinate space it actually came from.
 
-        Window Graphics Capture returns client-local pixels. If that backend
-        fails, CaptureManager falls back to a desktop frame; in that case the
-        selected window must not be used for coordinate conversion.
+        Window Graphics Capture returns client-local pixels. When the source has
+        no frame, wait briefly and look for the game window again instead of
+        looking at the rest of the desktop.
         """
         from gamesight.core.capture import capture_screen
 
+        if self._capture_manager:
+            deadline = time.monotonic() + _FRAME_WAIT_SECONDS
+            while (located := self._selected_frame()) is None:
+                if self._stop_event.is_set() or time.monotonic() >= deadline:
+                    raise RuntimeError("截不到游戏画面：游戏可能没开、最小化了，或还没绑定窗口。")
+                self._rebind_game_window()
+                time.sleep(0.2)
+            return located
+
+        frame = capture_screen()
+        return frame, None, (0, 0)
+
+    def _rebind_game_window(self) -> None:
+        """还没绑定画面，或绑定的窗口已经关掉时，改绑游戏现在的窗口。"""
+        if sys.platform != "win32" or self._step_game is None:
+            return
+        hwnd = getattr(getattr(self._capture_manager, "selected", None), "hwnd", None)
+        if hwnd and ctypes.windll.user32.IsWindow(int(hwnd)):
+            return
+        found = _find_window_by_process(getattr(self._step_game, "process_name", ""), getattr(self._step_game, "name", ""))
+        if found:
+            try:
+                self._capture_manager.select(f"window:{found}")
+            except Exception as error:
+                log_service.debug("CAPTURE", f"重新绑定游戏窗口略过: {error}")
+
+    def _selected_frame(self):
         if self._capture_manager:
             with_source = getattr(self._capture_manager, "latest_frame_with_source", None)
             if callable(with_source):
@@ -1151,9 +1209,7 @@ class ScriptRunner:
                 frame = self._capture_manager.latest_frame()
                 if frame is not None:
                     return frame, None, (0, 0)
-
-        frame = capture_screen()
-        return frame, None, (0, 0)
+        return None
 
     def _capture_error_snapshot(self) -> str | None:
         """捕获当前画面的 JPEG Base64 快照。"""
@@ -2065,8 +2121,18 @@ class ScriptRunner:
 
     def _get_controller(self) -> InputController:
         if self._controller is None:
-            self._controller = SendInputController() if sys.platform == "win32" else None
+            controller = SendInputController() if sys.platform == "win32" else None
+            if controller is not None and self._programs is not None:
+                controller = GuardedInputController(controller, self._programs, self._refocus_game)
+            self._controller = controller
         return self._controller
+
+    def _refocus_game(self) -> None:
+        """脚本跑到一半焦点被别的窗口抢走时，把正在操作的游戏切回前台。"""
+        selected = getattr(self._capture_manager, "selected", None)
+        hwnd = getattr(selected, "hwnd", None) or self._current_status.captured_hwnd
+        if hwnd and self._programs is not None and self._programs.owns_hwnd(hwnd):
+            _bring_to_foreground(int(hwnd))
 
     def execute_step(
         self,
@@ -2083,6 +2149,10 @@ class ScriptRunner:
             return False
 
         kind, params = _parse_step_expression(step_expr)
+        if self._programs is not None:
+            check_step_programs(self._programs, kind, params)
+        if game is not None:
+            self._step_game = game
         controller = self._get_controller()
 
         if kind in _INPUT_STEP_KINDS and game and sys.platform == "win32":
@@ -2107,10 +2177,10 @@ class ScriptRunner:
             hwnd = (
                 _find_window_by_process(proc_name, game_title)
                 if (proc_name or game_title)
-                else (int(ctypes.windll.user32.GetForegroundWindow() or 0) if sys.platform == "win32" else None)
+                else None
             )
             if not hwnd:
-                raise RuntimeError(f"未找到可移屏的目标窗口「{proc_name or game_title or '前台窗口'}」")
+                raise RuntimeError(f"未找到可移屏的目标窗口「{proc_name or game_title or '未指定游戏'}」")
             raw_index = params.get("monitor_index", "").strip()
             mon_index = int(raw_index) if raw_index else None
             dev_name = params.get("device_name", "").strip()
@@ -2145,17 +2215,8 @@ class ScriptRunner:
                     log_service.info("SCRIPT", f"已定位并聚焦所属游戏窗口: [{hwnd}] (进程: {proc_name})")
                     return True
                 else:
-                    log_service.warn("SCRIPT", f"未找到进程「{proc_name}」的可见窗口，尝试聚焦当前前台活动窗口。")
-            if sys.platform == "win32":
-                user32 = ctypes.windll.user32
-                hwnd = user32.GetForegroundWindow()
-                if hwnd:
-                    self._sync_capture_and_overlay(hwnd, proc_name)
-                length = user32.GetWindowTextLengthW(hwnd)
-                title = ctypes.create_unicode_buffer(length + 1)
-                user32.GetWindowTextW(hwnd, title, len(title))
-                log_service.info("SCRIPT", f"聚焦当前前台窗口: [{hwnd}] {title.value}")
-            return True
+                    raise RuntimeError(f"没找到「{game_title or proc_name}」的窗口，请先启动游戏。")
+            raise RuntimeError("这一步没有说明是哪个游戏：请选择所属游戏，或填写已添加游戏的进程名。")
 
         elif kind == "wait_window":
             proc_name = params.get("process_name", "").strip()
@@ -2193,7 +2254,7 @@ class ScriptRunner:
             if not proc_name and game and getattr(game, "process_name", None):
                 proc_name = game.process_name
             game_title = _game_title_for(game, proc_name)
-            hwnd = _find_window_by_process(proc_name, game_title) if (proc_name or game_title) else (ctypes.windll.user32.GetForegroundWindow() if sys.platform == "win32" else None)
+            hwnd = _find_window_by_process(proc_name, game_title) if (proc_name or game_title) else None
             if hwnd and self._overlay:
                 self._overlay.attach_to_window(hwnd)
                 log_service.info("SCRIPT", f"已将 HUD 叠加层附着至目标窗口: [{hwnd}]")
@@ -2212,7 +2273,7 @@ class ScriptRunner:
             if not proc_name and game and getattr(game, "process_name", None):
                 proc_name = game.process_name
             game_title = _game_title_for(game, proc_name)
-            hwnd = _find_window_by_process(proc_name, game_title) if (proc_name or game_title) else (ctypes.windll.user32.GetForegroundWindow() if sys.platform == "win32" else None)
+            hwnd = _find_window_by_process(proc_name, game_title) if (proc_name or game_title) else None
             if hwnd and self._capture_manager:
                 self._capture_manager.select(f"window:{hwnd}")
                 log_service.info("SCRIPT", f"已将画面捕获源绑定至窗口: [{hwnd}]")

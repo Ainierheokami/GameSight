@@ -1,3 +1,5 @@
+from types import SimpleNamespace
+
 from fastapi.testclient import TestClient
 import cv2
 import numpy as np
@@ -10,7 +12,7 @@ from gamesight.storage import AppPaths
 from gamesight.web import app as web_app
 from gamesight.web.app import app
 
-client = TestClient(app)
+client = TestClient(app, base_url="http://127.0.0.1:8787")
 
 
 def test_health_endpoint_reports_current_version() -> None:
@@ -357,6 +359,8 @@ def test_move_to_monitor_registers_and_tears_down_stale_capture(monkeypatch) -> 
 
     try:
         manager.add_display("1920x1080", settle_seconds=0.0, auto_install=False)
+        assert client.post("/api/windows/move-to-monitor", json={"hwnd": 5555}).status_code == 403
+        monkeypatch.setattr(web_app, "programs", SimpleNamespace(owns_hwnd=lambda hwnd: hwnd == 5555))
         move_res = client.post("/api/windows/move-to-monitor", json={"hwnd": 5555})
         assert move_res.status_code == 200
         assert len(manager.status()["managed_windows"]) == 1

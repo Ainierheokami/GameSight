@@ -252,7 +252,7 @@ def test_combat_and_asset_web_endpoints(tmp_path: Path) -> None:
     registry = ProfileRegistry(paths=paths)
     registry.upsert_game(GameProfile("game_02", "终末地", process_name="endfield.exe"))
     web_app.profile_registry = registry
-    client = TestClient(web_app.app)
+    client = TestClient(web_app.app, base_url="http://127.0.0.1:8787")
 
     try:
         ad_res = client.get("/api/combat/adapters")

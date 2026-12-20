@@ -9,7 +9,7 @@ from gamesight.core.user_prompts import UserPromptBroker
 from gamesight.web import app as web_app
 from gamesight.web.app import app
 
-client = TestClient(app)
+client = TestClient(app, base_url="http://127.0.0.1:8787")
 
 
 @pytest.fixture(autouse=True)

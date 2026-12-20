@@ -26,7 +26,9 @@ from mcp.types import CallToolResult, TextContent
 from pydantic import Field
 
 from gamesight import __version__, mcp_artifacts, mcp_follow
+from gamesight.core.managed import ManagedPrograms, NotManagedError
 from gamesight.core.script_runner import (
+    check_step_programs,
     ExecutionStatus,
     _capture_error_snapshot,
     _parse_step_expression,
@@ -512,8 +514,8 @@ _STEP_REFERENCE: dict[str, object] = {
         "input_mouse_down / input_mouse_up": {"params": "button=left", "use": "按下 / 松开鼠标"},
         "input_scroll": {"params": "dx=0, dy=-3", "use": "滚轮"},
         "launch_process": {
-            "params": "skip_if_running=true, auto_bind=true, wait_window_seconds, executable, args, cwd, then_script",
-            "use": "启动游戏（默认用游戏档案里的程序），并自动绑定捕获窗口；启动的是启动器时，then_script 写点「开始游戏」的脚本，游戏已在运行就不会执行",
+            "params": "skip_if_running=true, auto_bind=true, wait_window_seconds, then_script",
+            "use": "启动游戏（只能启动游戏档案里配置的程序，参数也用档案里的），并自动绑定捕获窗口；启动的是启动器时，then_script 写点「开始游戏」的脚本，游戏已在运行就不会执行",
         },
         "wait_window": {"params": "process_name, timeout_seconds, foreground=true", "use": "等游戏窗口出现并绑定画面；游戏还在启动时用 foreground=false，不抢焦点"},
         "foreground_window": {"params": "process_name", "use": "把游戏窗口切到前台"},
@@ -536,6 +538,7 @@ _STEP_REFERENCE: dict[str, object] = {
         "while_template(path=\"asset://crop_388259\", script_id=\"starrail_script_05\", max_iterations=10)",
     ],
     "tips": [
+        "process_name 只能写已添加的游戏或它的启动器；别的程序不能启动、关闭、点击或截图。",
         "优先用 probe_step 试跑单步并看前后变化，不要为试点击创建一堆 tmp 脚本。",
         "优先使用游戏快捷键 + retry_until（如 F1 打开指南），比 Esc 再找图标少两跳状态且幂等防按反。",
         "按钮上有字就用 find_text 或 find_any，不用硬编码 click(x, y)。",
@@ -607,6 +610,11 @@ def _validate_step_list(steps: list[str], game_id: str = "") -> dict[str, object
         kind, params = _parse_step_expression(step)
         if kind not in _KNOWN_STEP_KINDS:
             errors.append({"index": index, "step": step, "message": f"Unsupported step kind: {kind}"})
+            continue
+        try:
+            check_step_programs(_programs(), kind, params)
+        except NotManagedError as error:
+            errors.append({"index": index, "step": step, "message": str(error)})
             continue
         if kind in {"find_template", "if_template", "if_not_template", "while_template", "while_not_template"}:
             path = params.get("path", "").strip()
@@ -1448,25 +1456,44 @@ def _capture_backend() -> str:
 
 
 def list_capture_sources() -> dict[str, object]:
-    """List monitor and visible-window capture sources."""
+    """List the visible windows of configured games."""
 
     if _capture_backend() == "web":
-        return _web_json("GET", "/api/capture/sources")
-    return {"sources": [source.json() for source in capture_manager.sources()]}
+        sources = _web_json("GET", "/api/capture/sources").get("sources") or []
+    else:
+        sources = [source.json() for source in capture_manager.sources()]
+    return {"sources": [source for source in sources if isinstance(source, dict) and _is_game_source(source)]}
+
+
+def _is_game_source(source: dict[str, object]) -> bool:
+    """只给 agent 看已添加的游戏，用户的其他窗口连标题也不给。"""
+
+    if source.get("kind", "window") != "window":
+        return False
+    return _programs().window_owner(str(source.get("process_name") or ""), str(source.get("label") or "")) is not None
+
+
+def _programs() -> ManagedPrograms:
+    return ManagedPrograms(profile_registry.games)
 
 
 def get_capture_status() -> dict[str, object]:
     """Return the selected capture source and capture settings."""
 
     if _capture_backend() == "web":
-        return _web_json("GET", "/api/capture/status")
-    result: dict[str, object] = {
-        "selected": capture_manager.selected.json() if capture_manager.selected else None,
-        "fps": capture_manager.fps,
-        "gpu_accelerated": True,
-    }
-    if _is_mcp_console_entrypoint():
-        result["webui_connected"] = False
+        result = dict(_web_json("GET", "/api/capture/status"))
+    else:
+        result = {
+            "selected": capture_manager.selected.json() if capture_manager.selected else None,
+            "fps": capture_manager.fps,
+            "gpu_accelerated": True,
+        }
+        if _is_mcp_console_entrypoint():
+            result["webui_connected"] = False
+    selected = result.get("selected")
+    if isinstance(selected, dict) and not _is_game_source(selected):
+        result["selected"] = None
+        result["note"] = "用户在 WebUI 里选的画面不是已添加的游戏，不提供给 agent。"
     return result
 
 
@@ -1492,6 +1519,10 @@ def auto_bind_capture(
             timeout=float(payload["wait_seconds"]) + _AUTO_BIND_EXTRA_SECONDS,
         )
     game = _game_for_id(payload["game_id"]) if payload["game_id"] else None
+    if payload["process_name"]:
+        _programs().require_process(str(payload["process_name"]))
+    elif game is None and _programs().window_owner(None, str(payload["window_title"])) is None:
+        raise ValueError(f"「{payload['window_title']}」不是已添加的游戏")
     source = capture_manager.auto_select(
         process_name=payload["process_name"] or (getattr(game, "process_name", "") if game else ""),
         window_title=payload["window_title"] or (getattr(game, "name", "") if game else ""),
@@ -3006,7 +3037,7 @@ async def _mcp_close_game(game_id: str) -> dict[str, object]:
     return await anyio.to_thread.run_sync(lambda: close_game(game_id))
 
 
-@mcp.tool(name="list_capture_sources", description="列出显示器和可见窗口（捕获源）。一般不用，auto_bind_capture 会按游戏自动找窗口。")
+@mcp.tool(name="list_capture_sources", description="列出已添加游戏的可见窗口（捕获源）。一般不用，auto_bind_capture 会按游戏自动找窗口。")
 async def _mcp_list_capture_sources() -> dict[str, object]:
     return await anyio.to_thread.run_sync(list_capture_sources)
 
@@ -3018,7 +3049,7 @@ async def _mcp_get_capture_status() -> dict[str, object]:
 
 @mcp.tool(
     name="auto_bind_capture",
-    description="按游戏（game_id）或进程名 / 窗口标题等待并绑定游戏窗口为捕获源。截图、找图前必须先绑上。",
+    description="按游戏（game_id）或进程名 / 窗口标题等待并绑定游戏窗口为捕获源，只能绑已添加的游戏。截图、找图前必须先绑上。",
 )
 async def _mcp_auto_bind_capture(
     game_id: str = "",

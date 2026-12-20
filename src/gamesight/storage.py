@@ -60,6 +60,12 @@ def safe_id(value: str, fallback: str = "item") -> str:
     return normalized or fallback
 
 
+def is_network_path(value: str) -> bool:
+    """``\\\\server\\share``：光是检查它存不存在，Windows 就会带着登录凭据去连那台机器。"""
+
+    return value.strip().replace("/", "\\").startswith("\\\\")
+
+
 def read_json(path: Path, default: Any) -> Any:
     try:
         return json.loads(path.read_text(encoding="utf-8"))

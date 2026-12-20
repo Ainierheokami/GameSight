@@ -83,7 +83,7 @@ def test_tool_calls_are_tracked(monkeypatch):
 def test_webui_reports_its_build_and_mcp_reads_it(monkeypatch):
     from gamesight.web.app import app
 
-    payload = TestClient(app).get("/api/health").json()
+    payload = TestClient(app, base_url="http://127.0.0.1:8787").get("/api/health").json()
     assert payload["build"] == mcp_follow.RUNNING_BUILD
 
     monkeypatch.setattr(mcp_server, "_web_json", lambda *a, **k: payload)

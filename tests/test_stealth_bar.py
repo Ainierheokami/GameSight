@@ -144,7 +144,7 @@ def test_stealth_bar_web_endpoints(tmp_path: Path, monkeypatch) -> None:
     temp_reg = StealthBarRegistry(tmp_path / "stealth_bar.json")
     web_app.stealth_status_bar.registry = temp_reg
     web_app.stealth_status_bar.configure(StealthBarConfig(mode="auto", position="top_right", opacity=88))
-    client = TestClient(web_app.app)
+    client = TestClient(web_app.app, base_url="http://127.0.0.1:8787")
 
     try:
         save_res = client.put(

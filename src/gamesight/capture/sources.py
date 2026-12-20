@@ -138,8 +138,7 @@ class CaptureManager:
         if self._window_capture is not None:
             if self._window_capture.closed:
                 # The session died (target destroyed or device lost). Drop it
-                # and try one rate-limited rebuild for transient device loss
-                # before callers fall back to full-screen capture.
+                # and try one rate-limited rebuild for transient device loss.
                 self._close_window_capture()
                 if (
                     self._selected.hwnd is not None
@@ -154,27 +153,21 @@ class CaptureManager:
         return capture_screen(self._selected.bounds)
 
     def latest_frame_with_source(self, timeout: float = 1.0):
-        """Return ``(frame, source)`` while preserving the real capture origin.
+        """Return ``(frame, source)``, or ``(None, None)`` when the source yields no frame.
 
-        A selected window can fall back to a desktop screenshot when WGC is
-        unavailable. Returning ``None`` for the source in that case is
-        intentional: callers must treat the frame as desktop coordinates and
-        must not map it through the selected window client rectangle.
+        Never falls back to a desktop screenshot: that would show whatever else
+        is on the user's screen instead of the game.
         """
         selected = self._selected
-        if selected is not None:
-            try:
-                return self.grab(timeout), selected
-            except Exception:
-                # The fallback is a desktop frame, not a window-local frame.
-                pass
+        if selected is None:
+            return None, None
         try:
-            return capture_screen(), None
+            return self.grab(timeout), selected
         except Exception:
             return None, None
 
     def latest_frame(self, timeout: float = 1.0):
-        """Safely grab the latest frame from the selected source or fall back to screen capture."""
+        """Latest frame of the selected source, or None when there is none."""
         frame, _source = self.latest_frame_with_source(timeout)
         return frame
 

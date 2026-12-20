@@ -62,9 +62,11 @@ def test_ended_session_is_reopened_but_not_on_every_poll(viewer) -> None:
 def test_live_frame_endpoint_sizes_and_reuses_the_bound_window(monkeypatch) -> None:
     import cv2
 
-    client = TestClient(web_app.app)
+    client = TestClient(web_app.app, base_url="http://127.0.0.1:8787")
     monkeypatch.setattr(web_app, "live_viewer", live.LiveViewer(FakeCapture))
     monkeypatch.setattr(web_app, "_window_exists", lambda hwnd: hwnd != 404)
+    monkeypatch.setattr(web_app, "programs", SimpleNamespace(owns_hwnd=lambda hwnd: hwnd != 66))
+    assert client.get("/api/live/66/frame").status_code == 403
     FakeCapture.opened = []
 
     def size(url: str) -> tuple[int, int]:

@@ -22,12 +22,14 @@ from typing import Any
 from gamesight import __version__
 from gamesight.mcp_follow import RUNNING_BUILD
 from gamesight.web import system_ops
+from gamesight.web.access import LocalAccessMiddleware
 from gamesight.capture import CaptureManager
 from gamesight.capture.live import LiveViewer
 from gamesight.core.capture import capture_screen
 from gamesight.core.contracts import Rect
 from gamesight.core.logging_service import log_service
 from gamesight.core.overlay import LogOverlay
+from gamesight.core.managed import ManagedPrograms, NotManagedError, game_process_name
 from gamesight.core.script_runner import ScriptRunner, _bring_to_foreground, _process_is_elevated
 from gamesight.core.stealth_bar import (
     StealthBarConfig,
@@ -37,7 +39,9 @@ from gamesight.core.stealth_bar import (
 from gamesight.core.user_prompts import user_prompt_broker
 from gamesight.hud import HudSettingsRegistry
 from gamesight.core.overlay import HudStyle
+from gamesight.input.guarded import GuardedInputController
 from gamesight.input.macro_runtime import MacroRuntime
+from gamesight.input.sendinput import SendInputController
 from gamesight.osd import OsdRegistry, OsdTarget
 from gamesight.platform_windows import enable_per_monitor_dpi_awareness
 from gamesight.profiles import GameProfile, ProfileRegistry, ScriptProfile, TaskProfile
@@ -50,6 +54,7 @@ from gamesight.stamina import (
     read_stamina_from_frame,
 )
 from gamesight.storage import (
+    is_network_path,
     app_paths,
     archive_asset,
     asset_records,
@@ -182,6 +187,7 @@ app = FastAPI(
     description="Local control surface for GameSight automation.",
     lifespan=lifespan,
 )
+app.add_middleware(LocalAccessMiddleware)
 def _macro_click_snapshot(screen_x: int, screen_y: int) -> tuple[np.ndarray, tuple[int, int]] | None:
     """捕获点击瞬间的游戏帧并把桌面坐标映射到帧内像素坐标。"""
     import cv2
@@ -226,12 +232,16 @@ def _macro_click_snapshot(screen_x: int, screen_y: int) -> tuple[np.ndarray, tup
 
 capture_manager = CaptureManager()
 live_viewer = LiveViewer()
-macro_runtime = MacroRuntime(snapshot_provider=_macro_click_snapshot)
+macro_runtime = MacroRuntime(
+    snapshot_provider=_macro_click_snapshot,
+    controller_factory=lambda: GuardedInputController(SendInputController(), programs),
+)
 hud_registry = HudSettingsRegistry()
 overlay = LogOverlay(lines=4, style=hud_registry.load())
 osd_registry = OsdRegistry()
 profile_registry = ProfileRegistry()
 script_runner = ScriptRunner(overlay, profile_registry=profile_registry, capture_manager=capture_manager)
+programs = ManagedPrograms(lambda: profile_registry.games())
 
 
 def _on_vdd_auto_teardown(expired_windows: list[Any]) -> None:
@@ -546,12 +556,7 @@ def save_game(request: GameProfileRequest) -> dict[str, object]:
 
 
 def _effective_game_process_name(game: GameProfile) -> str:
-    clean = (game.process_name or "").strip()
-    if clean:
-        return clean
-    if game.launch_path:
-        return Path(game.launch_path).name
-    return ""
+    return game_process_name(game)
 
 
 @app.get("/api/games/processes")
@@ -973,6 +978,8 @@ def preview_asset_image(path: str, game_id: str = "") -> FileResponse:
     raw_path = path.strip()
     if not raw_path:
         raise HTTPException(422, "Image path is required")
+    if is_network_path(raw_path):
+        raise HTTPException(422, "不支持网络路径")
 
     # 1. 尝试直接作为绝对路径
     p = Path(raw_path)
@@ -1362,6 +1369,7 @@ def move_window_to_monitor_endpoint(request: MoveWindowRequest) -> dict[str, obj
     target_hwnd = request.hwnd or (selected.hwnd if selected else None)
     if not target_hwnd:
         raise HTTPException(422, "未指定窗口句柄且当前未绑定游戏窗口")
+    _require_managed_window(int(target_hwnd))
     try:
         result = move_window_to_monitor(
             int(target_hwnd),
@@ -1496,6 +1504,8 @@ def test_template_match_api(request: TemplateTestRequest) -> dict[str, object]:
     raw_path = request.path.strip()
     if not raw_path:
         raise HTTPException(422, "Template path cannot be empty")
+    if is_network_path(raw_path):
+        raise HTTPException(422, "不支持网络路径")
 
     candidate_p = Path(raw_path)
     if request.game_id and raw_path.startswith("asset://"):
@@ -1526,7 +1536,7 @@ def test_template_match_api(request: TemplateTestRequest) -> dict[str, object]:
 
     frame = capture_manager.latest_frame()
     if frame is None:
-        frame = capture_screen()
+        raise HTTPException(409, "截不到游戏画面，请先打开游戏并绑定窗口")
 
     matcher = TemplateMatcher()
     found = matcher.locate_best(frame, candidate_p, threshold=request.confidence, scale_mode=request.scale)
@@ -1860,6 +1870,18 @@ def save_capture_settings(request: CaptureSettingsRequest) -> dict[str, object]:
     return {"fps": capture_manager.configure(request.fps), "gpu_accelerated": True}
 
 
+def _require_managed(process_name: str) -> None:
+    try:
+        programs.require_process(process_name)
+    except NotManagedError as error:
+        raise HTTPException(403, str(error)) from error
+
+
+def _require_managed_window(hwnd: int) -> None:
+    if not programs.owns_hwnd(hwnd):
+        raise HTTPException(403, "这个窗口不是已添加的游戏，请先在游戏设置里添加")
+
+
 @app.post("/api/capture/auto-bind")
 def auto_bind_capture(request: CaptureAutoBindRequest) -> dict[str, object]:
     process_name = request.process_name.strip()
@@ -1870,6 +1892,10 @@ def auto_bind_capture(request: CaptureAutoBindRequest) -> dict[str, object]:
         window_title = window_title or game.name.strip()
     if not process_name and not window_title:
         raise HTTPException(422, "Provide game_id, process_name, or window_title")
+    if process_name:
+        _require_managed(process_name)
+    elif programs.window_owner(None, window_title) is None:
+        raise HTTPException(403, f"「{window_title}」不是已添加的游戏")
     try:
         source = capture_manager.auto_select(
             process_name=process_name,
@@ -1968,10 +1994,12 @@ def _window_exists(hwnd: int) -> bool:
 
 @app.get("/api/live/{hwnd}/frame")
 def live_frame(hwnd: int, width: int = 1280) -> Response:
-    """Latest frame of any window, without changing the source that scripts use."""
+    """Latest frame of a game window, without changing the source that scripts use."""
     if not _window_exists(hwnd):
         raise HTTPException(404, "Window is gone")
     selected = capture_manager.selected
+    if selected is None or selected.hwnd != hwnd:
+        _require_managed_window(hwnd)
     try:
         if selected is not None and selected.hwnd == hwnd:
             frame = capture_manager.grab(timeout=2.0)
@@ -2251,6 +2279,7 @@ def run() -> None:
         port=8787,
         reload=False,
         access_log=False,
+        proxy_headers=False,  # 来源地址用来判断是不是本机，不能由请求头改写
         log_level="debug",
         use_colors=True,
         timeout_graceful_shutdown=2,

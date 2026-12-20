@@ -112,7 +112,7 @@ def test_pillow_capture_returns_bgr_frames(monkeypatch) -> None:
     assert frame.tolist() == [[[30, 20, 10]]]
 
 
-def test_window_capture_fallback_does_not_claim_window_coordinates(monkeypatch) -> None:
+def test_window_without_frame_never_shows_the_desktop(monkeypatch) -> None:
     manager = capture_sources.CaptureManager()
     manager._selected = capture_sources.CaptureSource(
         "window:123", "window", "Game", capture.Rect(10, 20, 100, 80), hwnd=123
@@ -126,5 +126,5 @@ def test_window_capture_fallback_does_not_claim_window_coordinates(monkeypatch) 
 
     frame, source = manager.latest_frame_with_source()
 
-    assert frame is desktop
+    assert frame is None
     assert source is None
