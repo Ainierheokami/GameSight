@@ -3525,7 +3525,6 @@ def configure_stamina(
     trigger_stamina: int | None = None,
     daily_time: str = "",
     quiet_hours: str = "",
-    reserve_stamina: int | None = None,
     current_stamina: int | None = None,
 ) -> dict[str, object]:
     """配置某游戏的清体力材料去向、体力回复触发阈值/每日时间与手动校准读数。"""
@@ -3545,8 +3544,6 @@ def configure_stamina(
         updates["daily_time"] = daily_time.strip()
     if quiet_hours != "":
         updates["quiet_hours"] = quiet_hours.strip()
-    if reserve_stamina is not None:
-        updates["reserve_stamina"] = max(0, int(reserve_stamina))
 
     if _capture_backend() == "web":
         result: dict[str, object] = {}
@@ -3586,7 +3583,7 @@ async def _mcp_get_stamina_status(game_id: str = "") -> dict[str, object]:
 
 @mcp.tool(
     name="configure_stamina",
-    description="切换清体力材料去向（selected_target_id）、设置根据体力回复自动执行（trigger_stamina / schedule_enabled / schedule_mode=stamina_threshold|daily_time|hybrid），或校准当前体力数值。",
+    description="改的是长期设置，以后每次都生效，用户明确要长期改才用；只说这一次怎么刷、留多少时，用 run_stamina_clear 的 target_id / reserve_stamina。可以切换清体力材料去向（selected_target_id）、设置根据体力回复自动执行（trigger_stamina / schedule_enabled / schedule_mode=stamina_threshold|daily_time|hybrid），或校准当前体力数值。",
 )
 async def _mcp_configure_stamina(
     game_id: str,
@@ -3596,7 +3593,6 @@ async def _mcp_configure_stamina(
     trigger_stamina: int | None = None,
     daily_time: str = "",
     quiet_hours: str = "",
-    reserve_stamina: int | None = None,
     current_stamina: int | None = None,
 ) -> dict[str, object]:
     return await anyio.to_thread.run_sync(
@@ -3608,7 +3604,6 @@ async def _mcp_configure_stamina(
             trigger_stamina=trigger_stamina,
             daily_time=daily_time,
             quiet_hours=quiet_hours,
-            reserve_stamina=reserve_stamina,
             current_stamina=current_stamina,
         )
     )
