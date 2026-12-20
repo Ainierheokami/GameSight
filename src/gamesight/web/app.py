@@ -1130,7 +1130,9 @@ def terminate_game(game_id: str, request: TerminateGameRequest | None = None) ->
     tree = request.tree if request else True
     log_service.info("SYSTEM", f"🛑 WebUI 请求关闭游戏「{game.name}」进程 ({target_proc})...")
 
+    companions = parsec_vdd_manager.companion_process_names(target_proc)
     killed = terminate_process_by_name(target_proc, force=force, tree=tree)
+    closed_companions = [name for name in companions if terminate_process_by_name(name, force=force, tree=tree)]
     target_key = target_proc.lower().removesuffix(".exe")
 
     selected = capture_manager.selected
@@ -1154,6 +1156,7 @@ def terminate_game(game_id: str, request: TerminateGameRequest | None = None) ->
         "name": game.name,
         "process_name": target_proc,
         "terminated": killed,
+        "closed_companions": closed_companions,
         "vdd": vdd_reconcile,
     }
 

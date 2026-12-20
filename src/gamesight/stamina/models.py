@@ -108,7 +108,7 @@ class GameStaminaConfig:
             task_id=str(data.get("task_id", "")).strip(),
             quiet_hours=str(data.get("quiet_hours", "")).strip(),
             use_virtual_display=bool(data.get("use_virtual_display", True)),
-            last_known_stamina=max(0, min(max_st, int(data.get("last_known_stamina", 0) or 0))),
+            last_known_stamina=max(0, int(data.get("last_known_stamina", 0) or 0)),
             last_calibrated_at=float(data.get("last_calibrated_at", 0.0) or 0.0),
             cycle_anchor_at=float(data.get("cycle_anchor_at", data.get("last_calibrated_at", 0.0)) or 0.0),
             phase_locked=bool(data.get("phase_locked", False)),
@@ -145,7 +145,7 @@ class GameStaminaConfig:
         ts = time.time() if now is None else float(now)
         anchor = self.effective_anchor()
         if anchor <= 0 or self.last_known_stamina >= self.max_stamina:
-            return min(self.max_stamina, self.last_known_stamina)
+            return max(0, self.last_known_stamina)
         elapsed_sec = max(0.0, ts - anchor)
         gained = int(math.floor((elapsed_sec + 1e-6) / self.recovery_seconds_per_point))
         return max(0, min(self.max_stamina, self.last_known_stamina + gained))

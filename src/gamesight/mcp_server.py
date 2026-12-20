@@ -1678,6 +1678,31 @@ def launch_game(game_id: str, wait_seconds: float = _LAUNCH_BIND_WAIT_SECONDS) -
     return result
 
 
+def close_game(game_id: str) -> dict[str, object]:
+    """Close a game (and the launcher opened with it); releases the virtual display and focus."""
+
+    game = _game_for_id(game_id)
+    if game is None:
+        known = ", ".join(item.id for item in profile_registry.games()) or "(none)"
+        raise ValueError(f"Unknown game id: {game_id}; games: {known}")
+    if _capture_backend() != "web":
+        raise RuntimeError("当前未连接到 GameSight WebUI 服务 (http://127.0.0.1:8787)，无法关闭游戏。")
+    current = _backend_status("web")
+    if current.is_running:
+        raise RuntimeError(f"正在执行 {current.target_id}，先用 stop_run 停掉再关游戏。")
+    result = _web_json("POST", f"/api/games/{quote(game.id, safe='')}/terminate", {})
+    _audit("close_game", game_id=game.id, terminated=result.get("terminated"))
+    still_running = _running_window(game.process_name) is not None
+    closed = bool(result.get("terminated")) and not still_running
+    return {
+        "game_id": game.id,
+        "name": game.name,
+        "closed": closed,
+        "was_running": bool(result.get("terminated")) or still_running,
+        "closed_launchers": result.get("closed_companions") or [],
+    }
+
+
 def capture_snapshot(
     x: int = 0,
     y: int = 0,
@@ -2971,6 +2996,17 @@ async def _mcp_launch_game(game_id: str, wait_seconds: float = _LAUNCH_BIND_WAIT
     return await anyio.to_thread.run_sync(lambda: launch_game(game_id, wait_seconds))
 
 
+@mcp.tool(
+    name="close_game",
+    description=(
+        "关闭（退出）正在运行的游戏，连同为它打开的启动器一起关，并撤掉虚拟屏、把焦点还给主屏。"
+        "直接结束进程，不做游戏内的保存退出。game_id 来自 list_runnables 的 games[]。"
+    ),
+)
+async def _mcp_close_game(game_id: str) -> dict[str, object]:
+    return await anyio.to_thread.run_sync(lambda: close_game(game_id))
+
+
 @mcp.tool(name="list_capture_sources", description="列出显示器和可见窗口（捕获源）。一般不用，auto_bind_capture 会按游戏自动找窗口。")
 async def _mcp_list_capture_sources() -> dict[str, object]:
     return await anyio.to_thread.run_sync(list_capture_sources)
@@ -3074,7 +3110,7 @@ async def _mcp_start_run(
     return await anyio.to_thread.run_sync(lambda: start_run(target_id))
 
 
-@mcp.tool(name="stop_run", description="停止正在执行的脚本或任务。")
+@mcp.tool(name="stop_run", description="停止正在执行的脚本或任务，游戏不会关；要退出游戏用 close_game。")
 async def _mcp_stop_run() -> dict[str, object]:
     return await anyio.to_thread.run_sync(stop_run)
 
@@ -3477,9 +3513,14 @@ def sync_stamina(game_id: str, mode: str = "auto") -> dict[str, object]:
         sync_script_id = _STAMINA_SYNC_SCRIPTS.get(clean_gid, "")
         if not sync_script_id:
             raise ValueError(f"游戏 {clean_gid} 暂未配置专属体力同步脚本")
-        run_res = _web_json("POST", f"/api/scripts/{quote(sync_script_id, safe='')}/run", {})
+        run_res = start_run(sync_script_id)
         _audit("sync_stamina", game_id=clean_gid, mode="script", script_id=sync_script_id)
-        return {"ok": True, "source": "script", "script_id": sync_script_id, "run": run_res}
+        return {
+            "source": "script",
+            "script_id": sync_script_id,
+            **run_res,
+            "next": "同步脚本刚开始跑，还没有读数；用 get_run_result(run_id, wait_seconds) 等它结束，succeeded 才算同步成功，再用 get_stamina_status 看数值。",
+        }
 
     return {"ok": False, "reason": "当前未连接 WebUI 服务，无法执行实时画面 OCR 或同步脚本"}
 

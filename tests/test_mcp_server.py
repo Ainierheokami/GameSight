@@ -146,6 +146,7 @@ def test_only_execution_tools_are_registered() -> None:
         "test_template",
         "read_screen_text",
         "launch_game",
+        "close_game",
         "probe_step",
         "get_game_guide",
         "update_game_guide",
@@ -207,6 +208,30 @@ def test_launch_game_without_launch_path_explains_what_to_configure(monkeypatch)
 
     with pytest.raises(ValueError, match="EXE 路径"):
         mcp_server.launch_game("g")
+
+
+def test_close_game_needs_no_running_script_and_reports_the_launcher(monkeypatch) -> None:
+    _registry(monkeypatch, games=[SimpleNamespace(id="g", name="某游戏", process_name="g.exe")])
+    running = SimpleNamespace(is_running=True, target_id="daily")
+    calls = []
+    monkeypatch.setattr(mcp_server, "_capture_backend", lambda: "web")
+    monkeypatch.setattr(mcp_server, "_backend_status", lambda _backend: running)
+    monkeypatch.setattr(mcp_server, "_audit", lambda *a, **k: None)
+    monkeypatch.setattr(mcp_server, "list_capture_sources", lambda: {"sources": []})
+    monkeypatch.setattr(
+        mcp_server,
+        "_web_json",
+        lambda method, path, payload=None, **_k: calls.append((method, path)) or {"terminated": True, "closed_companions": ["games.exe"]},
+    )
+
+    with pytest.raises(RuntimeError, match="stop_run"):
+        mcp_server.close_game("g")
+    assert calls == []
+
+    running.is_running = False
+    result = mcp_server.close_game("g")
+    assert calls == [("POST", "/api/games/g/terminate")]
+    assert result["closed"] is True and result["closed_launchers"] == ["games.exe"]
 
 
 def test_every_tool_has_a_description() -> None:

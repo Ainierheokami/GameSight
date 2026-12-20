@@ -178,7 +178,7 @@ class StaminaManager:
 
         if max_stamina is not None and max_stamina >= 60:
             cfg.max_stamina = int(max_stamina)
-        observed = max(0, min(cfg.max_stamina, int(current_stamina)))
+        observed = max(0, int(current_stamina))  # 用了恢复道具会超过上限，照实记
         step_sec = cfg.recovery_seconds_per_point
 
         if track_prediction_error and had_baseline and prev_est is not None:
@@ -233,7 +233,7 @@ class StaminaManager:
         cfg = self.get(game_id)
         spent = max(0, int(spent_stamina))
         before = cfg.estimate_stamina(now=ts)
-        after = max(0, min(cfg.max_stamina, before - spent))
+        after = max(0, before - spent)
         step_sec = cfg.recovery_seconds_per_point
         prev_anchor = cfg.effective_anchor()
 

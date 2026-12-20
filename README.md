@@ -122,6 +122,7 @@ gamesight-web
 - `update_task`：整体替换任务里按顺序执行的脚本（可保留但禁用），改前备份。
 - `list_script_revisions` / `rollback_script`：列出和恢复 agent 留下的备份。
 - `start_run` / `stop_run`：按 id 启动或停止脚本、任务；已有执行在跑时拒绝重复启动。
+- `launch_game` / `close_game`：启动游戏并绑定窗口；关闭游戏和为它打开的启动器，同时撤掉虚拟屏。
 - `get_run_result`：查询运行进度或结果，最多等 40 秒。结束后 `outcome` 区分 succeeded / partial（有脚本中途跳过）/ failed / cancelled，`scripts[]` 是每个脚本的结局和原因，`issues[]` 是警告和错误原文，失败现场截图作为 MCP 图片附上。
 - `get_logs` / `list_log_archives`：按日期、等级、分类、关键词查结构化日志；内嵌截图会省略，长文本截断。
 - `list_capture_sources` / `get_capture_status` / `auto_bind_capture`：查看和绑定游戏窗口捕获源。

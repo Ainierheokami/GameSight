@@ -1885,7 +1885,9 @@ class ScriptRunner:
                 if observed_cur is not None
                 else f"未能在当前画面识别到{cfg.stamina_name}数值"
             )
-            manager.record_run_result(game_id, status="synced" if observed_cur is not None else "skipped", summary=summary)
+            manager.record_run_result(game_id, status="synced" if observed_cur is not None else "failed", summary=summary)
+            if observed_cur is None:
+                return self._handle_step_failure(on_failure, summary, {"game_id": game_id, "region": cfg.ocr_region})
             return True
 
         plan = build_stamina_clear_plan(
@@ -1913,7 +1915,9 @@ class ScriptRunner:
             for _ in range(runs):
                 if not _run_named_script(target.script_id):
                     return False
-            manager.record_consumption(game_id, plan.total_units * target.cost_per_unit)
+            # 绑定脚本只跑了一遍时，只扣这一遍的量
+            spent_units = plan.total_units if repeat_batches else plan.batches[0]
+            manager.record_consumption(game_id, spent_units * target.cost_per_unit)
             manager.record_run_result(game_id, status="succeeded", summary=plan.reason)
             return True
 

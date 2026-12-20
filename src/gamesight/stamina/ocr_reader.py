@@ -47,7 +47,8 @@ def parse_stamina_from_lines(lines: list[str], *, expected_max: int = 300) -> tu
         for m in _STAMINA_PAIR_RE.finditer(text):
             cur = int(m.group(1))
             cap = int(m.group(2))
-            if cap < 80 or cap > upper_bound or cur > upper_bound:
+            # 当前值不设上限：用了恢复道具会远超上限（如 986/360）
+            if cap < 80 or cap > upper_bound:
                 continue
             # 优先匹配与配置上限相近的结果（例如 300 / 240 / 200），排除 500 活跃度之类干扰
             dist = abs(cap - expected_max)

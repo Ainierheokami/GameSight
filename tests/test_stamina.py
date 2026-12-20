@@ -30,6 +30,9 @@ def test_parse_stamina_prefers_pair_near_expected_max() -> None:
     lines = ["每日活跃 400/500", "开拓力", "218 / 300", "UID: 100234567"]
     assert parse_stamina_from_lines(lines, expected_max=300) == (218, 300)
 
+    # 用过恢复道具，当前值远超上限；旁边还有别的道具数量
+    assert parse_stamina_from_lines(["986/360", "284"], expected_max=200) == (986, 360)
+
     endfield_lines = ["162/200", "经验 12/80"]
     assert parse_stamina_from_lines(endfield_lines, expected_max=200) == (162, 200)
 
@@ -197,6 +200,42 @@ def test_script_runner_smart_clear_stamina_executes_batches_and_calibrates(
             depth=0,
             max_depth=10,
         )
+
+
+def test_stamina_over_the_cap_is_kept_and_spent(tmp_path: Path) -> None:
+    mgr = StaminaManager(paths=AppPaths.for_project(tmp_path))
+    cfg = mgr.calibrate("game_02", 986, max_stamina=360, now=1000.0)
+    assert (cfg.last_known_stamina, cfg.max_stamina) == (986, 360)
+    assert cfg.estimate_stamina(now=1000.0 + 86400) == 986  # 超出上限时不再恢复
+
+    assert mgr.record_consumption("game_02", 160, now=2000.0).last_known_stamina == 826
+    left = mgr.record_consumption("game_02", 800, now=3000.0)
+    assert left.last_known_stamina == 26
+    assert left.estimate_stamina(now=3000.0 + 360) == 27  # 掉到上限以下才重新开始恢复
+
+
+def test_sync_that_reads_nothing_is_not_reported_as_done(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    import gamesight.stamina as stamina_pkg
+
+    paths = AppPaths.for_project(tmp_path)
+    registry = ProfileRegistry(paths=paths)
+    registry.ensure_defaults()
+    runner = ScriptRunner(overlay=None, profile_registry=registry)
+    monkeypatch.setattr(runner, "_latest_match_frame", lambda: (np.zeros((1080, 1920, 3), dtype=np.uint8), 1, None))
+    monkeypatch.setattr(stamina_pkg, "read_stamina_from_frame", lambda *_a, **_kw: None)
+    executed: list[str] = []
+    monkeypatch.setattr(runner, "execute_step", lambda expr, **_kw: executed.append(expr) or True)
+
+    with pytest.raises(SkipScriptException, match="未能"):
+        runner._execute_smart_clear_stamina(
+            {"sync_only": "true", "on_failure": "skip_script"},
+            game=SimpleNamespace(id="game_02", name="终末地", ocr_lang="zh"),
+            stop_event=runner._stop_event,
+            depth=0,
+            max_depth=10,
+        )
+    assert any('scan_code="Esc"' in s for s in executed)  # 报失败前先退出界面
+    assert StaminaManager(paths=paths).get("game_02").last_run_status == "failed"
 
 
 def test_web_api_stamina_endpoints(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -459,10 +498,13 @@ def test_endfield_migration_and_sync_scripts_and_mcp(
         return {"success": True}
 
     monkeypatch.setattr(mcp_server, "_web_json", _fake_web)
+    started: list[str] = []
+    monkeypatch.setattr(mcp_server, "start_run", lambda target: started.append(target) or {"started": True, "run_id": "r1"})
     sync_res = mcp_server.sync_stamina("game_02", mode="auto")
     assert sync_res["source"] == "script"
     assert sync_res["script_id"] == "endfield_script_stamina_sync"
-    assert ("POST", "/api/scripts/endfield_script_stamina_sync/run") in called_paths
+    assert started == ["endfield_script_stamina_sync"]
+    assert sync_res["run_id"] == "r1" and "ok" not in sync_res
 
     clear_res = mcp_server.run_stamina_clear("starrail", target_id="cultivate_relic_1", dry_run=True)
     assert clear_res == {"success": True}
