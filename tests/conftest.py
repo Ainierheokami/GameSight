@@ -23,5 +23,7 @@ def _logs_in_tmp(tmp_path_factory: pytest.TempPathFactory):
 def _runs_in_tmp(tmp_path, monkeypatch: pytest.MonkeyPatch) -> None:
     real = mcp_artifacts.runs_root
     monkeypatch.setattr(mcp_artifacts, "runs_root", lambda base_dir=None: real(base_dir or tmp_path / "gamesight-runs"))
+    # 有的测试把整个 mcp_artifacts 换成替身，路径判断会退回正式目录，所以这里也要改
+    monkeypatch.setattr(mcp_server, "_runs_root_path", lambda: mcp_artifacts.runs_root())
     monkeypatch.setattr(mcp_server, "_RUN_HISTORY", {})
     monkeypatch.setattr(mcp_server, "_RUN_ORDER", [])
