@@ -14,7 +14,7 @@ import threading
 import time
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Annotated
+from typing import Annotated, Any, Iterable
 from urllib.error import HTTPError, URLError
 from urllib.parse import quote, urlencode
 from urllib.request import Request, ProxyHandler, build_opener
@@ -26,6 +26,7 @@ from mcp.server.fastmcp.utilities.types import Image
 from mcp.types import CallToolResult, TextContent
 from pydantic import Field
 
+from gamesight.core.run_params import declared_params, normalize_params, placeholders, resolve_params, task_script_ids
 from gamesight import __version__, mcp_artifacts, mcp_follow
 from gamesight.core.managed import ManagedPrograms, NotManagedError
 from gamesight.core.script_runner import (
@@ -558,6 +559,12 @@ _STEP_REFERENCE: dict[str, object] = {
         "press_scan_codes(scan_code=Esc)",
         "while_template(path=\"asset://crop_388259\", script_id=\"starrail_script_05\", max_iterations=10)",
     ],
+    "params": (
+        "需要每次运行时再定的值（留多少体力、刷哪里、刷几次），写成脚本参数，不要为它另建脚本或改长期设置。"
+        "create_script / update_script 的 params 里声明：{name, type: integer|number|text|boolean, description, "
+        "default, min, max, choices}，步骤里用 {name} 取值，例如 loop(script_id=\"x\", count={times})；"
+        "没传也没有默认值时当作没写。子脚本里也能用。启动时 start_run(params={name: 值})。"
+    ),
     "tips": [
         "process_name 只能写已添加的游戏或它的启动器；别的程序不能启动、关闭、点击或截图。",
         "优先用 probe_step 试跑单步并看前后变化，不要为试点击创建一堆 tmp 脚本。",
@@ -616,7 +623,17 @@ def _save_script_backup(script: ScriptProfile, *, reason: str) -> str:
     return backup_id
 
 
-def _validate_step_list(steps: list[str], game_id: str = "") -> dict[str, object]:
+def _validate_step_list(
+    steps: list[str], game_id: str = "", params_declared: Iterable[dict[str, Any]] = ()
+) -> dict[str, object]:
+    # 子脚本可以用调用它的脚本声明的参数，所以同游戏其他脚本的声明也算数
+    declared = {str(item.get("name")) for item in params_declared}
+    declared |= {
+        str(item.get("name"))
+        for script in profile_registry.scripts()
+        if script.game_id == game_id
+        for item in (getattr(script, "params", ()) or ())
+    }
     errors: list[dict[str, object]] = []
     warnings: list[dict[str, object]] = []
     game = _game_for_id(game_id)
@@ -629,6 +646,9 @@ def _validate_step_list(steps: list[str], game_id: str = "") -> dict[str, object
             errors.append({"index": index, "step": step, "message": "Invalid step expression"})
             continue
         kind, params = _parse_step_expression(step)
+        for name in placeholders(step):
+            if name not in declared:
+                warnings.append({"index": index, "step": step, "message": f"{{{name}}} 没有在 params 里声明，运行时会原样当文字用"})
         if kind not in _KNOWN_STEP_KINDS:
             errors.append({"index": index, "step": step, "message": f"Unsupported step kind: {kind}"})
             continue
@@ -767,6 +787,7 @@ def update_script(
     expected_revision: str = "",
     name: str = "",
     description: str | None = None,
+    params: list[dict[str, Any]] | None = None,
 ) -> dict[str, object]:
     """Update the ordered steps (and optionally name/description) after validating and backing up the script."""
 
@@ -777,7 +798,8 @@ def update_script(
         raise RuntimeError(
             f"Script revision conflict for {script.id}: expected {expected_revision.strip()}, current {current_revision}"
         )
-    validation = _validate_step_list(list(steps), script.game_id)
+    declared = script.params if params is None else normalize_params(params)
+    validation = _validate_step_list(list(steps), script.game_id, declared)
     if not validation["valid"]:
         raise ValueError(json.dumps(validation, ensure_ascii=False))
     backup_id = _save_script_backup(script, reason="before-update")
@@ -790,6 +812,7 @@ def update_script(
             script.enabled,
             tuple(step.strip() for step in steps),
             script.scope,
+            declared,
         )
     )
     _audit("update_script", script_id=updated.id, backup_id=backup_id, previous_revision=current_revision)
@@ -804,6 +827,7 @@ def create_script(
     steps: list[str],
     description: str = "",
     script_id: str = "",
+    params: list[dict[str, Any]] | None = None,
 ) -> dict[str, object]:
     """Create a new enabled script for a game after validating its steps."""
 
@@ -815,7 +839,8 @@ def create_script(
     clean_id = script_id.strip()
     if clean_id and any(item.id == clean_id for item in profile_registry.scripts()):
         raise ValueError(f"Script id already exists: {clean_id}; use update_script to change it")
-    validation = _validate_step_list(list(steps), game.id)
+    declared = normalize_params(params)
+    validation = _validate_step_list(list(steps), game.id, declared)
     if not validation["valid"]:
         raise ValueError(json.dumps(validation, ensure_ascii=False))
     created = profile_registry.upsert_script(
@@ -827,6 +852,7 @@ def create_script(
             True,
             tuple(step.strip() for step in steps),
             "game",
+            declared,
         )
     )
     _audit("create_script", script_id=created.id, game_id=game.id)
@@ -917,6 +943,7 @@ def rollback_script(script_id: str, backup_id: str) -> dict[str, object]:
             bool(document.get("enabled", script.enabled)),
             tuple(str(step).strip() for step in document["steps"]),
             str(document.get("scope", script.scope)),
+            tuple(document.get("params") or ()),
         )
     )
     _audit("rollback_script", script_id=restored.id, backup_id=clean_backup_id, previous_backup_id=current_backup_id)
@@ -2276,6 +2303,11 @@ def probe_step(
     }
 
 
+def _params_entry(script_ids: list[str]) -> dict[str, object]:
+    declared = declared_params(profile_registry, script_ids)
+    return {"params": declared} if declared else {}
+
+
 def list_runnables() -> dict[str, object]:
     """List runnable scripts and tasks with ids, names, enabled flags, and step counts."""
     profile_registry.ensure_defaults()
@@ -2289,6 +2321,7 @@ def list_runnables() -> dict[str, object]:
             "enabled": item.enabled,
             "scope": item.scope,
             "step_count": len(item.steps),
+            **_params_entry([item.id]),
         }
         for item in profile_registry.scripts()
     ]
@@ -2302,6 +2335,7 @@ def list_runnables() -> dict[str, object]:
             "enabled": item.enabled,
             "scope": item.scope,
             "script_ids": list(item.scripts),
+            **_params_entry(task_script_ids(item)),
         }
         for item in profile_registry.tasks()
     ]
@@ -2323,6 +2357,7 @@ def list_runnables() -> dict[str, object]:
         "note": (
             "start_run 只接受 scripts[]/tasks[] 中出现的 id；game_id 仅表示脚本绑定的游戏，不能作为 start_run 的目标。"
             "游戏没开时用 launch_game(game_id) 启动。"
+            "带 params 的可以在 start_run 时传值，只对那一次运行有效，不用改脚本或长期设置。"
         ),
         "games": games,
         "scripts": scripts,
@@ -2336,6 +2371,7 @@ def start_run(
         Field(description="Exact scripts[].id or tasks[].id returned by list_runnables (for example starrail_task_01)."),
     ],
     from_script: str = "",
+    params: dict[str, Any] | None = None,
 ) -> dict[str, object]:
     """Start a script or task by id; fails when another execution is already active.
 
@@ -2371,13 +2407,17 @@ def start_run(
             raise ValueError(f"from_script 只能填任务里的脚本 id：{', '.join(members) or '（这个目标不是任务）'}")
 
     kind = "script" if script is not None else "task"
+    params = dict(params or {})
+    resolve_params(
+        declared_params(profile_registry, [target_id] if script is not None else task_script_ids(task, from_script)), params
+    )
     run_id = _new_run_id(target_id)
     if backend == "web":
         log_since_id = _web_log_cursor()
     else:
         recent = log_service.list(limit=1)
         log_since_id = recent[-1].id if recent else 0
-    _audit("start_run", run_id=run_id, target_id=target_id, kind=kind)
+    _audit("start_run", run_id=run_id, target_id=target_id, kind=kind, params=params)
     _remember_run(
         run_id,
         {
@@ -2395,11 +2435,11 @@ def start_run(
         try:
             encoded_target = quote(target_id, safe="")
             if script is not None:
-                _web_json("POST", f"/api/scripts/{encoded_target}/run")
+                _web_json("POST", f"/api/scripts/{encoded_target}/run", {"params": params})
                 extra = {"step_count": len(script.steps)}
             else:
                 resume = f"?{urlencode({'from_script': from_script})}" if from_script else ""
-                _web_json("POST", f"/api/tasks/{encoded_target}/run{resume}")
+                _web_json("POST", f"/api/tasks/{encoded_target}/run{resume}", {"params": params})
                 extra = {"script_count": len(task.scripts)}
         except Exception:
             _RUN_HISTORY.pop(run_id, None)
@@ -2407,11 +2447,13 @@ def start_run(
                 _RUN_ORDER.remove(run_id)
             raise
     elif script is not None:
-        threading.Thread(target=script_runner.run_script, args=(script,), name=f"mcp-run-{target_id}", daemon=True).start()
+        threading.Thread(
+            target=script_runner.run_script, args=(script,), kwargs={"params": params}, name=f"mcp-run-{target_id}", daemon=True
+        ).start()
         extra = {"step_count": len(script.steps)}
     else:
         mapping = {item.id: item for item in profile_registry.scripts()}
-        options = {"from_script": from_script} if from_script else {}
+        options = {"from_script": from_script, "params": params}
         threading.Thread(
             target=script_runner.run_task, args=(task, mapping), kwargs=options, name=f"mcp-run-{target_id}", daemon=True
         ).start()
@@ -2422,6 +2464,7 @@ def start_run(
         "kind": kind,
         "target_id": target_id,
         "name": profile.name,
+        **({"params": params} if params else {}),
         "state": "submitted",
         "execution_backend": backend,
         **extra,
@@ -2638,10 +2681,12 @@ def _rescue_hint(meta: dict[str, object], status: ExecutionStatus, scripts: list
     if status.stuck_at:
         hint["stuck_at"] = status.stuck_at
     failed = next((str(item.get("script_id")) for item in reversed(scripts) if item.get("outcome") == "failed"), "")
-    args = {"target_id": meta["target_id"]}
+    args: dict[str, object] = {"target_id": meta["target_id"]}
     if meta.get("kind") == "task" and failed:
         args["from_script"] = failed
-    hint["resume"] = {"tool": "start_run", "args": args}
+    if status.params:
+        args["params"] = dict(status.params)
+    hint["resume"] = meta.get("resume") or {"tool": "start_run", "args": args}
     hint["next"] = (
         "看 stuck_at 和截图判断卡在哪。画面能处理的，用 probe_step 一步步退回正常画面"
         "（先试 ensure_screen(screen=\"world\")），再按 resume 从中断处接着跑；"
@@ -2746,7 +2791,7 @@ def _jpeg_content(data: bytes) -> object:
 
 @mcp.tool(
     name="list_runnables",
-    description="列出所有游戏、脚本和任务（id、名称、步骤数、是否启用）。start_run / inspect_script 等用的 id 都从这里拿。",
+    description="列出所有游戏、脚本和任务（id、名称、步骤数、是否启用、可调参数 params）。start_run / inspect_script 等用的 id 都从这里拿。",
 )
 async def _mcp_list_runnables() -> dict[str, object]:
     return await anyio.to_thread.run_sync(list_runnables)
@@ -2785,6 +2830,7 @@ async def _mcp_validate_script(
     description=(
         "用新的步骤列表整体替换一个脚本的步骤（可同时改 name / description）。先校验，校验不过不写；"
         "写之前自动备份，可用 rollback_script 回滚。expected_revision 填 inspect_script 拿到的 revision 防止覆盖别人的改动。"
+        "params 声明启动时可调的参数（写法见 step_reference），不传就保持原样。"
     ),
 )
 async def _mcp_update_script(
@@ -2793,9 +2839,10 @@ async def _mcp_update_script(
     expected_revision: str = "",
     name: str = "",
     description: str | None = None,
+    params: list[dict[str, Any]] | None = None,
 ) -> dict[str, object]:
     return await anyio.to_thread.run_sync(
-        lambda: update_script(script_id, steps, expected_revision, name, description)
+        lambda: update_script(script_id, steps, expected_revision, name, description, params)
     )
 
 
@@ -2809,8 +2856,9 @@ async def _mcp_create_script(
     steps: list[str],
     description: str = "",
     script_id: str = "",
+    params: list[dict[str, Any]] | None = None,
 ) -> dict[str, object]:
-    return await anyio.to_thread.run_sync(lambda: create_script(game_id, name, steps, description, script_id))
+    return await anyio.to_thread.run_sync(lambda: create_script(game_id, name, steps, description, script_id, params))
 
 
 @mcp.tool(
@@ -3243,8 +3291,12 @@ async def _mcp_start_run(
         str,
         Field(description="只对任务有效：从任务里的这个脚本开始跑，前面的不再执行。中断处理好后接着跑时填，按结果里的 resume.args 来。"),
     ] = "",
+    params: Annotated[
+        dict[str, Any] | None,
+        Field(description="这个脚本或任务在 list_runnables 里列出的 params 取值，{参数名: 值}，只对这一次运行有效；不填的用默认。用户说这次留多少、刷哪里时填这里。"),
+    ] = None,
 ) -> dict[str, object]:
-    return await anyio.to_thread.run_sync(lambda: start_run(target_id, from_script))
+    return await anyio.to_thread.run_sync(lambda: start_run(target_id, from_script, params))
 
 
 @mcp.tool(name="stop_run", description="停止正在执行的脚本或任务，游戏不会关；要退出游戏用 close_game。")
@@ -3609,18 +3661,12 @@ async def _mcp_configure_stamina(
     )
 
 
-_STAMINA_SYNC_SCRIPTS = {
-    "starrail": "starrail_script_stamina_sync",
-    "game_02": "endfield_script_stamina_sync",
-}
-
-
 def sync_stamina(game_id: str, mode: str = "auto") -> dict[str, object]:
-    """同步并锁相校准指定游戏（starrail / game_02）体力读数。
+    """同步并锁相校准指定游戏的体力读数。
 
     mode:
     - "capture": 仅从当前已捕获画面做一次 OCR 校准
-    - "script": 启动对应游戏的体力同步脚本（不消耗体力，星铁会弹详情锁秒级相位）
+    - "script": 启动游戏档案里配置的体力同步脚本（不消耗体力）
     - "auto": 优先尝试 OCR 现帧，无捕获帧或识别失败时提示/回退触发 sync 脚本
     """
     clean_gid = (game_id or "").strip()
@@ -3630,6 +3676,7 @@ def sync_stamina(game_id: str, mode: str = "auto") -> dict[str, object]:
     if clean_mode not in {"auto", "capture", "script"}:
         raise ValueError("mode 仅支持 auto / capture / script")
 
+    sync_script_id = getattr(_game_for_id(clean_gid), "stamina_sync_script", "")
     if _capture_backend() == "web":
         if clean_mode in {"auto", "capture"}:
             try:
@@ -3639,12 +3686,10 @@ def sync_stamina(game_id: str, mode: str = "auto") -> dict[str, object]:
             except Exception as err:
                 if clean_mode == "capture":
                     raise
-                sync_script_id = _STAMINA_SYNC_SCRIPTS.get(clean_gid, "")
                 if not sync_script_id:
-                    raise RuntimeError(f"OCR 现帧校准失败且游戏 {clean_gid} 暂未配备同步脚本: {err}") from err
-        sync_script_id = _STAMINA_SYNC_SCRIPTS.get(clean_gid, "")
+                    raise RuntimeError(f"OCR 现帧校准失败，游戏 {clean_gid} 的档案里也没有设体力同步脚本: {err}") from err
         if not sync_script_id:
-            raise ValueError(f"游戏 {clean_gid} 暂未配置专属体力同步脚本")
+            raise ValueError(f"游戏 {clean_gid} 的档案里没有设体力同步脚本")
         run_res = start_run(sync_script_id)
         _audit("sync_stamina", game_id=clean_gid, mode="script", script_id=sync_script_id)
         return {
@@ -3666,9 +3711,11 @@ def run_stamina_clear(
         raise ValueError("game_id 不能为空")
     if _capture_backend() != "web":
         raise RuntimeError("当前未连接到 GameSight WebUI 服务 (http://127.0.0.1:8787)，无法触发清体力执行。")
+    if reserve_stamina is not None and reserve_stamina < 0:
+        raise ValueError("reserve_stamina 不能小于 0")
     payload: dict[str, object] = {"target_id": (target_id or "").strip(), "dry_run": bool(dry_run)}
     if reserve_stamina is not None:
-        payload["reserve_stamina"] = max(0, int(reserve_stamina))
+        payload["reserve_stamina"] = int(reserve_stamina)
     previous = _backend_status("web")
     log_since_id = _web_log_cursor()
     queued_at = time.time()
@@ -3689,6 +3736,10 @@ def run_stamina_clear(
             "log_since_id": log_since_id,
             "backend": "web",
             "result": None,
+            # 只刷一个副本时跑的是临时脚本，start_run 找不到它，要用同样的参数重新触发
+            "resume": (
+                {"tool": "run_stamina_clear", "args": {"game_id": clean_gid, **payload}} if run["kind"] == "script" else None
+            ),
         },
     )
     return {
@@ -3704,7 +3755,7 @@ def run_stamina_clear(
 
 @mcp.tool(
     name="sync_stamina",
-    description="同步并校准星铁(starrail)或终末地(game_02)实时体力与回复相位（不消耗体力）。支持 mode=auto|capture|script，星铁同步脚本会自动打开开拓力弹窗抓取秒级倒计时并锁相。",
+    description="读取并校准一个游戏的实时体力与回复时间（不消耗体力）。mode=auto|capture|script：capture 只读当前画面，script 跑游戏档案里配置的同步脚本，auto 先读画面、读不到再跑脚本。",
 )
 async def _mcp_sync_stamina(game_id: str, mode: str = "auto") -> dict[str, object]:
     return await anyio.to_thread.run_sync(lambda: sync_stamina(game_id=game_id, mode=mode))
@@ -3713,10 +3764,10 @@ async def _mcp_sync_stamina(game_id: str, mode: str = "auto") -> dict[str, objec
 @mcp.tool(
     name="run_stamina_clear",
     description=(
-        "给星铁(starrail)或终末地(game_02)清体力，立即返回 run_id，之后用 get_run_result 等结果。"
+        "给一个游戏清体力的快捷方式，立即返回 run_id，之后用 get_run_result 等结果。"
         "不填 target_id 时跑该游戏绑定的整套每日任务（steps 列出包含哪些，通常已含每日活跃，不用另外再跑）；"
         "填 target_id 只刷那一个副本。reserve_stamina 是这一次要留下的体力，不改长期设置；"
-        "dry_run=true 只规划，不进战不扣体力。"
+        "dry_run=true 只规划，不进战不扣体力。既要限定副本又要跑整套任务时，用 start_run 启动任务并传 params。"
     ),
 )
 async def _mcp_run_stamina_clear(

@@ -54,7 +54,6 @@ def clear(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
         )
         runner = ScriptRunner(profile_registry=registry)
         runner._programs = None
-        runner._run_stamina_reserve = reserve
         marks: list[str] = []
         original = runner.execute_step
 
@@ -69,10 +68,12 @@ def clear(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
         monkeypatch.setattr(runner, "execute_step", execute)
         monkeypatch.setattr(runner, "_capture_error_snapshot", lambda: None)
         params = {"calibrate": "false", "open_survival": "false", "target_id": "protocol_exp", "on_failure": on_failure}
+        if reserve is not None:
+            params["reserve"] = str(reserve)
         error = None
         try:
             runner._execute_smart_clear_stamina(
-                params, game=SimpleNamespace(id="game_02"), stop_event=runner._stop_event, depth=0, max_depth=10
+                params, game=SimpleNamespace(id="game_02", stamina_exit_script="endfield_helper_leave_stage"), stop_event=runner._stop_event, depth=0, max_depth=10
             )
         except SkipScriptException as skipped:
             error = skipped.reason

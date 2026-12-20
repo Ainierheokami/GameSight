@@ -31,8 +31,21 @@ type Game = {
   virtual_display?: boolean;
   launch_script?: string;
   launcher_process?: string;
+  stamina_sync_script?: string;
+  stamina_exit_script?: string;
+};
+type ScriptParam = {
+  name: string;
+  type: "integer" | "number" | "text" | "boolean";
+  description?: string;
+  default?: string | number | boolean;
+  min?: number | string;
+  max?: number | string;
+  choices?: Record<string, string> | string[];
+  choices_from?: string;
 };
 type ApiScript = {
+  params?: ScriptParam[];
   id: string;
   game_id: string;
   name: string;
@@ -430,6 +443,8 @@ const blankGame = (): Game => ({
   virtual_display: false,
   launch_script: "",
   launcher_process: "",
+  stamina_sync_script: "",
+  stamina_exit_script: "",
 });
 
 const blankScript = (): Script => ({
@@ -920,7 +935,9 @@ const encodeStep = (step: Step): string => {
   return `${step.kind}(${args.join(", ")})`;
 };
 const fromApiScript = (script: ApiScript): Script => ({ ...script, scope: script.scope || "game", steps: (script.steps || []).map(decodeStep) });
-const toApiScript = (script: Script): ApiScript => ({ ...script, steps: script.steps.map(encodeStep) });
+const toApiScript = (script: Script): ApiScript => ({ ...script, params: script.params ?? [], steps: script.steps.map(encodeStep) });
+const paramChoices = (choices: ScriptParam["choices"]): [string, string][] =>
+  Array.isArray(choices) ? choices.map((c) => [c, c]) : Object.entries(choices ?? {});
 
 const formatKeyboardChord = (e: React.KeyboardEvent): string | null | "clear" => {
   if ((e.key === "Backspace" || e.key === "Delete") && !e.ctrlKey && !e.altKey && !e.shiftKey && !e.metaKey) {
@@ -2457,6 +2474,13 @@ export default function App() {
   const [logSearch, setLogSearch] = useState<string>("");
   const [autoScrollLogs, setAutoScrollLogs] = useState<boolean>(true);
   const [cropModalOpen, setCropModalOpen] = useState<boolean>(false);
+  const [runRequest, setRunRequest] = useState<{
+    kind: "scripts" | "tasks";
+    id: string;
+    name: string;
+    params: ScriptParam[];
+    values: Record<string, string>;
+  } | null>(null);
   const [cropImageUrl, setCropImageUrl] = useState<string>("");
   const [cropTargetGameId, setCropTargetGameId] = useState<string>("");
   const [cropStepIndex, setCropStepIndex] = useState<number | null>(null);
@@ -3766,31 +3790,43 @@ export default function App() {
     }
   };
 
-  const runSingleScript = async (scriptId: string, scriptName: string) => {
+  const startRunnable = async (kind: "scripts" | "tasks", id: string, name: string, values: Record<string, string> = {}) => {
+    const label = kind === "scripts" ? "脚本" : "任务";
+    const params = Object.fromEntries(Object.entries(values).filter(([, value]) => value.trim() !== ""));
     try {
-      setNote(`正在执行脚本「${scriptName}」...`);
-      const res = await api<{ success: boolean; name: string; step_count: number }>(
-        `/api/scripts/${encodeURIComponent(scriptId)}/run`,
-        { method: "POST" }
-      );
-      setNote(`脚本「${res.name}」已执行完毕（包含 ${res.step_count} 个动作）。`);
-    } catch {
-      setNote(`执行脚本「${scriptName}」失败，请检查服务状态。`);
+      const res = await api<{ name: string }>(`/api/${kind}/${encodeURIComponent(id)}/run`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ params }),
+      });
+      setRunRequest(null);
+      setNote(`${label}「${res.name}」已开始执行，进度看日志。`);
+    } catch (err: any) {
+      setNote(`启动${label}「${name}」失败: ${err?.message || "请检查服务状态"}`);
+      showToast(`启动${label}失败`, "error", err?.message);
     }
   };
 
-  const runTaskPipeline = async (taskId: string, taskName: string) => {
+  // 有可调参数的先弹窗问这次的值，没有的直接跑
+  const askAndRun = async (kind: "scripts" | "tasks", id: string, name: string) => {
     try {
-      setNote(`正在执行任务流水线「${taskName}」...`);
-      const res = await api<{ success: boolean; name: string; script_count: number }>(
-        `/api/tasks/${encodeURIComponent(taskId)}/run`,
-        { method: "POST" }
-      );
-      setNote(`任务流水线「${res.name}」已触发执行（共包含 ${res.script_count} 个脚本）。`);
-    } catch {
-      setNote(`执行任务流水线「${taskName}」失败，请检查服务状态。`);
+      const { params } = await api<{ params: ScriptParam[] }>(`/api/${kind}/${encodeURIComponent(id)}/params`);
+      if (params.length) {
+        setRunRequest({ kind, id, name, params, values: {} });
+        return;
+      }
+    } catch (err: any) {
+      showToast("读取运行参数失败", "error", err?.message);
+      return;
     }
+    await startRunnable(kind, id, name);
   };
+  const runSingleScript = (scriptId: string, scriptName: string) => askAndRun("scripts", scriptId, scriptName);
+  const runTaskPipeline = (taskId: string, taskName: string) => askAndRun("tasks", taskId, taskName);
+
+  const scriptParams = script.params ?? [];
+  const updateParam = (index: number, patch: Partial<ScriptParam>) =>
+    setScript({ ...script, params: scriptParams.map((p, i) => (i === index ? { ...p, ...patch } : p)) });
 
   const normalizedPipeline = task.scripts.map(normalizePipelineItem);
   const enabledPipelineCount = normalizedPipeline.filter((item) => item.enabled).length;
@@ -4457,6 +4493,26 @@ export default function App() {
                     placeholder="例如 games.exe；关闭游戏时一起关掉，留空不管"
                   />
                 </label>
+                {(
+                  [
+                    ["stamina_sync_script", "体力同步脚本", "只读一次体力、不消耗；同步体力时跑它"],
+                    ["stamina_exit_script", "清体力中断后脚本", "清体力打到一半失败时跑它，用来退出副本"],
+                  ] as const
+                ).map(([key, label, hint]) => (
+                  <label key={key}>
+                    {label}
+                    <select value={game[key] ?? ""} onChange={(e) => setGame({ ...game, [key]: e.target.value })} title={hint}>
+                      <option value="">不用</option>
+                      {scripts
+                        .filter((s) => s.game_id === game.id)
+                        .map((s) => (
+                          <option key={s.id} value={s.id}>
+                            {s.name} ({s.id})
+                          </option>
+                        ))}
+                    </select>
+                  </label>
+                ))}
                 <label>
                   锁定窗口大小
                   <input
@@ -6153,6 +6209,80 @@ export default function App() {
                   placeholder="描述此脚本负责的独立自动化原子行为..."
                 />
               </label>
+              <div className="script-params">
+                <div className="script-params-head">
+                  <div>
+                    <h3>运行参数</h3>
+                    <small>每次启动时可以临时改的值，步骤里用 {"{参数名}"} 取用。不填就用默认值。</small>
+                  </div>
+                  <button
+                    type="button"
+                    className="secondary"
+                    onClick={() => setScript({ ...script, params: [...scriptParams, { name: "", type: "text" }] })}
+                  >
+                    添加参数
+                  </button>
+                </div>
+                {scriptParams.map((param, index) => {
+                  const numeric = param.type === "integer" || param.type === "number";
+                  return (
+                    <div className="script-param-row" key={index}>
+                      <input
+                        aria-label="参数名"
+                        value={param.name}
+                        onChange={(e) => updateParam(index, { name: e.target.value })}
+                        placeholder="参数名，如 times"
+                      />
+                      <select
+                        aria-label="参数类型"
+                        value={param.type}
+                        onChange={(e) =>
+                          updateParam(index, { type: e.target.value as ScriptParam["type"], min: undefined, max: undefined, default: undefined })
+                        }
+                      >
+                        <option value="integer">整数</option>
+                        <option value="number">小数</option>
+                        <option value="text">文字</option>
+                        <option value="boolean">是 / 否</option>
+                      </select>
+                      <input
+                        aria-label="参数说明"
+                        className="script-param-desc"
+                        value={param.description ?? ""}
+                        onChange={(e) => updateParam(index, { description: e.target.value })}
+                        placeholder="说明，agent 靠它判断什么时候填"
+                      />
+                      <input
+                        aria-label="默认值"
+                        value={param.default === undefined ? "" : String(param.default)}
+                        onChange={(e) => updateParam(index, { default: e.target.value })}
+                        placeholder="默认值"
+                      />
+                      <input
+                        aria-label="最小值"
+                        disabled={!numeric}
+                        value={param.min ?? ""}
+                        onChange={(e) => updateParam(index, { min: e.target.value })}
+                        placeholder="最小"
+                      />
+                      <input
+                        aria-label="最大值"
+                        disabled={!numeric}
+                        value={param.max ?? ""}
+                        onChange={(e) => updateParam(index, { max: e.target.value })}
+                        placeholder="最大"
+                      />
+                      <button
+                        type="button"
+                        className="secondary"
+                        onClick={() => setScript({ ...script, params: scriptParams.filter((_, i) => i !== index) })}
+                      >
+                        删除
+                      </button>
+                    </div>
+                  );
+                })}
+              </div>
               <div className="steps">
                 <div className="steps-toolbar">
                   <div className="steps-heading">
@@ -8471,7 +8601,65 @@ export default function App() {
             </section>
           </div>
         )}
-        {showErrorModal && (
+        {runRequest && (
+        <div className="test-modal-backdrop" role="presentation" onMouseDown={(e) => { if (e.target === e.currentTarget) setRunRequest(null); }}>
+          <section className="test-modal run-params-modal" role="dialog" aria-modal="true" aria-label={`运行 ${runRequest.name}`}>
+            <header className="test-modal-header">
+              <div>
+                <small>只对这一次运行有效</small>
+                <h2>运行「{runRequest.name}」</h2>
+              </div>
+            </header>
+            <form
+              onSubmit={(e) => {
+                e.preventDefault();
+                void startRunnable(runRequest.kind, runRequest.id, runRequest.name, runRequest.values);
+              }}
+            >
+              <div className="run-params-fields">
+                {runRequest.params.map((param) => {
+                  const options: [string, string][] =
+                    param.type === "boolean" ? [["true", "是"], ["false", "否"]] : paramChoices(param.choices);
+                  const value = runRequest.values[param.name] ?? "";
+                  const fallback = param.default === undefined ? "不指定" : `默认 ${param.default}`;
+                  const change = (next: string) =>
+                    setRunRequest({ ...runRequest, values: { ...runRequest.values, [param.name]: next } });
+                  return (
+                    <label key={param.name}>
+                      {param.description || param.name}
+                      {options.length ? (
+                        <select value={value} onChange={(e) => change(e.target.value)}>
+                          <option value="">{fallback}</option>
+                          {options.map(([id, text]) => (
+                            <option key={id} value={id}>
+                              {text}
+                            </option>
+                          ))}
+                        </select>
+                      ) : (
+                        <input
+                          type={param.type === "text" ? "text" : "number"}
+                          step={param.type === "number" ? "any" : undefined}
+                          min={param.min}
+                          max={param.max}
+                          value={value}
+                          onChange={(e) => change(e.target.value)}
+                          placeholder={fallback}
+                        />
+                      )}
+                    </label>
+                  );
+                })}
+              </div>
+              <footer className="test-modal-footer">
+                <button type="button" className="secondary" onClick={() => setRunRequest(null)}>取消</button>
+                <button type="submit" className="primary">开始运行</button>
+              </footer>
+            </form>
+          </section>
+        </div>
+      )}
+      {showErrorModal && (
           <div className="error-modal-backdrop" role="presentation" onMouseDown={(e) => { if (e.target === e.currentTarget) setShowErrorModal(false); }}>
             <section className="error-modal" role="dialog" aria-modal="true">
               <header className="error-modal-header">

@@ -7,5 +7,7 @@
   "ocr_lang": "",
   "launch_script": "endfield_script_launch_login",
   "launcher_process": "games.exe",
+  "stamina_sync_script": "endfield_script_stamina_sync",
+  "stamina_exit_script": "endfield_helper_leave_stage",
   "archived": false
 }

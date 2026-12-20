@@ -9,6 +9,7 @@ from pathlib import Path
 import shutil
 from typing import Any
 
+from gamesight.core.run_params import normalize_params
 from gamesight.storage import AppPaths, SCHEMA_VERSION, app_paths, parse_resolution, read_json, safe_id, write_json
 
 
@@ -39,6 +40,11 @@ def _normalize_size(value: str, label: str) -> str:
     return f"{size[0]}x{size[1]}"
 
 
+def _read_params(item: dict[str, Any]) -> tuple[dict[str, Any], ...]:
+    raw = item.get("params")
+    return tuple(p for p in raw if isinstance(p, dict) and p.get("name")) if isinstance(raw, list) else ()
+
+
 @dataclass(frozen=True, slots=True)
 class GameProfile:
     id: str
@@ -61,6 +67,10 @@ class GameProfile:
     launch_script: str = ""
     # 为打开游戏而开的启动器进程名（写进 game.json）；关游戏时一起关
     launcher_process: str = ""
+    # 读一次体力、不消耗的脚本（写进 game.json）；同步体力时跑它
+    stamina_sync_script: str = ""
+    # 清体力打到一半中断时跑的脚本（写进 game.json），用来退出副本
+    stamina_exit_script: str = ""
 
     def json(self) -> dict[str, object]:
         return asdict(self)
@@ -77,9 +87,14 @@ class ScriptProfile:
     enabled: bool = True
     steps: tuple[str, ...] = ()
     scope: str = "game"
+    # 启动时可以调的参数，步骤里用 {参数名} 取值；格式见 core/run_params.py
+    params: tuple[dict[str, Any], ...] = ()
 
     def json(self) -> dict[str, object]:
-        return {**asdict(self), "steps": list(self.steps)}
+        document = {**asdict(self), "steps": list(self.steps), "params": list(self.params)}
+        if not self.params:
+            del document["params"]
+        return document
 
 
 @dataclass(frozen=True, slots=True)
@@ -164,6 +179,8 @@ class ProfileRegistry:
                     bool(local.get("virtual_display", False)),
                     str(item.get("launch_script", "") or ""),
                     str(item.get("launcher_process", "") or ""),
+                    str(item.get("stamina_sync_script", "") or ""),
+                    str(item.get("stamina_exit_script", "") or ""),
                 )
             )
         return result
@@ -181,6 +198,7 @@ class ProfileRegistry:
                     enabled=bool(item.get("enabled", True)) and (item.get("scope", "game") == "global" or item.get("game_id", "") in game_ids),
                     steps=tuple(item.get("steps", [])),
                     scope=str(item.get("scope", "game")),
+                    params=_read_params(item),
                 )
                 for item in raw_scripts
             ]
@@ -190,6 +208,7 @@ class ProfileRegistry:
                     **item,
                     "scope": item.get("scope", "game"),
                     "steps": tuple(item.get("steps", [])),
+                    "params": _read_params(item),
                 }
             )
             for item in self._read(self.scripts_path, "scripts")
@@ -356,6 +375,8 @@ class ProfileRegistry:
             bool(profile.virtual_display),
             (profile.launch_script or "").strip(),
             Path((profile.launcher_process or "").strip()).name.lower(),
+            (profile.stamina_sync_script or "").strip(),
+            (profile.stamina_exit_script or "").strip(),
         )
         if not self._legacy_mode:
             write_json(
@@ -369,6 +390,8 @@ class ProfileRegistry:
                     "ocr_lang": normalized.ocr_lang,
                     "launch_script": normalized.launch_script,
                     "launcher_process": normalized.launcher_process,
+                    "stamina_sync_script": normalized.stamina_sync_script,
+                    "stamina_exit_script": normalized.stamina_exit_script,
                     "archived": False,
                 },
             )
@@ -388,6 +411,8 @@ class ProfileRegistry:
                 normalized.virtual_display,
                 normalized.launch_script,
                 normalized.launcher_process,
+                normalized.stamina_sync_script,
+                normalized.stamina_exit_script,
             )
         games = {item.id: item for item in self.games()}
         games[normalized.id] = normalized
@@ -436,6 +461,7 @@ class ProfileRegistry:
             profile.enabled,
             tuple(step.strip() for step in profile.steps if step.strip()),
             scope,
+            normalize_params(profile.params),
         )
         if not self._legacy_mode:
             write_json(

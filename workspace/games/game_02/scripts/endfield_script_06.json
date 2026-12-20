@@ -6,7 +6,21 @@
   "description": "打开行动手册-索引 -> OCR识别理智并锁定回复相位 -> 按选定去向（经验/折金票/武器材料等）智能执行并回写消耗",
   "enabled": true,
   "steps": [
-    "smart_clear_stamina(on_failure=\"skip_script\")"
+    "smart_clear_stamina(target_id=\"{target_id}\", reserve=\"{reserve_stamina}\", on_failure=\"skip_script\")"
   ],
-  "scope": "game"
+  "scope": "game",
+  "params": [
+    {
+      "name": "reserve_stamina",
+      "type": "integer",
+      "description": "这次至少留下多少理智不用；不填按网页里的设置",
+      "min": 0
+    },
+    {
+      "name": "target_id",
+      "type": "text",
+      "description": "这次把理智花在哪里；不填按网页里选中的去向",
+      "choices_from": "stamina_targets"
+    }
+  ]
 }

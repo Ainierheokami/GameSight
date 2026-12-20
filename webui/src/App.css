@@ -4978,3 +4978,18 @@ body.is-marquee-active * {
   height: auto;
   display: block;
 }
+
+/* 脚本运行参数：编辑行与运行弹窗 */
+.script-params { display: grid; gap: 8px; }
+.script-params-head { display: flex; justify-content: space-between; align-items: center; gap: 12px; }
+.script-params-head h3 { margin: 0; font-size: 14px; }
+.script-params-head small { opacity: 0.7; }
+.script-param-row { display: grid; grid-template-columns: 1.2fr 0.8fr 2.4fr 1fr 0.7fr 0.7fr auto; gap: 6px; align-items: center; }
+.script-param-row input, .script-param-row select { min-width: 0; width: 100%; }
+.run-params-modal { width: min(520px, 94vw); }
+.run-params-fields { display: grid; gap: 14px; padding: 16px 20px; }
+.run-params-fields label { display: grid; gap: 6px; }
+@media (max-width: 760px) {
+  .script-param-row { grid-template-columns: 1fr 1fr; }
+  .script-param-desc { grid-column: 1 / -1; }
+}

@@ -15,6 +15,7 @@ from typing import Any
 if sys.platform == "win32":
     from ctypes import wintypes
 
+from gamesight.core.run_params import declared_params, fill_params, resolve_params, task_script_ids
 from gamesight.core.logging_service import log_service
 from gamesight.core.overlay import LogOverlay
 from gamesight.input.contracts import InputController
@@ -144,6 +145,8 @@ class ExecutionStatus:
     script_outcomes: list[dict[str, Any]] = field(default_factory=list)
     # 中断时停在哪个画面：{"screen": 认出的画面名, "seen_text": [画面上的文字]}
     stuck_at: dict[str, Any] | None = None
+    # 启动时传的参数，只对这一次运行有效
+    params: dict[str, Any] = field(default_factory=dict)
 
     def json(self) -> dict[str, Any]:
         return {
@@ -165,6 +168,7 @@ class ExecutionStatus:
             "captured_hwnd": self.captured_hwnd,
             "captured_process": self.captured_process,
             "error_screenshot": self.error_screenshot,
+            "params": dict(self.params),
             "snap_back": self.snap_back,
             "virtual_display": self.virtual_display,
             "script_outcomes": [dict(item) for item in self.script_outcomes],
@@ -813,8 +817,8 @@ class ScriptRunner:
         self._stamina_run: dict[str, Any] | None = None
         # 正在按画面规则处理弹窗或退回，期间的找字失败不再触发同一套处理
         self._handling_screen = False
-        # 只对本次运行有效的体力留存值
-        self._run_stamina_reserve: int | None = None
+        # 本次运行里脚本参数的取值，步骤里的 {参数名} 换成它
+        self._run_params: dict[str, str] = {}
         # 虚拟屏测试模式：执行输入动作后自动解除锁鼠并归还焦点与鼠标位置到工作窗口
         self._snap_back: bool = False
         self._virtual_display: bool = False
@@ -2040,9 +2044,9 @@ class ScriptRunner:
         cfg = manager.get(game_id)
         if raw_reserve:
             cfg.reserve_stamina = max(0, int(raw_reserve))
-        elif self._run_stamina_reserve is not None:
-            cfg.reserve_stamina = self._run_stamina_reserve
 
+        if target_override and all(option.id != target_override for option in cfg.target_options):
+            raise ValueError(f"游戏 {game_id} 没有体力去向 {target_override}，可选：{'、'.join(o.id for o in cfg.target_options)}")
         target = cfg.current_target(target_override)
         if target is None:
             reason = f"游戏 {game_id} 尚未配置任何体力去向选项"
@@ -2228,9 +2232,10 @@ class ScriptRunner:
             summary = f"领到 {claimed} 场奖励后中断：{failure}"
             manager.record_run_result(game_id, status="failed", summary=summary)
             detail = {"game_id": game_id, "target": target.id, "error_screenshot": self._capture_error_snapshot()}
-            if game_id == "game_02" and self._has_script("endfield_helper_leave_stage"):
+            exit_script = str(getattr(game, "stamina_exit_script", "") or "")
+            if exit_script and self._has_script(exit_script):
                 try:
-                    _run_named_script("endfield_helper_leave_stage")
+                    _run_named_script(exit_script)
                 except (SkipScriptException, RuntimeError, TimeoutError) as error:
                     log_service.warn("SCRIPT", f"没能退出副本：{getattr(error, 'reason', '') or error}")
             return self._handle_step_failure(on_failure, summary, detail)
@@ -2411,6 +2416,7 @@ class ScriptRunner:
             return False
 
         kind, params = _parse_step_expression(step_expr)
+        params = fill_params(params, self._run_params)
         if self._programs is not None:
             check_step_programs(self._programs, kind, params)
         if game is not None:
@@ -3403,6 +3409,8 @@ class ScriptRunner:
         work_pos: tuple[int, int] | None = None
         if use_snap_back and kind in _INPUT_STEP_KINDS:
             work_hwnd, work_pos = self._capture_work_focus(resolved_game)
+        # 单步试跑没有「这次的值」，用同一个游戏的脚本声明的默认值
+        self._run_params = self._start_params([s.id for s in self._same_game_scripts(resolved_game)] if "{" in step_expr else [], None)
         log_service.info("SCRIPT", f"🛠️ 运行本步动作: {step_expr}")
         try:
             return self.execute_step(step_expr, game=resolved_game, stop_event=evt, depth=0)
@@ -3417,6 +3425,15 @@ class ScriptRunner:
         finally:
             if use_snap_back and kind in _INPUT_STEP_KINDS:
                 self._restore_work_focus(work_hwnd, work_pos)
+
+    def _same_game_scripts(self, game: Any | None) -> list[Any]:
+        game_id = str(getattr(game, "id", "") or "")
+        return [s for s in (self._profile_registry.scripts() if self._profile_registry else []) if s.game_id == game_id]
+
+    def _start_params(self, script_ids: list[str], given: dict[str, Any] | None) -> dict[str, str]:
+        if not script_ids or not self._profile_registry:
+            return {}
+        return resolve_params(declared_params(self._profile_registry, script_ids), given)
 
     def _record_outcome(
         self,
@@ -3449,10 +3466,11 @@ class ScriptRunner:
         parent_task: TaskProfile | None = None,
         *,
         snap_back: bool | None = None,
-        stamina_reserve: int | None = None,
+        params: dict[str, Any] | None = None,
     ) -> bool:
+        """params：脚本声明过的参数这次取什么值，只对这次运行有效。"""
         if parent_task is None:
-            self._run_stamina_reserve = stamina_reserve
+            self._run_params = self._start_params([script.id], params)
         resolved_game = _resolve_game_for_script(script, game, self._profile_registry)
         game_desc = f" (所属游戏: {resolved_game.name})" if resolved_game else ""
         evt = stop_event or self._stop_event
@@ -3479,6 +3497,7 @@ class ScriptRunner:
                     status="running",
                     started_at=time.time(),
                     snap_back=use_snap_back,
+                    params=dict(params or {}),
                 )
 
         skipped: tuple[int, str, str] | None = None
@@ -3611,11 +3630,14 @@ class ScriptRunner:
         stop_event: Event | None = None,
         *,
         snap_back: bool | None = None,
-        stamina_reserve: int | None = None,
+        params: dict[str, Any] | None = None,
         from_script: str = "",
     ) -> bool:
-        """from_script：从任务里的这个脚本开始跑，前面的不再执行（中断处理好后接着跑用）。"""
-        self._run_stamina_reserve = stamina_reserve
+        """from_script：从任务里的这个脚本开始跑，前面的不再执行（中断处理好后接着跑用）。
+
+        params：任务里的脚本声明过的参数这次取什么值，只对这次运行有效。
+        """
+        self._run_params = self._start_params(task_script_ids(task, from_script), params)
         evt = stop_event or self._stop_event
         evt.clear()
         self._pause_event.set()
@@ -3637,6 +3659,7 @@ class ScriptRunner:
                 status="running",
                 started_at=time.time(),
                 snap_back=use_snap_back,
+                params=dict(params or {}),
             )
 
         log_service.info("TASK", f"====== 开始执行任务流水线「{task.name}」({len(items)} 个步骤{'，从中断处接着跑' if from_script else ''}) ======")

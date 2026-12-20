@@ -19,6 +19,7 @@ from fastapi.staticfiles import StaticFiles
 
 from threading import Thread
 from typing import Any
+from gamesight.core.run_params import declared_params, resolve_params, task_script_ids
 from gamesight import __version__
 from gamesight.mcp_follow import RUNNING_BUILD
 from gamesight.web import system_ops
@@ -302,11 +303,12 @@ def _trigger_stamina_execution(
 
     task = _stamina_task(cfg, target_id, dry_run)
     if task is not None:
+        params = _checked_params(task_script_ids(task), {} if reserve is None else {"reserve_stamina": reserve})
         scripts_map = {s.id: s for s in profile_registry.scripts()}
         Thread(
             target=script_runner.run_task,
             args=(task, scripts_map),
-            kwargs={"stamina_reserve": reserve},
+            kwargs={"params": params},
             name=f"stamina-task-{cfg.game_id}",
             daemon=True,
         ).start()
@@ -317,6 +319,8 @@ def _trigger_stamina_execution(
         step_args.append(f'target_id="{target.id}"')
     if dry_run:
         step_args.append("dry_run=true")
+    if reserve is not None:
+        step_args.append(f"reserve={reserve}")
     temp_script = ScriptProfile(
         id=f"__stamina_auto_{cfg.game_id}",
         game_id=cfg.game_id,
@@ -328,7 +332,6 @@ def _trigger_stamina_execution(
     Thread(
         target=script_runner.run_script,
         args=(temp_script, game),
-        kwargs={"stamina_reserve": reserve},
         name=f"stamina-run-{cfg.game_id}",
         daemon=True,
     ).start()
@@ -395,6 +398,8 @@ class GameProfileRequest(BaseModel):
     # 没带这个字段的旧页面保存时保持原值
     launch_script: str | None = None
     launcher_process: str | None = None
+    stamina_sync_script: str | None = None
+    stamina_exit_script: str | None = None
 
 
 class ScriptProfileRequest(BaseModel):
@@ -405,6 +410,8 @@ class ScriptProfileRequest(BaseModel):
     enabled: bool = True
     steps: list[str] = Field(default_factory=list)
     scope: str = "game"
+    # 没带这个字段的旧页面保存时保持原值
+    params: list[dict[str, Any]] | None = None
 
 
 class TaskProfileRequest(BaseModel):
@@ -556,7 +563,7 @@ def save_game(request: GameProfileRequest) -> dict[str, object]:
     try:
         data = request.model_dump()
         saved = next((item for item in profile_registry.games() if item.id == request.id.strip()), None)
-        for key in ("launch_script", "launcher_process"):
+        for key in ("launch_script", "launcher_process", "stamina_sync_script", "stamina_exit_script"):
             if data[key] is None:
                 data[key] = getattr(saved, key) if saved else ""
         profile = profile_registry.upsert_game(GameProfile(**data))
@@ -1193,7 +1200,11 @@ def scripts() -> dict[str, list[dict[str, object]]]:
 @app.put("/api/scripts")
 def save_script(request: ScriptProfileRequest) -> dict[str, object]:
     try:
-        profile = profile_registry.upsert_script(ScriptProfile(**{**request.model_dump(), "steps": tuple(request.steps)}))
+        saved = next((item for item in profile_registry.scripts() if item.id == request.id.strip()), None)
+        params = request.params if request.params is not None else (saved.params if saved else ())
+        profile = profile_registry.upsert_script(
+            ScriptProfile(**{**request.model_dump(), "steps": tuple(request.steps), "params": tuple(params)})
+        )
     except ValueError as error:
         raise HTTPException(422, str(error)) from error
     return {"script": profile.json()}
@@ -1234,13 +1245,46 @@ def run_single_step(request: StepRunRequest) -> dict[str, object]:
         raise HTTPException(500, f"执行单步动作失败: {e}") from e
 
 
+class RunRequest(BaseModel):
+    params: dict[str, Any] = Field(default_factory=dict)
+
+
+def _checked_params(script_ids: list[str], given: dict[str, Any]) -> dict[str, Any]:
+    """启动前先查参数，写错的马上报给调用方，而不是跑起来才失败。"""
+    try:
+        resolve_params(declared_params(profile_registry, script_ids), given)
+    except ValueError as error:
+        raise HTTPException(422, str(error)) from error
+    return given
+
+
+@app.get("/api/scripts/{script_id}/params")
+def script_params(script_id: str) -> dict[str, object]:
+    return {"params": declared_params(profile_registry, [script_id])}
+
+
+@app.get("/api/tasks/{task_id}/params")
+def task_params(task_id: str) -> dict[str, object]:
+    task = next((item for item in profile_registry.tasks() if item.id == task_id), None)
+    if task is None:
+        raise HTTPException(404, "Task profile not found")
+    return {"params": declared_params(profile_registry, task_script_ids(task))}
+
+
 @app.post("/api/scripts/{script_id}/run")
-def run_script(script_id: str) -> dict[str, object]:
+def run_script(script_id: str, request: RunRequest | None = None) -> dict[str, object]:
     profile_registry.ensure_defaults()
     script = next((item for item in profile_registry.scripts() if item.id == script_id), None)
     if script is None:
         raise HTTPException(404, "Script profile not found")
-    Thread(target=script_runner.run_script, args=(script,), name=f"run-script-{script_id}", daemon=True).start()
+    params = _checked_params([script.id], request.params if request else {})
+    Thread(
+        target=script_runner.run_script,
+        args=(script,),
+        kwargs={"params": params},
+        name=f"run-script-{script_id}",
+        daemon=True,
+    ).start()
     return {
         "success": True,
         "script_id": script.id,
@@ -1280,18 +1324,19 @@ def delete_task(task_id: str) -> dict[str, object]:
 
 
 @app.post("/api/tasks/{task_id}/run")
-def run_task(task_id: str, from_script: str = "") -> dict[str, object]:
+def run_task(task_id: str, from_script: str = "", request: RunRequest | None = None) -> dict[str, object]:
     profile_registry.ensure_defaults()
     task = next((item for item in profile_registry.tasks() if item.id == task_id), None)
     if task is None:
         raise HTTPException(404, "Task profile not found")
     if from_script and from_script not in {str(item.get("script_id")) for item in task.scripts if isinstance(item, dict)}:
         raise HTTPException(422, f"任务「{task.name}」里没有脚本 {from_script}")
+    params = _checked_params(task_script_ids(task, from_script), request.params if request else {})
     scripts_map = {s.id: s for s in profile_registry.scripts()}
     Thread(
         target=script_runner.run_task,
         args=(task, scripts_map),
-        kwargs={"from_script": from_script},
+        kwargs={"from_script": from_script, "params": params},
         name=f"run-task-{task_id}",
         daemon=True,
     ).start()
@@ -1848,6 +1893,8 @@ def run_game_stamina_now(game_id: str, request: StaminaRunNowRequest | None = No
             "没有重复启动。等它跑完再看结果，不用再触发一次。",
         )
     cfg = stamina_manager.get(game_id)
+    if req.target_id and all(option.id != req.target_id for option in cfg.target_options):
+        raise HTTPException(422, f"没有体力去向 {req.target_id}，可选：{'、'.join(o.id for o in cfg.target_options)}")
     task = _stamina_task(cfg, req.target_id, req.dry_run)
     ok, summary = _trigger_stamina_execution(
         cfg, target_id=req.target_id, dry_run=req.dry_run, reserve=req.reserve_stamina
