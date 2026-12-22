@@ -15,11 +15,11 @@ from typing import Any
 if sys.platform == "win32":
     from ctypes import wintypes
 
-from gamesight.core.run_params import declared_params, fill_params, resolve_params, task_script_ids
+from gamesight.core.run_params import declared_params, fill_params, launch_phase, resolve_params, task_script_ids
 from gamesight.core.logging_service import log_service
 from gamesight.core.overlay import LogOverlay
 from gamesight.input.contracts import InputController
-from gamesight.core.managed import ManagedPrograms
+from gamesight.core.managed import ManagedPrograms, game_process_name
 from gamesight.input.guarded import GuardedInputController
 from gamesight.input.sendinput import SendInputController
 from gamesight.profiles import ScriptProfile, TaskProfile
@@ -48,6 +48,10 @@ _KEY_NAME_TO_SCANCODE: dict[str, int] = {
 # 正常启动时游戏也会有几秒未响应，超过这个时长才算卡死
 # 终末地正常启动时单次未响应实测最长 6.5 秒；留足余量，机器很忙时多等一会儿再判卡死
 _STUCK_WINDOW_SECONDS = 90.0
+# 启动阶段卡死时自动重开的次数；再卡死多半不是偶发，交给人看
+_MAX_RELAUNCHES = 1
+# 结束进程后等它真正退出的时间，没退干净就重开会误认成游戏已在运行
+_CLOSE_WAIT_SECONDS = 20.0
 # 刚切到前台后，游戏要过几帧才开始接收输入
 _ACTIVATION_SETTLE_SECONDS = 0.3
 
@@ -118,6 +122,18 @@ class SkipScriptException(Exception):
         self.reason = reason
 
 
+class GameHungError(RuntimeError):
+    """游戏窗口长时间没有响应：等多久、点哪里都没用，只能关掉重开。"""
+
+
+class _RelaunchGame(Exception):
+    """任务的启动阶段卡死，交给 run_task 关掉游戏、从打开游戏那一步重来。"""
+
+    def __init__(self, error: GameHungError) -> None:
+        super().__init__(str(error))
+        self.error = error
+
+
 @dataclass
 class ExecutionStatus:
     is_running: bool = False
@@ -145,6 +161,10 @@ class ExecutionStatus:
     script_outcomes: list[dict[str, Any]] = field(default_factory=list)
     # 中断时停在哪个画面：{"screen": 认出的画面名, "seen_text": [画面上的文字]}
     stuck_at: dict[str, Any] | None = None
+    # 中断是因为游戏卡死（窗口没有响应），只能关掉重开
+    game_hung: bool = False
+    # 启动阶段卡死后自动关掉重开了几次
+    relaunches: int = 0
     # 启动时传的参数，只对这一次运行有效
     params: dict[str, Any] = field(default_factory=dict)
 
@@ -173,6 +193,8 @@ class ExecutionStatus:
             "virtual_display": self.virtual_display,
             "script_outcomes": [dict(item) for item in self.script_outcomes],
             "stuck_at": self.stuck_at,
+            "game_hung": self.game_hung,
+            "relaunches": self.relaunches,
         }
 
 
@@ -669,6 +691,15 @@ def terminate_process_by_name(
         log_service.debug("SCRIPT", f"psutil 关闭进程略过: {e}")
 
     return killed_any
+
+
+def _process_is_running(process_name: str) -> bool:
+    import psutil
+
+    key = process_name.strip().lower().removesuffix(".exe")
+    return bool(key) and any(
+        (item.info.get("name") or "").lower().removesuffix(".exe") == key for item in psutil.process_iter(["name"])
+    )
 
 
 def _is_window_hung(hwnd: int | None) -> bool:
@@ -1170,7 +1201,54 @@ class ScriptRunner:
         self._hung_window = (hwnd, hung[1], now)
         if now - hung[1] >= _STUCK_WINDOW_SECONDS:
             self._hung_window = None
-            raise RuntimeError(f"游戏窗口已经 {now - hung[1]:.0f} 秒没有响应，应该是卡死了；请关闭游戏后重新启动。")
+            raise GameHungError(f"游戏窗口已经 {now - hung[1]:.0f} 秒没有响应，应该是卡死了；请关闭游戏后重新启动。")
+
+    def close_game(self, game: Any, *, force: bool = True, tree: bool = True) -> dict[str, Any]:
+        """结束游戏和它的启动器，解绑画面，收回虚拟屏。"""
+        from gamesight.vdd import parsec_vdd_manager
+
+        process = game_process_name(game)
+        launcher = getattr(game, "launcher_process", "")
+        terminated = terminate_process_by_name(process, force=force, tree=tree)
+        launcher_closed = bool(launcher) and terminate_process_by_name(launcher, force=force, tree=tree)
+        key = process.lower().removesuffix(".exe")
+        selected = getattr(self._capture_manager, "selected", None)
+        if selected and (getattr(selected, "process_name", "") or "").lower().removesuffix(".exe") == key:
+            self._capture_manager.clear()
+            try:
+                self._overlay.detach()
+            except Exception as error:
+                log_service.debug("CAPTURE", f"分离 HUD 略过: {error}")
+        with self._lock:
+            if key and key in self._current_status.captured_process.lower():
+                self._current_status.captured_hwnd = None
+                self._current_status.captured_process = ""
+        if terminated:
+            time.sleep(0.25)
+        return {
+            "terminated": terminated,
+            "launcher_closed": launcher_closed,
+            "vdd": parsec_vdd_manager.reconcile_managed_windows(),
+        }
+
+    def _relaunch_after_hang(self, game: Any, error: GameHungError, stop_event: Event) -> None:
+        """关掉卡死的游戏，等它真的退出；关不掉就按原来的错误失败。"""
+        with self._lock:
+            self._current_status.relaunches += 1
+            self._current_status.current_step_hint = "游戏启动时卡死，正在关掉重开"
+        log_service.warn("SCRIPT", f"🔁 {error} 还在启动阶段，自动关掉重开一次。")
+        self.close_game(game)
+        deadline = time.monotonic() + _CLOSE_WAIT_SECONDS
+        while _process_is_running(game_process_name(game)):
+            if stop_event.is_set():
+                return
+            if time.monotonic() >= deadline:
+                raise GameHungError(f"{error}（自动关闭没有成功，进程还在）")
+            time.sleep(0.5)
+        self._hung_window = None
+
+    def _may_relaunch(self) -> bool:
+        return self._current_status.relaunches < _MAX_RELAUNCHES
 
     def _latest_match_frame(self):
         """Return a frame plus the coordinate space it actually came from.
@@ -3554,7 +3632,11 @@ class ScriptRunner:
         with self._lock:
             self._skip_stack.append([])
         try:
-            for idx, step_expr in enumerate(script.steps, 1):
+            position = 0
+            while position < len(script.steps):
+                step_expr = script.steps[position]
+                position += 1
+                idx = position
                 if not self._wait_if_paused(evt):
                     break
                 if evt.is_set():
@@ -3591,11 +3673,23 @@ class ScriptRunner:
                     break
                 except Exception as e:
                     self._release_held_inputs()
+                    if isinstance(e, GameHungError) and self._may_relaunch():
+                        if parent_task is not None:
+                            if self._relaunch_position(parent_task, script.id, resolved_game) is not None:
+                                raise _RelaunchGame(e) from e
+                        elif resolved_game is not None and script.id == getattr(resolved_game, "launch_script", ""):
+                            try:
+                                self._relaunch_after_hang(resolved_game, e, evt)
+                                position = 0
+                                continue
+                            except GameHungError as still_there:
+                                e = still_there
                     err_text = str(e)
                     screenshot = _capture_error_snapshot(self._capture_manager)
                     stuck_at = self._describe_stuck_screen(resolved_game)
                     with self._lock:
                         self._current_status.stuck_at = stuck_at
+                        self._current_status.game_hung = isinstance(e, GameHungError)
                         self._current_status.is_running = False
                         self._current_status.status = "failed"
                         if parent_task is None:
@@ -3661,6 +3755,18 @@ class ScriptRunner:
                 if self._skip_stack:
                     self._skip_stack.pop()
 
+    def _relaunch_position(self, task: TaskProfile, script_id: str, game: Any | None) -> int | None:
+        """任务在这个脚本卡死时该从第几个脚本重来；不在启动阶段、或任务里没有打开游戏的那一步，返回 None。"""
+        phase = launch_phase(self._profile_registry, game)
+        if script_id not in phase:
+            return None
+        for position, item in enumerate(task.scripts):
+            enabled = item.get("enabled", True) if isinstance(item, dict) else True
+            item_id = str(item.get("script_id")) if isinstance(item, dict) else str(item)
+            if enabled and item_id in phase[:2]:  # 启动脚本本身，或它的第一步
+                return position
+        return None
+
     def run_task(
         self,
         task: TaskProfile,
@@ -3681,10 +3787,11 @@ class ScriptRunner:
         self._pause_event.set()
         use_snap_back = self._snap_back if snap_back is None else bool(snap_back)
         items = list(task.scripts)
-        if from_script:
-            ids = [str(item.get("script_id")) if isinstance(item, dict) else str(item) for item in items]
-            items = items[ids.index(from_script) :] if from_script in ids else items
-        active_items = [item for item in items if (item.get("enabled", True) if isinstance(item, dict) else True)]
+        ids = [str(item.get("script_id")) if isinstance(item, dict) else str(item) for item in items]
+        start = ids.index(from_script) if from_script in ids else 0
+
+        def enabled_from(position: int) -> int:
+            return sum(1 for item in items[position:] if not isinstance(item, dict) or item.get("enabled", True))
 
         with self._lock:
             self._current_status = ExecutionStatus(
@@ -3692,7 +3799,7 @@ class ScriptRunner:
                 runner_type="task",
                 target_id=task.id,
                 target_name=task.name,
-                total_steps=len(active_items),
+                total_steps=enabled_from(start),
                 current_step_index=0,
                 status="running",
                 started_at=time.time(),
@@ -3700,7 +3807,7 @@ class ScriptRunner:
                 params=dict(params or {}),
             )
 
-        log_service.info("TASK", f"====== 开始执行任务流水线「{task.name}」({len(items)} 个步骤{'，从中断处接着跑' if from_script else ''}) ======")
+        log_service.info("TASK", f"====== 开始执行任务流水线「{task.name}」({len(items) - start} 个步骤{'，从中断处接着跑' if from_script else ''}) ======")
         if self._overlay:
             self._overlay.write(f"流水线启动: {task.name}")
 
@@ -3724,7 +3831,11 @@ class ScriptRunner:
 
         try:
             step_counter = 0
-            for idx, item in enumerate(items, 1):
+            position = start
+            while position < len(items):
+                item = items[position]
+                position += 1
+                idx = position
                 if evt.is_set():
                     with self._lock:
                         self._current_status.is_running = False
@@ -3750,7 +3861,29 @@ class ScriptRunner:
                     self._current_status.current_step_expr = script.id
                     self._current_status.elapsed_seconds = round(time.time() - self._current_status.started_at, 1)
 
-                success = self.run_script(script, game=game, stop_event=evt, parent_task=task, snap_back=use_snap_back)
+                try:
+                    success = self.run_script(script, game=game, stop_event=evt, parent_task=task, snap_back=use_snap_back)
+                except _RelaunchGame as hang:
+                    try:
+                        self._relaunch_after_hang(game, hang.error, evt)
+                    except GameHungError as still_there:
+                        self._record_outcome(script, "failed", reason=str(still_there))
+                        with self._lock:
+                            self._current_status.is_running = False
+                            self._current_status.status = "failed"
+                            self._current_status.game_hung = True
+                            self._current_status.failed_step_index = step_counter
+                            self._current_status.failed_step_expr = f"[{script.id}] {script.name}"
+                            self._current_status.error_message = str(still_there)
+                        success = False
+                    else:
+                        position = self._relaunch_position(task, script.id, game) or 0
+                        self._run_params = self._start_params(task_script_ids(task, ids[position]), params)
+                        step_counter = 0
+                        with self._lock:
+                            self._current_status.total_steps = enabled_from(position)
+                            self._current_status.script_outcomes.clear()
+                        continue
                 if not success:
                     log_service.error("TASK", f"任务流水线「{task.name}」在步骤 [{idx}] 失败并终止。")
                     return False

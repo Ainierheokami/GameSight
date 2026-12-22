@@ -106,6 +106,16 @@ def task_script_ids(task: Any, from_script: str = "") -> list[str]:
     return ids
 
 
+def launch_phase(registry: Any, game: Any | None) -> list[str]:
+    """游戏的启动脚本和它依次调用的脚本：跑完这些才算进了游戏。没配启动脚本就是空的。"""
+    launch = str(getattr(game, "launch_script", "") or "")
+    script = next((item for item in registry.scripts() if item.id == launch), None) if registry and launch else None
+    if script is None:
+        return []
+    called = [re.search(r'script_id\s*=\s*["\']([^"\']+)', step) for step in script.steps if step.strip().startswith("run_script(")]
+    return [launch, *(found.group(1) for found in called if found)]
+
+
 def declared_params(registry: Any, script_ids: Iterable[str]) -> list[dict[str, Any]]:
     """这些脚本和它们调用的子脚本声明的参数；同名的是同一个参数，以先声明的为准。"""
     scripts = {item.id: item for item in registry.scripts()}

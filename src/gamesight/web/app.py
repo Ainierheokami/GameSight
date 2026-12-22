@@ -1147,10 +1147,6 @@ class TerminateGameRequest(BaseModel):
 @app.post("/api/games/{game_id}/terminate")
 def terminate_game(game_id: str, request: TerminateGameRequest | None = None) -> dict[str, object]:
     """Terminate a configured game's processes and reclaim any orphaned virtual display."""
-    import time
-    from gamesight.core.script_runner import terminate_process_by_name
-    from gamesight.vdd import parsec_vdd_manager
-
     game = _game_profile(game_id)
     target_proc = _effective_game_process_name(game)
     if not target_proc:
@@ -1160,34 +1156,16 @@ def terminate_game(game_id: str, request: TerminateGameRequest | None = None) ->
     tree = request.tree if request else True
     log_service.info("SYSTEM", f"🛑 WebUI 请求关闭游戏「{game.name}」进程 ({target_proc})...")
 
-    killed = terminate_process_by_name(target_proc, force=force, tree=tree)
-    launcher = game.launcher_process
-    launcher_closed = bool(launcher) and terminate_process_by_name(launcher, force=force, tree=tree)
-    target_key = target_proc.lower().removesuffix(".exe")
-
-    selected = capture_manager.selected
-    if selected and (selected.process_name or "").lower().removesuffix(".exe") == target_key:
-        capture_manager.clear()
-        try:
-            overlay.detach()
-        except Exception:
-            pass
-    script_runner.clear_captured_process(target_proc) if hasattr(script_runner, "clear_captured_process") else None
-
-    if killed:
-        time.sleep(0.25)
-    vdd_reconcile = parsec_vdd_manager.reconcile_managed_windows()
+    closed = script_runner.close_game(game, force=force, tree=tree)
     log_service.info(
         "SYSTEM",
-        f"✅ 游戏「{game.name}」进程处理完成 (terminated={killed})",
+        f"✅ 游戏「{game.name}」进程处理完成 (terminated={closed['terminated']})",
     )
     return {
         "game_id": game.id,
         "name": game.name,
         "process_name": target_proc,
-        "terminated": killed,
-        "launcher_closed": launcher_closed,
-        "vdd": vdd_reconcile,
+        **closed,
     }
 
 

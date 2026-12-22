@@ -26,7 +26,7 @@ from mcp.server.fastmcp.utilities.types import Image
 from mcp.types import CallToolResult, TextContent
 from pydantic import Field
 
-from gamesight.core.run_params import declared_params, normalize_params, placeholders, resolve_params, task_script_ids
+from gamesight.core.run_params import declared_params, launch_phase, normalize_params, placeholders, resolve_params, task_script_ids
 from gamesight import __version__, mcp_artifacts, mcp_follow
 from gamesight.core.managed import ManagedPrograms, NotManagedError
 from gamesight.core.script_runner import (
@@ -2692,7 +2692,31 @@ def _rescue_hint(meta: dict[str, object], status: ExecutionStatus, scripts: list
         "（先试 ensure_screen(screen=\"world\")），再按 resume 从中断处接着跑；"
         "登录、验证码、付费、抽卡、删除这类画面不要动，告诉用户来处理。同一处接着跑两次还失败就停下汇报。"
     )
+    if status.game_hung:
+        _restart_hint(hint, meta, status, failed)
     return hint
+
+
+def _restart_hint(hint: dict[str, object], meta: dict[str, object], status: ExecutionStatus, failed: str) -> None:
+    """游戏卡死：画面点不动，只能关掉重开，再从能打开游戏的地方接着跑。"""
+    listed = profile_registry.scripts() if meta.get("kind") == "script" else profile_registry.tasks()
+    target = next((item for item in listed if item.id == meta["target_id"]), None)
+    game = _game_for_id(str(getattr(target, "game_id", "") or ""))
+    if game is None:
+        hint["next"] = "游戏卡死了，点什么都没有反应：先用 close_game 关掉游戏，重新打开后再按 resume 接着跑。"
+        return
+    again = "启动时已经自动关掉重开过一次，还是卡死；先告诉用户，用户要再试才继续。" if status.relaunches else ""
+    if failed in launch_phase(profile_registry, game) or meta["target_id"] == game.launch_script:
+        resume = hint["resume"]
+        if isinstance(resume, dict) and isinstance(resume.get("args"), dict):
+            resume["args"].pop("from_script", None)
+        steps = f'close_game(game_id="{game.id}") 关掉游戏，再按 resume 从头跑（会重新打开游戏）'
+    else:
+        steps = (
+            f'close_game(game_id="{game.id}") 关掉游戏，launch_game(game_id="{game.id}") 重新打开、等它成功，'
+            "再按 resume 从中断处接着跑"
+        )
+    hint["next"] = f"游戏卡死了，点什么都没有反应，不用再看画面。{again}处理办法：{steps}。"
 
 
 def _build_terminal_result(run_id: str, meta: dict[str, object], status: ExecutionStatus) -> dict[str, object]:
@@ -2719,6 +2743,8 @@ def _build_terminal_result(run_id: str, meta: dict[str, object], status: Executi
     if not scripts:
         scripts = _skips_from_logs(records)
     outcome, summary = _run_outcome(status, scripts)
+    if status.relaunches:
+        summary = f"启动时游戏卡死过，已自动关掉重开 {status.relaunches} 次。{summary}"
     issues = [
         message[:_LOG_MESSAGE_CHARS]
         for level, message in records

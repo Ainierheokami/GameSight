@@ -5,6 +5,7 @@
   "process_name": "starrail.exe",
   "reference_resolution": "",
   "ocr_lang": "",
+  "launch_script": "starrail_script_launch_login",
   "stamina_sync_script": "starrail_script_stamina_sync",
   "archived": false
 }
