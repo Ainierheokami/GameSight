@@ -25,8 +25,11 @@
     {"id": "partners", "name": "羁绊让选几个角色", "kind": "page", "all": [["个角色", "0.3906 0.1083 0.3125 0.0333"], ["确认选择", "0.6758 0.5069 0.2031 0.0528"]], "calibrated": true, "source": "4.7 真机截图"},
     {"id": "shop_odds", "name": "商店刷新概率", "kind": "popup", "all": [["商店刷新概率", "0.2031 0.2222 0.1172 0.0486"]], "leave": ["press_scan_codes(scan_code=\"Esc\")", "sleep(seconds=1)"], "calibrated": true, "source": "4.7 真机截图"},
     {"id": "armory", "name": "打开箱子，选一件", "kind": "page", "all": [["请选择1个|请选择一个", "0.4688 0.0764 0.1328 0.0319"]], "calibrated": true, "source": "4.7 真机截图"},
+    {"id": "bond_tip", "name": "羁绊说明", "kind": "popup", "all": [["简略描述|详细描述", "0.2969 0.0833 0.2969 0.9167"]], "calibrated": true, "source": "4.7 真机截图", "note": "点到羁绊图标弹出来的，会盖住棋盘"},
     {"id": "bond_shop", "name": "开拓商店", "kind": "popup", "all": [["开拓商店", "0.4844 0.0500 0.1250 0.0417"]], "calibrated": true, "source": "4.7 真机截图"},
     {"id": "shop", "name": "备战（商店开着）", "kind": "page", "all": [["收起", "0.8125 0.8819 0.0664 0.0514"], ["刷新", "0.8086 0.4236 0.0680 0.0556"]], "calibrated": true, "source": "4.7 真机截图"},
+    {"id": "prep_aura", "name": "备战（选主角途中）", "kind": "page", "all": [["返回主角选择", "0.8594 0.0389 0.1406 0.0472"], ["选择主角", "0.85 0.66 0.15 0.12"]], "calibrated": true, "source": "4.7 真机截图"},
+    {"id": "unit_card", "name": "角色小卡片", "kind": "popup", "all": [["返回主角选择", "0.8594 0.0389 0.1406 0.0472"]], "calibrated": true, "source": "4.7 真机截图", "note": "选主角途中点开角色，卡片会盖住「选择主角」；要排在 prep_aura 后面"},
     {"id": "prep", "name": "备战", "kind": "page", "all": [["商店", "0.80 0.86 0.12 0.10"], ["出战|选择主角", "0.85 0.66 0.15 0.12"]], "calibrated": true, "source": "4.7 真机截图"},
     {"id": "environment", "name": "选择投资环境", "kind": "page", "all": [["投资环境", "0.30 0.00 0.40 0.12"]], "calibrated": true, "source": "4.7 真机截图"},
     {"id": "strategy", "name": "选择投资策略", "kind": "page", "all": [["投资策略", "0.3906 0.0694 0.2188 0.0486"]], "calibrated": true, "source": "4.7 真机截图"},
@@ -112,7 +115,7 @@
     "next_fight": {"text": "继续挑战", "region": "0.4023 0.7986 0.1953 0.0597", "screens": ["battle_end"], "calibrated": true, "source": "4.7 真机截图"},
     "confirm_supply": {"text": "确认", "at": "0.8812 0.9111", "region": "0.7812 0.8833 0.2000 0.0583", "screens": ["supply"], "calibrated": true, "source": "4.7 真机截图"},
     "confirm_partners": {"text": "确认选择", "region": "0.6758 0.5069 0.2031 0.0528", "screens": ["partners"], "calibrated": true, "source": "4.7 真机截图"},
-    "protagonist": {"text": "选择主角", "region": "0.8694 0.6844 0.1306 0.0757", "screens": ["prep"], "calibrated": true, "source": "4.7 真机截图", "note": "首领战前要先选主角，选完才变回「出战」"},
+    "protagonist": {"text": "选择主角", "region": "0.8694 0.6844 0.1306 0.0757", "screens": ["prep", "prep_aura"], "calibrated": true, "source": "4.7 真机截图", "note": "首领战前要先选主角，选完才变回「出战」"},
     "leave_for_now": {"text": "暂时离开", "region": "0.5148 0.6639 0.1875 0.0514", "screens": ["leave"], "calibrated": true, "source": "4.7 真机截图", "note": "旁边的「放弃并结算」不点"},
     "confirm_protagonist": {"text": "确认", "region": "0.3906 0.8556 0.2094 0.0542", "screens": ["protagonist"], "calibrated": true, "source": "4.7 真机截图"},
     "back_to_prep": {"text": "返回备战界面", "region": "0.8328 0.0361 0.1672 0.0500", "screens": ["protagonist"], "calibrated": true, "source": "4.7 真机截图"}
@@ -123,9 +126,11 @@
     "guide_book": {"at": "0.8383 0.0611", "screens": ["prep"], "calibrated": true, "source": "4.7 真机截图", "note": "棋盘右上角的攻略"},
     "guide_back": {"at": "0.9695 0.0597", "screens": ["guide", "guide_detail"], "calibrated": true, "source": "4.7 真机截图", "note": "右上角返回"},
     "guide_blank": {"at": "0.5000 0.9583", "screens": ["guide_detail"], "calibrated": true, "source": "4.7 真机截图", "note": "页面底部的空地，点一下关掉角色卡片"},
-    "exit": {"at": "0.0289 0.0611", "screens": ["prep", "shop"], "calibrated": true, "source": "4.7 真机截图", "note": "左上角的离开"},
-    "bond_shop": {"at": "0.1828 0.2889", "screens": ["prep", "bond_shop"], "calibrated": true, "source": "4.7 真机截图", "note": "棋盘左边的「打开商店」，开着时点它会关"},
-    "protagonist_spot": {"at": "0.5000 0.4125", "screens": ["protagonist"], "calibrated": true, "source": "4.7 真机截图"}
+    "exit": {"at": "0.0289 0.0611", "screens": ["prep", "shop", "prep_aura"], "calibrated": true, "source": "4.7 真机截图", "note": "左上角的离开"},
+    "bond_shop": {"at": "0.1828 0.2889", "screens": ["bond_shop"], "calibrated": true, "source": "4.7 真机截图", "note": "开拓商店开着时点这里会关掉它；没开时这里是羁绊说明"},
+    "protagonist_spot": {"at": "0.5000 0.4125", "screens": ["protagonist"], "calibrated": true, "source": "4.7 真机截图"},
+    "bond_shop_open": {"at": "0.2773 0.2667", "screens": ["prep"], "calibrated": true, "source": "4.7 真机截图", "note": "棋盘左边的「打开商店」那几个字"},
+    "tip_blank": {"at": "0.5000 0.9583", "screens": ["bond_tip"], "calibrated": true, "source": "4.7 真机截图"}
   },
   "slots": {
     "shop": {"centers": ["0.2555 0.1528", "0.3957 0.1528", "0.5355 0.1528", "0.6750 0.1528", "0.8156 0.1528"], "size": "0.1203 0.2403", "screens": ["shop"], "calibrated": true, "source": "4.7 真机截图", "note": "商店五张牌。name/bonds/cost/position_* 是牌内部的相对位置", "center_y_note": "centers 是点击点；牌的上沿见 top", "top": "0.0611", "name": "0.00 0.85 0.62 0.15", "cost": "0.70 0.85 0.30 0.15", "bonds": "0.18 0.44 0.60 0.41", "trial": "0.80 0.20 0.20 0.13", "position_top": "0.902 0.064", "position_bottom": "0.902 0.133"},
@@ -144,5 +149,6 @@
     "overclock": {"name": "超频博弈", "ranked": false, "pick_level": true}
   },
   "promotion_text": "触发晋升赛",
-  "guide_card": {"note": "攻略详情里点开头像弹出的卡片。横坐标从卡片左边算起，纵坐标从画面顶上算起；左边按「前台/后台」那行字的右端推算", "band": "0.0000 0.0194 1.0000 0.1694", "position_y": "0.1056 0.1444", "position_right": 0.0719, "char_width": 0.0109, "name": "0.0547 0.0694 0.1562 0.0375", "cost": "0.2266 0.0472 0.0219 0.0417", "bonds": "0.0063 0.1472 0.2391 0.0389", "stars": "0.1031 0.0250 0.0437 0.0208", "carry": "0.05 0.05 0.24 0.21"}
+  "guide_card": {"note": "攻略详情里点开头像弹出的卡片。横坐标从卡片左边算起，纵坐标从画面顶上算起；左边按「前台/后台」那行字的右端推算", "band": "0.0000 0.0194 1.0000 0.1694", "position_y": "0.1056 0.1444", "position_right": 0.0719, "char_width": 0.0109, "name": "0.0547 0.0694 0.1562 0.0375", "cost": "0.2266 0.0472 0.0219 0.0417", "bonds": "0.0063 0.1472 0.2391 0.0389", "stars": "0.1031 0.0250 0.0437 0.0208", "carry": "0.05 0.05 0.24 0.21"},
+  "board_card": {"note": "选主角途中棋盘上点开角色弹出的卡片，排法和攻略里的一样，只是更靠下、上下会浮动；position_at 是攻略卡片里「前台/后台」那行字的中线", "band": "0.5000 0.1500 0.5000 0.2500", "position_y": "0.2000 0.3400", "position_at": 0.125}
 }
