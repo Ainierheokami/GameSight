@@ -1342,5 +1342,5 @@ def test_naming_one_unit_for_a_bond_is_the_same_window() -> None:
     ui = json.loads(Path("workspace/games/starrail/autochess/ui.json").read_text("utf-8"))
     screen = next(item for item in ui["screens"] if item["id"] == "partners")
     for text, count in [("任命1名角色，使其成为巡海游侠", "1"), ("请选择2个角色", "2")]:
-        assert re.search(screen["all"][0][0], text)
+        assert any(word in text for word in screen["all"][0][0].split("|"))
         assert re.search(ui["regions"]["partners_hint"]["pattern"], text).group(1) == count
