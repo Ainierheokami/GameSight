@@ -31,6 +31,7 @@ _WHOLE_KINDS = {"ensure_screen", "walk_to_glow", "run_combat", "auto_chess"}
 _PREVIOUS_RUN_EXIT_SECONDS = 15.0
 _SETTLE_SECONDS = 0.8
 _MAX_WAIT_ACTION_SECONDS = 10.0
+_MARK_CHANGED = 28.0  # 图标那一块平均每个像素差这么多，就当它已经不是原来那个
 _MAX_DRAG_SECONDS = 3.0
 _MAX_HOLD_SECONDS = 5.0
 _STATUS_TO_REPORT = {"completed": "succeeded", "skipped": "skipped", "failed": "failed", "stopped": "cancelled"}
@@ -363,6 +364,7 @@ class RunSupportMixin:
             deadline=0.0,
             script_id=run.script_id,
             script_name=run.script_name,
+            goal=self._script_goal(run.script_id),
         )
         self._look_for_assist(session, game)
         session.deadline = clock() + timeout
@@ -424,8 +426,12 @@ class RunSupportMixin:
         result = self._assist_desk.finish(assist_id, resolution, note=note[:300], by=by, run_id=run_id)
         return {**result, "assist_enabled": bool(active and active.options.assist)}
 
-    def assist_screenshot(self, assist_id: str) -> bytes:
-        return self._assist_desk.screenshot(assist_id)
+    def _script_goal(self, script_id: str) -> str:
+        scripts = self._profile_registry.scripts() if self._profile_registry else ()
+        return next((str(item.description or "")[:300] for item in scripts if item.id == script_id), "")
+
+    def assist_screenshot(self, assist_id: str, *, marked: bool = False) -> bytes:
+        return self._assist_desk.screenshot(assist_id, marked=marked)
 
     def _look_for_assist(self, session: AssistSession, game: Any | None) -> Any | None:
         """拍一张现在的画面、认字、看是不是不许碰的画面；返回这一帧，拍不到返回 None。"""
@@ -446,12 +452,23 @@ class RunSupportMixin:
             lines = text_reader.read(frame, lang=str(getattr(game, "ocr_lang", "") or ""))
             height, width = frame.shape[:2]
             rule = forbidden_screen(self._screen_rules(game), lines, (width, height))
-            session.look(screenshot, [line.text for line in lines][:60], rule.name if rule else "")
+            marks = self._icon_marks(frame, lines)
+            session.look(screenshot, [line.text for line in lines][:60], rule.name if rule else "", marks, frame)
         except Exception as error:
             # 看不清是不是付费、账号这类画面，就按不许碰处理
             log_service.debug("CAPTURE", f"求助时没认出画面文字: {error}")
             session.look(screenshot, [], "没能认清的画面")
         return frame
+
+    @staticmethod
+    def _icon_marks(frame: Any, lines: list[Any]) -> list[Any]:
+        from gamesight.vision.icon_marks import find_icons
+
+        try:
+            return find_icons(frame, [line.box for line in lines])
+        except Exception as error:
+            log_service.debug("CAPTURE", f"没能给图标编号: {error}")
+            return []
 
     def _perform_assist(self, session: AssistSession, request: AssistRequest, game: Any | None) -> dict[str, Any]:
         action, params = request.action, request.params
@@ -492,7 +509,11 @@ class RunSupportMixin:
 
     def _send_assist_input(self, session: AssistSession, request: AssistRequest, game: Any | None) -> str:
         """核对画面后发一次键鼠；不满足条件就抛错，什么都不发。返回给人看的说明。"""
-        frame = self._checked_assist_frame(session, game)
+        pointed = self._pointed_mark(session, request)  # 编号是对着调用方看到的那张图说的，要在重新看画面之前取
+        leaving = request.action == "key" and str(request.params.get("key") or "").strip().lower() == "esc"
+        frame = self._checked_assist_frame(session, game, leaving=leaving)
+        if pointed is not None:
+            self._require_same_icon(pointed, frame)
         height, width = frame.shape[:2]
         controller = self._get_controller()
         if controller is None:
@@ -503,19 +524,45 @@ class RunSupportMixin:
             "tap", f"协助动作 {request.action}", once=True, cancelled=lambda: request.state == "cancelled"
         ):
             if time.monotonic() - looked_at > 2.0:  # 等用户空出键鼠期间画面可能已经变了
-                frame = self._checked_assist_frame(session, game)
+                frame = self._checked_assist_frame(session, game, leaving=leaving)
+            if pointed is not None:
+                self._require_same_icon(pointed, frame)
             send, detail = self._plan_assist_input(request, frame, (width, height), game, controller)
             if self._stop_event.is_set() or not self._pause_event.is_set() or not self._assist_desk.commit(request):
                 raise RuntimeError("运行已停止、暂停，或这次求助已经结束，没有执行。")
             send()
         return detail
 
-    def _checked_assist_frame(self, session: AssistSession, game: Any | None) -> Any:
+    @staticmethod
+    def _pointed_mark(session: AssistSession, request: AssistRequest) -> tuple[Any, Any] | None:
+        number = request.params.pop("mark", None)
+        if not number:
+            return None
+        if request.action not in {"click", "drag", "scroll"}:
+            raise ValueError("mark 只能配合 click、drag、scroll")
+        mark = next((item for item in session.marks if item.id == int(number)), None)
+        if mark is None:
+            raise ValueError(f"截图上没有编号 {number}，现在的编号是 1～{len(session.marks)}" if session.marks else "这张截图上没有编号")
+        request.params["x"], request.params["y"] = mark.center
+        return mark, session.frame
+
+    @staticmethod
+    def _require_same_icon(pointed: tuple[Any, Any], frame: Any) -> None:
+        import cv2
+
+        mark, before = pointed
+        box = mark.box
+        area = (slice(box.y, box.y + box.height), slice(box.x, box.x + box.width))
+        if before.shape != frame.shape or cv2.absdiff(before[area][:, :, :3], frame[area][:, :, :3]).mean() > _MARK_CHANGED:
+            raise RuntimeError(f"{mark.id} 号图标那里的画面已经变了，没有点；看新的截图重新选。")
+
+    def _checked_assist_frame(self, session: AssistSession, game: Any | None, *, leaving: bool = False) -> Any:
+        """``leaving``：只是按 Esc 退出去，不小心进了不许操作的画面时也放行。"""
         frame = self._look_for_assist(session, game)
         if frame is None:
             raise RuntimeError("截不到游戏画面，看不清就不点。")
-        if session.forbidden:
-            raise RuntimeError(f"现在停在「{session.forbidden}」，付费、抽卡、账号设置这类画面不允许协助操作；请告诉用户来处理。")
+        if session.forbidden and not leaving:
+            raise RuntimeError(f"现在停在「{session.forbidden}」，这类画面不允许协助操作，只能按 Esc 退出去；退不出去就请用户来处理。")
         return frame
 
     def _plan_assist_input(

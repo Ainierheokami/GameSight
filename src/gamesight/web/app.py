@@ -1466,6 +1466,7 @@ class AssistActRequest(BaseModel):
     run_id: str
     action: str
     note: str = ""
+    mark: int = 0
     x: float | None = None
     y: float | None = None
     text: str = ""
@@ -1504,9 +1505,9 @@ def assist_finish(assist_id: str, request: AssistFinishRequest) -> dict[str, obj
 
 
 @app.get("/api/execution/assist/{assist_id}/screenshot")
-def assist_screenshot(assist_id: str) -> Response:
+def assist_screenshot(assist_id: str, marked: bool = False) -> Response:
     try:
-        image = script_runner.assist_screenshot(assist_id)
+        image = script_runner.assist_screenshot(assist_id, marked=marked)
     except AssistError as error:
         raise HTTPException(error.code, str(error)) from error
     if not image:
