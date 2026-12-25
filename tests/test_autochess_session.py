@@ -1107,6 +1107,26 @@ def test_a_number_the_enlarged_crop_misreads_is_read_again_as_shown() -> None:
     assert see.read_region(np.zeros((1080, 1920, 3), np.uint8), "level").value == 3
 
 
+def test_chimera_cards_are_read_as_a_choice_without_the_detail_buttons() -> None:
+    def line(text, x, y, width):
+        return TextLine(text, 0.99, Rect(x, y, width, 26), ())
+
+    lines = [line("选择奇美拉", 992, 122, 106)]
+    for x, effect, name in ((468, "伤害增幅提升16%。", "努努斯"), (876, "幸运一击率提升10%。", "猫咪神偷"), (1284, "获得它的1星复制。", "奇美拉投影仪")):
+        lines += [line(effect, x, 340, 290), line(name, x - 16, 390, 110), line("详情", x + 272, 444, 42)]
+
+    class Reader:
+        def read(self, frame, *, region=None, lang=""):
+            return lines
+
+    see = Perception(load_profile(FOLDER), reader=Reader())
+    look = see.look(np.zeros((1080, 1920, 3), np.uint8))
+    assert look.screen_id == "chimera"
+    assert [text for text, _box in see.read_options(look)] == [
+        "伤害增幅提升16%。 努努斯", "幸运一击率提升10%。 猫咪神偷", "获得它的1星复制。 奇美拉投影仪",
+    ]
+
+
 def test_shipped_ui_data_is_well_formed_and_only_real_screenshots_count_as_calibrated() -> None:
     profile = load_profile(FOLDER)
     for key, item in calibrate.entries(profile.ui).items():

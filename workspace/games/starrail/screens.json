@@ -23,7 +23,7 @@
     {"id": "cw_odds", "name": "货币战争：商店刷新概率", "all": [["商店刷新概率", "0.2031 0.2222 0.1172 0.0486"]], "leave": ["press_scan_codes(scan_code=\"Esc\")", "sleep(seconds=1)"], "source": "4.7 真机截图"},
     {"id": "cw_equip", "name": "货币战争：装备追踪", "all": [["装备追踪", "0.2773 0.2222 0.1602 0.0556"], ["优选装备|追踪", "0.3438 0.3611 0.3750 0.2222"]], "leave": ["press_scan_codes(scan_code=\"Esc\")", "sleep(seconds=1)"], "source": "4.7 真机截图"},
     {"id": "cw_side", "name": "货币战争：对局中的选择页", "all": [["返回备战界面", "0.80 0.0 0.20 0.08"]], "leave": ["find_text(text=\"返回备战界面\", region=\"0.80 0.0 0.20 0.08\", action=\"click\", timeout_seconds=3)", "sleep(seconds=1.5)"], "source": "4.7 真机截图"},
-    {"id": "cw_pick", "name": "货币战争：对局中要做选择", "kind": "stop", "all": [["请选择1个|请选择一个|个角色|投资环境|投资策略|补给阶段|遭遇|幕后茶歇", "0.30 0.00 0.40 0.15"]], "reason": "对局停在要做选择的画面，选了就不能改；先跑「打货币战争」接着打", "source": "4.7 真机截图"},
+    {"id": "cw_pick", "name": "货币战争：对局中要做选择", "kind": "stop", "all": [["请选择1个|请选择一个|选择奇美拉|个角色|投资环境|投资策略|补给阶段|遭遇|幕后茶歇", "0.30 0.00 0.40 0.15"]], "reason": "对局停在要做选择的画面，选了就不能改；先跑「打货币战争」接着打", "source": "4.7 真机截图"},
     {"id": "cw_aura", "name": "货币战争：选主角的半路", "all": [["返回主角选择", "0.80 0.0 0.20 0.08"]], "leave": ["auto_chess(action=\"leave\")", "sleep(seconds=2)"], "source": "4.7 真机截图"},
     {"id": "cw_match", "name": "货币战争：备战", "all": [["商店|收起", "0.80 0.86 0.12 0.10"], ["备战阶段", "0.10 0.0 0.22 0.09"]], "leave": ["auto_chess(action=\"leave\")", "sleep(seconds=2)"], "source": "4.7 真机截图"},
     {"id": "cw_boss", "name": "货币战争：首领预览", "all": [["本场对局首领", "0.2188 0.1528 0.1719 0.0694"]], "leave": ["auto_chess(action=\"leave\")", "sleep(seconds=2)"], "source": "4.7 真机截图"},
