@@ -1481,6 +1481,7 @@ class AssistFinishRequest(BaseModel):
     note: str = ""
     run_id: str = ""
     by: Literal["user", "agent"] = "user"
+    choice: int = 0
 
 
 @app.post("/api/execution/assist/{assist_id}/act")
@@ -1498,7 +1499,7 @@ def assist_act(assist_id: str, request: AssistActRequest) -> dict[str, object]:
 def assist_finish(assist_id: str, request: AssistFinishRequest) -> dict[str, object]:
     try:
         return script_runner.assist_finish(
-            assist_id, request.resolution, note=request.note, by=request.by, run_id=request.run_id
+            assist_id, request.resolution, note=request.note, by=request.by, run_id=request.run_id, choice=request.choice
         )
     except AssistError as error:
         raise HTTPException(error.code, str(error)) from error

@@ -56,11 +56,11 @@ export default function AssistCard({
 
   const options = assist.options ?? [];
 
-  const finish = async (resolution: Resolution, text = note.trim()) => {
+  const finish = async (resolution: Resolution, choice = 0) => {
     setSending(resolution);
     setProblem("");
     try {
-      await sendJson(`/api/execution/assist/${encodeURIComponent(assist.id)}/finish`, "POST", { resolution, note: text });
+      await sendJson(`/api/execution/assist/${encodeURIComponent(assist.id)}/finish`, "POST", { resolution, note: note.trim(), choice });
       setSent(true);
     } catch (error) {
       setProblem(failureText(error));
@@ -122,7 +122,7 @@ export default function AssistCard({
                     key={index}
                     className="secondary"
                     disabled={sending !== null || expired}
-                    onClick={() => void finish("continue", `${index + 1}`)}
+                    onClick={() => void finish("continue", index + 1)}
                   >
                     {index + 1}. {text}
                   </button>

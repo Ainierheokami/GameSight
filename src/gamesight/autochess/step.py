@@ -137,6 +137,7 @@ def _options(params: dict[str, str]) -> Options:
         difficulty=int(number("difficulty", 0)),
         mode=params.get("mode", "").strip().lower(),
         choices=params.get("choices", "").strip().lower() or "hybrid",
+        ask_seconds=number("ask_seconds", 240),
         skip_if_full=_flag(params, "skip_if_full", True),
     )
     if options.choices not in {"hybrid", "auto", "agent"}:

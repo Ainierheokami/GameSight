@@ -19,7 +19,6 @@ from gamesight.core.assist import (
     AssistDesk,
     AssistRequest,
     AssistSession,
-    picked_option,
 )
 from gamesight.core.logging_service import log_service
 from gamesight.core.run_reports import RunOptions, RunRecorder, new_run_id, run_reports
@@ -345,7 +344,7 @@ class RunSupportMixin:
                 log_service.warn("SCRIPT", f"这次运行已经求助 {run.assists} 次，到上限了，之后的失败按原来的失败策略处理。")
             return "unavailable"
         run.assists += 1
-        resolution = self._hold_for_answer(run, reason, step, game, stop_event, run.options.assist_timeout_seconds)[0]
+        resolution = self._hold_for_answer(run, reason, step, game, stop_event, run.options.assist_timeout_seconds).resolution
         if resolution in {"skip_script", "abort", "timeout"}:
             run.declined += 1
         return resolution
@@ -360,14 +359,13 @@ class RunSupportMixin:
         run = self._active_run
         if run is None or run.thread_id != threading.get_ident() or not run.options.assist:
             return "unavailable", 0, "", ""
-        resolution, by, note = self._hold_for_answer(run, reason, step, game, stop_event, seconds, options)
-        picked = picked_option(note, len(options)) if resolution in {"retry", "continue"} else None
-        return resolution, picked or 0, by, note
+        asked = self._hold_for_answer(run, reason, step, game, stop_event, seconds, options)
+        return asked.resolution, asked.choice, asked.by, asked.note
 
     def _hold_for_answer(
         self, run: _ActiveRun, reason: str, step: str, game: Any | None, stop_event: Any, seconds: float, options: list[str] | None = None
-    ) -> tuple[str, str, str]:
-        """停住等处理，返回（处理结果, 谁处理的, 备注）。"""
+    ) -> AssistSession:
+        """停住等处理，返回已经有结果的那次求助。"""
         game = game or self._step_game
         evt = stop_event or self._stop_event
         timeout = min(MAX_TIMEOUT_SECONDS, max(MIN_TIMEOUT_SECONDS, float(seconds)))
@@ -420,7 +418,7 @@ class RunSupportMixin:
             if self._current_status.is_running and self._current_status.status == "needs_help":
                 self._current_status.status = "running"
         if options:
-            log_service.info("SCRIPT", f"🙋 收到回复：{note or resolution}" if by in {"agent", "user"} else "🙋 没有等到选择")
+            log_service.info("SCRIPT", f"🙋 收到回复：{session.choice or resolution}（{note}）" if by in {"agent", "user"} else "🙋 没有等到选择")
         elif resolution != "stopped":
             who = {"agent": "agent", "user": "用户"}.get(by, "")
             result = {
@@ -433,7 +431,8 @@ class RunSupportMixin:
             log_service.info("SCRIPT", f"🆘 求助结束：{who}{result}" + (f"（{note}）" if note else ""))
         if resolution in {"retry", "continue"}:
             if not self._wait_if_paused(evt):
-                return "stopped", by, note
+                session.resolution, session.choice = "stopped", 0
+                return session
             if held_keys or held_buttons:
                 controller = self._get_controller()
                 with self._open_input_session("tap", "恢复求助前按住的键"):
@@ -441,7 +440,7 @@ class RunSupportMixin:
                         self._track_key_down(scan_code, controller)
                     for button in held_buttons:
                         self._track_mouse_down(button, controller)
-        return resolution, by, note
+        return session
 
     # ---- 协助动作 ----
 
@@ -449,9 +448,11 @@ class RunSupportMixin:
         """接口线程调用：求助期间做一个动作，返回结果和做完后的画面。"""
         return self._assist_desk.act(run_id, assist_id, action, note[:300], params)
 
-    def assist_finish(self, assist_id: str, resolution: str, *, note: str = "", by: str = "agent", run_id: str = "") -> dict[str, Any]:
+    def assist_finish(
+        self, assist_id: str, resolution: str, *, note: str = "", by: str = "agent", run_id: str = "", choice: int = 0
+    ) -> dict[str, Any]:
         active = self._active_run
-        result = self._assist_desk.finish(assist_id, resolution, note=note[:300], by=by, run_id=run_id)
+        result = self._assist_desk.finish(assist_id, resolution, note=note[:300], by=by, run_id=run_id, choice=choice)
         return {**result, "assist_enabled": bool(active and active.options.assist)}
 
     def _script_goal(self, script_id: str) -> str:

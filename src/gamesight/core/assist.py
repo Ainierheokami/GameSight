@@ -37,15 +37,21 @@ _RESOLUTION_TEXT = {
     "timeout": "没等到处理，已超时",
     "stopped": "运行已停止",
 }
-_HOW_TO_PICK = "用 assist_finish，resolution 写 continue，note 开头写选项编号，后面简单说理由，比如「2 正好补上羁绊」。"
+_HOW_TO_PICK = "用 assist_finish，resolution 写 continue，choice 写选项编号（从 1 开始），note 写一句理由。"
 
 
-def picked_option(note: str, count: int) -> int | None:
-    """回复开头的选项编号（从 1 开始）；没写或超出范围返回 None。"""
+def _picked_option(choice: int, note: str, count: int) -> int:
+    """选了第几个（从 1 开始）。note 开头写了编号也认，和 choice 对不上时不猜，让对方重说。"""
 
-    found = re.match(r"\s*(?:我?选择?|选项|第)*\s*(\d{1,2})(?!\d)", note)
-    number = int(found.group(1)) if found else 0
-    return number if 1 <= number <= count else None
+    found = re.match(r"\s*(?:我?选择?|选项|第)*\s*(\d{1,2})(?=$|[\s,，.。、:：;；）)】]|号|项|个)", note)
+    written = int(found.group(1)) if found else 0
+    if choice and written and choice != written:
+        raise AssistError(422, f"choice 是 {choice}，note 开头写的却是 {written}，不知道听哪个。{_HOW_TO_PICK}")
+    number = choice or written
+    if not 1 <= number <= count:
+        problem = f"编号 {number} 超出范围，只有 1 到 {count}。" if number else "没看到选项编号。"
+        raise AssistError(422, problem + _HOW_TO_PICK)
+    return number
 
 
 class AssistError(RuntimeError):
@@ -90,6 +96,7 @@ class AssistSession:
     request: AssistRequest | None = None
     # 不是卡住，是请对方几选一：只收编号，不许动画面
     options: list[str] = field(default_factory=list)
+    choice: int = 0  # 选了第几个，从 1 开始
     resolution: str = ""
     by: str = ""
     note: str = ""
@@ -253,13 +260,15 @@ class AssistDesk:
                 raise AssistError(504, "这个动作一直没能开始（可能在等用户空出键鼠），已经撤回，没有执行。稍后可以重试。")
             raise AssistError(409, f"求助已经结束（{_RESOLUTION_TEXT.get(session.resolution, session.resolution)}），这个动作没有执行。")
 
-    def finish(self, assist_id: str, resolution: str, *, note: str = "", by: str = "agent", run_id: str = "") -> dict[str, Any]:
+    def finish(
+        self, assist_id: str, resolution: str, *, note: str = "", by: str = "agent", run_id: str = "", choice: int = 0
+    ) -> dict[str, Any]:
         if resolution not in RESOLUTIONS:
             raise AssistError(422, f"resolution 只能是 {' / '.join(RESOLUTIONS)}")
         with self._cond:
             session = self._require_locked(assist_id, run_id)
-            if session.options and resolution in {"retry", "continue"} and picked_option(note, len(session.options)) is None:
-                raise AssistError(422, f"没看到有效的编号。{_HOW_TO_PICK}")
+            if session.options and resolution in {"retry", "continue"}:
+                session.choice = _picked_option(choice, note, len(session.options))
             session.resolution, session.by, session.note = resolution, by, note
             # 还没真正发出的动作不再执行
             if session.request is not None and session.request.state in {"queued", "running"}:

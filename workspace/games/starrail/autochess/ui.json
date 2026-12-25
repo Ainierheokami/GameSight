@@ -14,7 +14,7 @@
   "boss_word": "首领",
   "result_words": {"win": "胜利|成功|职级提升", "lose": "失败"},
   "occupied_std": 40.0,
-  "timing": {"settle_seconds": 0.8, "action_timeout_seconds": 4, "screen_timeout_seconds": 40, "battle_poll_seconds": 4, "battle_stall_seconds": 60, "battle_minutes": 25, "new_node_seconds": 2.0, "ask_seconds": 120},
+  "timing": {"settle_seconds": 0.8, "action_timeout_seconds": 4, "screen_timeout_seconds": 40, "battle_poll_seconds": 4, "battle_stall_seconds": 60, "battle_minutes": 25, "new_node_seconds": 2.0},
   "screens": [
     {"id": "payment", "name": "付费或兑换界面", "kind": "stop", "all": ["星琼不足|充值|确认支付|古老梦华|购买确认"], "calibrated": false, "source": "guess", "reason": "停在要花付费货币的界面，不继续点"},
     {"id": "kicked", "name": "账号在别处登录", "kind": "stop", "all": ["其他设备登录|其他地方登录|登录已失效"], "calibrated": false, "source": "guess", "reason": "账号在别处登录，确认没人在用后再跑"},

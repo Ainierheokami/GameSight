@@ -91,6 +91,7 @@ class Options:
     difficulty: int = 0  # 敌人难度最高多少；0 表示打已解锁的最高难度
     mode: str = ""  # ui.json 的 modes 里的一种；空就用它的 default_mode
     choices: str = "hybrid"  # hybrid 本地拿不准才问；auto 只用本地规则；agent 每次都问
+    ask_seconds: float = 240.0  # 请人选时最多等多久；本地模型和游戏抢显卡，一轮就要一两分钟
     skip_if_full: bool = True
 
 
@@ -872,7 +873,7 @@ class ChessSession:
         if target is not None:
             wanted = "、".join(f"{unit}{'（主C）' if unit in target.carries else ''}" for unit in target.areas)
             lines.append(f"照着打的攻略：{target.title}，要凑 {wanted}")
-        reply = answer, number, _who, _note = self.device.ask_choice("\n".join(lines), texts, float(self.timing["ask_seconds"]))
+        reply = answer, number, _who, _note = self.device.ask_choice("\n".join(lines), texts, self.options.ask_seconds)
         if answer == "stopped":
             raise Stopped
         if answer in {"abort", "skip_script"}:

@@ -722,13 +722,22 @@ def test_a_choice_is_answered_with_a_number_and_never_touches_the_screen(pick) -
     with pytest.raises(assist_module.AssistError) as refused:
         pick.runner.assist_act("run-1", asked["id"], "click", x=500, y=300)
     assert refused.value.code == 409
-    for note in ("", "金币", "3 都要"):
-        with pytest.raises(assist_module.AssistError):
-            pick.runner.assist_finish(asked["id"], "continue", note=note, run_id="run-1")
-    pick.runner.assist_finish(asked["id"], "continue", note="2 缺装备", run_id="run-1")
+    for choice, note in ((0, ""), (0, "2星角色多"), (3, "都要"), (1, "2 缺装备")):
+        with pytest.raises(assist_module.AssistError) as refused:
+            pick.runner.assist_finish(asked["id"], "continue", note=note, run_id="run-1", choice=choice)
+        assert refused.value.code == 422
+    pick.runner.assist_finish(asked["id"], "continue", note="缺装备", run_id="run-1", choice=2)
     report = pick.finish()
-    assert pick.picked == [("continue", 2, "agent", "2 缺装备")] and report["outcome"] == "succeeded"
+    assert pick.picked == [("continue", 2, "agent", "缺装备")] and report["outcome"] == "succeeded"
     assert not any(call[0] == "mouse_down" for call in pick.pad.calls)
+
+
+def test_the_number_may_also_lead_the_note(pick) -> None:
+    pick.start("pick()")
+    asked = pick.wait_help()
+    pick.runner.assist_finish(asked["id"], "continue", note="选 2，缺装备", run_id="run-1")
+    pick.finish()
+    assert pick.picked[0][:2] == ("continue", 2)
 
 
 def test_nobody_to_ask_means_no_waiting(pick) -> None:

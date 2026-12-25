@@ -7,7 +7,7 @@
   "enabled": true,
   "steps": [
     "foreground_window",
-    "auto_chess(runs=\"{runs}\", max_rounds=\"{max_rounds}\", max_minutes=\"{max_minutes}\", difficulty=\"{difficulty}\", mode=\"{mode}\", choices=\"{choices}\", skip_if_full=\"{skip_if_full}\", trial=\"{trial}\", on_failure=\"abort\")"
+    "auto_chess(runs=\"{runs}\", max_rounds=\"{max_rounds}\", max_minutes=\"{max_minutes}\", difficulty=\"{difficulty}\", mode=\"{mode}\", choices=\"{choices}\", ask_seconds=\"{ask_seconds}\", skip_if_full=\"{skip_if_full}\", trial=\"{trial}\", on_failure=\"abort\")"
   ],
   "scope": "game",
   "params": [
@@ -61,6 +61,14 @@
         "auto": "只用内置规则",
         "agent": "每次都问助手"
       }
+    },
+    {
+      "name": "ask_seconds",
+      "type": "integer",
+      "description": "请助手选时最多等几秒，等不到就按内置规则选；这些选择界面没有倒计时",
+      "default": 240,
+      "min": 30,
+      "max": 900
     },
     {
       "name": "skip_if_full",
