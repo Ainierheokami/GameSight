@@ -353,6 +353,16 @@ class RunSupportMixin:
             run.declined += 1
         return resolution
 
+    def _ask_about_display(self, reason: str, over: Any) -> None:
+        """虚拟屏一直没恢复：用求助通道告诉接手的人。恢复了自动收起；要求中断就停掉运行。"""
+        run = self._active_run
+        if run is None or run.thread_id != threading.get_ident() or not run.options.assist:
+            log_service.warn("SCRIPT", f"🛡️ {reason}")
+            return
+        asked = self._hold_for_answer(run, reason, "虚拟屏", None, None, MAX_TIMEOUT_SECONDS, until=over)
+        if asked.resolution in {"abort", "skip_script"}:
+            self._stop_event.set()
+
     def ask_choice(
         self, reason: str, options: list[str], *, seconds: float, step: str = "", game: Any | None = None, stop_event: Any = None
     ) -> tuple[str, int, str, str]:
@@ -367,9 +377,10 @@ class RunSupportMixin:
         return asked.resolution, asked.choice, asked.by, asked.note
 
     def _hold_for_answer(
-        self, run: _ActiveRun, reason: str, step: str, game: Any | None, stop_event: Any, seconds: float, options: list[str] | None = None
-    ) -> AssistSession:
-        """停住等处理，返回已经有结果的那次求助。"""
+        self, run: _ActiveRun, reason: str, step: str, game: Any | None, stop_event: Any, seconds: float, options: list[str] | None = None,
+        *, until: Any = None,
+    ) -> AssistSession:  # fmt: skip
+        """停住等处理，返回已经有结果的那次求助。until 给了就不拍画面，它返回真时自动结束。"""
         game = game or self._step_game
         evt = stop_event or self._stop_event
         timeout = min(MAX_TIMEOUT_SECONDS, max(MIN_TIMEOUT_SECONDS, float(seconds)))
@@ -393,7 +404,10 @@ class RunSupportMixin:
             goal=self._script_goal(run.script_id),
             options=list(options or ()),
         )
-        self._look_for_assist(session, game)
+        if until is None:
+            self._look_for_assist(session, game)
+        else:
+            session.look(b"", [], "游戏正藏着")
         session.deadline = clock() + timeout
         run.recorder.assist_opened(session.id, reason, step, session.opened_at)
         with self._lock:
@@ -408,7 +422,7 @@ class RunSupportMixin:
 
         resolution, by, note = self._assist_desk.serve(
             session,
-            stopped=lambda: evt.is_set() or self._stop_event.is_set(),
+            stopped=lambda: evt.is_set() or self._stop_event.is_set() or (until is not None and until()),
             paused=lambda: not self._pause_event.is_set(),
             clock=clock,
             perform=lambda opened, request: self._perform_assist(opened, request, game),
@@ -421,6 +435,8 @@ class RunSupportMixin:
         with self._lock:
             if self._current_status.is_running and self._current_status.status == "needs_help":
                 self._current_status.status = "running"
+        if until is not None:
+            return session
         if options:
             log_service.info("SCRIPT", f"🙋 收到回复：{session.choice or resolution}（{note}）" if by in {"agent", "user"} else "🙋 没有等到选择")
         elif resolution != "stopped":

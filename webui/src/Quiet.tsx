@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
 import { HttpError, loadFailure, request, sendJson, type Loaded } from "./http";
-import { QUIET_DEFAULTS, parseQuietInfo, quietWaitingText, type QuietInfo, type QuietSettings, type QuietStatus } from "./quietState";
+import { QUIET_DEFAULTS, parseQuietInfo, quietWaitingText, shelterText, type QuietInfo, type QuietSettings, type QuietStatus, type ShelterStatus } from "./quietState";
 import "./Quiet.css";
 
 /** 运行中等用户停手时的横条。 */
@@ -9,6 +9,36 @@ export function QuietWaiting({ quiet }: { quiet: QuietStatus }) {
     <div className="quiet-waiting" role="status">
       <strong>正在等你停手</strong>
       <span>{quietWaitingText(quiet)}。放开键盘鼠标，脚本会自己接着跑。</span>
+    </div>
+  );
+}
+
+/** 虚拟屏没了，游戏先藏着：说明情况，随时能把游戏找回来。 */
+export function GameHidden({ shelter }: { shelter: ShelterStatus }) {
+  const [note, setNote] = useState("");
+  const [busy, setBusy] = useState(false);
+  const act = (path: string, done: string) => {
+    setBusy(true);
+    request(path, { method: "POST" })
+      .then(() => setNote(done), (error: unknown) => setNote(error instanceof Error ? error.message : String(error)))
+      .finally(() => setBusy(false));
+  };
+  return (
+    <div className="quiet-waiting quiet-blocked" role="status">
+      <strong>游戏先藏起来了</strong>
+      <span>{shelterText(shelter)}</span>
+      {note && <span>{note}</span>}
+      <span className="quiet-blocked-actions">
+        <button type="button" disabled={busy} onClick={() => act("/api/shelter/show", "已放到主屏，脚本先暂停。")}>把游戏显示到主屏</button>
+        {shelter.problem && (
+          <>
+            <button type="button" className="secondary" disabled={busy} onClick={() => act("/api/shelter/retry", "正在重试。")}>再试一次</button>
+            <button type="button" className="secondary" disabled={busy} onClick={() => act("/api/vdd/restart-driver", "驱动已重启，正在重建虚拟屏。")}>
+              重启虚拟屏驱动
+            </button>
+          </>
+        )}
+      </span>
     </div>
   );
 }

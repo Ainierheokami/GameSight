@@ -146,8 +146,6 @@ stealth_status_bar.set_state_collector(_collect_stealth_snapshot)
 
 def _pre_restart_cleanup() -> None:
     """服务退出/重启前快速唤醒阻塞请求并停止后台守护与虚拟屏。"""
-    from gamesight.vdd import parsec_vdd_manager
-
     for fn in (
         user_prompt_broker.shutdown_waiters,
         lambda: script_runner.interrupt(INTERRUPTED_REASON),
@@ -156,7 +154,7 @@ def _pre_restart_cleanup() -> None:
         execution_hotkey_manager.stop,
         capture_manager.close,
         live_viewer.close,
-        parsec_vdd_manager.close,
+        _leave_virtual_display,
     ):
         try:
             fn()
@@ -173,6 +171,7 @@ async def lifespan(_app: FastAPI):
     enable_per_monitor_dpi_awareness()
     macro_runtime.start()
     execution_hotkey_manager.start()
+    shelter.start()
     stealth_status_bar.start()
     stamina_scheduler.start()
     log_service.info("SYSTEM", f"GameSight 服务已启动 (v{__version__})，端口 8787 就绪。")
@@ -184,7 +183,7 @@ async def lifespan(_app: FastAPI):
         script_runner.interrupt(INTERRUPTED_REASON)
         stamina_scheduler.stop()
         stealth_status_bar.stop()
-        parsec_vdd_manager.close()
+        _leave_virtual_display()
         execution_hotkey_manager.stop()
         macro_runtime.close()
         capture_manager.close()
@@ -301,6 +300,15 @@ def _on_vdd_focus_release(hwnds: set[int]) -> None:
 
 _parsec_vdd_manager.add_focus_listener(_on_vdd_focus_release)
 script_runner.guard_virtual_display(_parsec_vdd_manager.strays)
+shelter = script_runner.attach_shelter(app_paths.var_dir / "run" / "shelter", _parsec_vdd_manager)
+
+
+def _leave_virtual_display() -> None:
+    """退出时虚拟屏上还有游戏，就留给守护进程看着；没有就照旧拔掉。"""
+    if not shelter.leave():
+        _parsec_vdd_manager.close()
+
+
 execution_hotkey_manager = ExecutionHotkeyManager(
     config_path=app_paths.config_dir / "execution_hotkeys.json",
     script_runner=script_runner,
@@ -1705,7 +1713,10 @@ def remove_vdd_display(target: str) -> dict[str, object]:
     from gamesight.vdd import parsec_vdd_manager
 
     try:
-        return parsec_vdd_manager.remove_display(target)
+        removed = parsec_vdd_manager.remove_display(target)
+        if shelter.json()["guarding"]:
+            shelter.show()  # 用户自己要拔的，游戏放到主屏，不藏着
+        return removed
     except ValueError as error:
         raise HTTPException(422, str(error)) from error
     except RuntimeError as error:
@@ -1766,6 +1777,41 @@ def save_quiet_settings(request: QuietSettingsRequest) -> dict[str, object]:
     quiet_settings.save(replace(quiet_settings.load(), **request.model_dump(exclude_none=True)))
     return _quiet_info()
 
+
+
+@app.post("/api/shelter/show")
+def show_sheltered_game() -> dict[str, object]:
+    """把虚拟屏上（或藏着）的游戏显示到主屏。正在跑的脚本会先暂停。"""
+    if not shelter.json()["guarding"]:
+        raise HTTPException(409, "现在没有放在虚拟屏上的游戏。")
+    shelter.show()
+    return {"ok": True}
+
+
+@app.post("/api/shelter/retry")
+def retry_virtual_display() -> dict[str, object]:
+    """虚拟屏重建次数用完后，用户要求再试。"""
+    _parsec_vdd_manager.try_again()
+    return {"ok": True}
+
+
+@app.post("/api/vdd/restart-driver")
+def restart_vdd_driver() -> dict[str, object]:
+    """用户点的「重启虚拟屏驱动」。只重启 Parsec 这一个虚拟显示设备；没有管理员权限时弹一次系统确认。"""
+    from gamesight.vdd_device import find_devices, restart_device
+
+    devices = find_devices()
+    if len(devices) != 1:
+        raise HTTPException(409, "没找到 Parsec 虚拟显示设备。" if not devices else "有不止一个 Parsec 虚拟显示设备，分不清该重启哪个。")
+    if not devices[0].problem:
+        raise HTTPException(409, "虚拟屏驱动现在是正常的，不用重启。")
+    try:
+        restart_device(devices[0], ask=True)
+    except (OSError, subprocess.SubprocessError) as error:
+        raise HTTPException(500, str(error)) from error
+    _parsec_vdd_manager.try_again()
+    log_service.info("CAPTURE", "🖥️ 按你的要求重启了虚拟屏驱动。")
+    return {"ok": True}
 
 
 class TemplateTestRequest(BaseModel):

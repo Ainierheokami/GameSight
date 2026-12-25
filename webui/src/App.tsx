@@ -16,7 +16,7 @@ import "./App.css";
 import LiveView from "./LiveView";
 import AssistCard, { type AssistStatus } from "./AssistCard";
 import Overview from "./Overview";
-import { QuietBlocked, QuietSettingsCard, QuietWaiting } from "./Quiet";
+import { GameHidden, QuietBlocked, QuietSettingsCard, QuietWaiting } from "./Quiet";
 import { AssetUsage, ScreenRules, ScriptList, ScriptRelations, TaskList } from "./Relations";
 import RunDialog, { type RunOptions, type RunRequest } from "./RunDialog";
 import RunsView, { type RunsFocus } from "./RunsView";
@@ -3123,7 +3123,7 @@ export default function App() {
         const res = await api<{ status: ExecutionStatus; pending_prompts?: AgentPrompt[] }>("/api/execution/status");
         if (!active) return;
         const s = res.status;
-        const eSig = `${s.is_running}|${s.is_paused}|${s.status}|${s.target_id}|${s.current_step_index}|${s.current_step_expr}|${s.current_step_hint || ""}|${s.error_message || ""}|${s.captured_hwnd || ""}|${s.virtual_display}|${s.run_id}|${JSON.stringify(s.assist)}|${s.quiet ? `${s.quiet.enabled}:${s.quiet.waiting}:${s.quiet.reason}:${Math.floor(s.quiet.waited_seconds ?? 0)}` : s.quiet}`;
+        const eSig = `${s.is_running}|${s.is_paused}|${s.status}|${s.target_id}|${s.current_step_index}|${s.current_step_expr}|${s.current_step_hint || ""}|${s.error_message || ""}|${s.captured_hwnd || ""}|${s.virtual_display}|${s.run_id}|${JSON.stringify(s.assist)}|${s.quiet ? `${s.quiet.enabled}:${s.quiet.waiting}:${s.quiet.reason}:${Math.floor(s.quiet.waited_seconds ?? 0)}:${JSON.stringify(s.quiet.shelter)}` : s.quiet}`;
         if (eSig !== execSigRef.current) {
           execSigRef.current = eSig;
           setExecStatus(s);
@@ -4063,6 +4063,16 @@ export default function App() {
               {execStatus.quiet.waiting ? "正在等你停手" : `安静模式：${execStatus.quiet.enabled ? "开" : "关"}`}
             </button>
           )}
+          {execStatus.quiet?.shelter?.guarding && !execStatus.quiet.shelter.shown && !execStatus.quiet.shelter.hidden && (
+            <button
+              type="button"
+              className="service-quiet"
+              title="把虚拟屏上的游戏移到主屏来看；正在跑的脚本会先暂停"
+              onClick={() => void request("/api/shelter/show", { method: "POST" }).then(() => setNote("游戏已移到主屏。"), (error) => setNote(String(error)))}
+            >
+              把游戏显示到主屏
+            </button>
+          )}
           {systemStatus && (systemStatus.has_any_update || systemStatus.needs_restart) && (
             <button
               type="button"
@@ -4210,6 +4220,7 @@ export default function App() {
           </div>
         )}
 
+        {execStatus.quiet?.shelter?.hidden && <GameHidden shelter={execStatus.quiet.shelter} />}
         {execStatus.quiet?.waiting && <QuietWaiting quiet={execStatus.quiet} />}
         {quietBlocked && (
           <QuietBlocked

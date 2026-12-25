@@ -16,6 +16,7 @@ import os
 from pathlib import Path
 import subprocess
 import sys
+import threading
 from threading import Event, RLock, Thread
 import time
 from urllib.request import Request, urlopen
@@ -23,6 +24,7 @@ from urllib.request import Request, urlopen
 from gamesight.core.logging_service import log_service
 from gamesight.storage import app_paths
 from gamesight.stray_windows import StrayWindows
+from gamesight.vdd_device import DeviceReset
 from gamesight.windowing import MonitorInfo, list_monitors, parse_size, release_cursor_clip
 
 # 官方签名的 Parsec Virtual Display Driver 0.45 独立安装程序
@@ -32,6 +34,7 @@ PARSEC_VDD_RELEASES_URL = "https://github.com/nomi-san/parsec-vdd/releases"
 
 # {00b41627-04c4-429e-a26e-0265cf50c8fa} (来自 nomi-san/parsec-vdd core/parsec-vdd.h)
 _VDD_ADAPTER_GUID_BYTES = bytes.fromhex("2716b400c4049e42a26e0265cf50c8fa")
+_VDD_ADAPTER_GUID = "00b41627-04c4-429e-a26e-0265cf50c8fa"
 _VDD_IOCTL_ADD = 0x0022E004
 _VDD_IOCTL_REMOVE = 0x0022A008
 _VDD_IOCTL_UPDATE = 0x0022A00C
@@ -47,6 +50,9 @@ _HUNG_FOCUS_SECONDS = 10.0
 _LOST_AFTER_FAILED_PINGS = 3
 _LOST_WARN_SECONDS = 60.0
 _SCREENS_STEADY_SECONDS = 5.0
+# 驱动反复崩溃时，第几次重建前等多久；一段时间内次数用完就先不建了
+_REBUILD_DELAYS = (0.0, 10.0, 30.0, 60.0, 120.0)
+_REBUILD_WINDOW_SECONDS = 1800.0
 _PROCESS_QUERY_LIMITED_INFORMATION = 0x1000
 _STILL_ACTIVE = 259
 
@@ -272,7 +278,7 @@ def _close_vdd_handle(handle: int | None) -> None:
         ctypes.windll.kernel32.CloseHandle(wintypes.HANDLE(handle))
 
 
-def _vdd_ioctl(handle: int, code: int, data: bytes = b"") -> int:
+def _vdd_ioctl(handle: int, code: int, data: bytes = b"", *, timeout_ms: int = 5000) -> int:
     kernel32 = ctypes.windll.kernel32
     in_buf = (ctypes.c_ubyte * 32)()
     for idx, byte in enumerate(data[:32]):
@@ -298,7 +304,7 @@ def _vdd_ioctl(handle: int, code: int, data: bytes = b"") -> int:
             wintypes.HANDLE(handle),
             ctypes.byref(overlapped),
             ctypes.byref(transferred),
-            5000,
+            timeout_ms,
             False,
         )
         if not ok:
@@ -533,6 +539,9 @@ class ParsecVddManager:
         self._handle: int | None = None
         self._lost_at: float | None = None  # 驱动崩溃、虚拟屏没了的时刻；等 Windows 把它拉起来再建一块
         self._lost_warned = False
+        self._rebuilt_at: list[float] = []
+        self.problem = ""  # 虚拟屏为什么还没恢复，给用户看的
+        self.device_reset = DeviceReset()
         self._screens: tuple[dict[str, tuple[int, int, int]], float] | None = None  # 等恢复期间用户屏幕的样子，从何时起没变
         self._indices: list[int] = []
         self._managed_devices: dict[int, set[str]] = {}
@@ -709,7 +718,7 @@ class ParsecVddManager:
             if not handle or not has_displays:
                 return
             try:
-                _vdd_ioctl(handle, _VDD_IOCTL_UPDATE)
+                _vdd_ioctl(handle, _VDD_IOCTL_UPDATE, timeout_ms=1000)
                 failed = 0
             except Exception as error:
                 failed += 1
@@ -728,20 +737,99 @@ class ParsecVddManager:
         _close_vdd_handle(handle)
         log_service.warn("CAPTURE", "🖥️ 虚拟屏驱动停了（多半是切换串流时崩溃），等它恢复后重新建虚拟屏。")
 
+    def _waiting_to_rebuild(self) -> bool:
+        """刚建好又崩溃，隔得越来越久再建；短时间里次数用完就等。"""
+
+        assert self._lost_at is not None
+        now = time.monotonic()
+        self._rebuilt_at = [at for at in self._rebuilt_at if now - at < _REBUILD_WINDOW_SECONDS]
+        times = len(self._rebuilt_at)
+        if times >= len(_REBUILD_DELAYS):
+            self.problem = f"虚拟屏驱动半小时内崩溃了 {times + 1} 次，先不再重建"
+            return True
+        if now - self._lost_at < _REBUILD_DELAYS[times]:
+            self.problem = f"虚拟屏驱动又停了，隔 {_REBUILD_DELAYS[times]:.0f} 秒再重建"
+            return True
+        return False
+
+    def try_again(self) -> None:
+        """用户点了「重试」：次数清零，马上再来。"""
+        with self._lock:
+            self._rebuilt_at.clear()
+            self.device_reset.clear()
+
+    # ---- 交给守护进程、再接回来 ----
+
+    def managed_windows(self) -> list[ManagedVddWindow]:
+        with self._lock:
+            return list(self._managed_windows.values())
+
+    def display_state(self) -> dict[str, object]:
+        with self._lock:
+            return {
+                "indices": list(self._indices),
+                "mode": list(self._mode),
+                "devices": {str(index): sorted(names) for index, names in self._managed_devices.items()},
+            }
+
+    def adopt(self, display: dict[str, object], windows: list[tuple[int, int]]) -> bool:
+        """接手另一个进程建的虚拟屏和上面的窗口；屏掉了也没关系，心跳发现后会重建。"""
+        indices = [int(index) for index in display.get("indices") or ()]  # type: ignore[union-attr]
+        if not indices:
+            return False
+        with self._lock:
+            if self._indices:
+                return False
+            self._indices = indices
+            mode = display.get("mode")
+            if isinstance(mode, (list, tuple)) and len(mode) == 3:
+                self._mode = (int(mode[0]), int(mode[1]), int(mode[2]))
+            devices = display.get("devices")
+            self._managed_devices = {int(k): set(v) for k, v in devices.items()} if isinstance(devices, dict) else {}
+            try:
+                self._ensure_handle()
+            except (OSError, RuntimeError):
+                self._lost_at = time.monotonic()  # 驱动现在不在，等它回来重建
+            else:
+                self._ensure_heartbeat()
+        for hwnd, pid in windows:
+            self.register_managed_window(hwnd, pid=pid)
+        self._ensure_watchdog()
+        return True
+
+    def let_go(self) -> None:
+        """不再管这块虚拟屏，但不拔它：另一个进程接着管。"""
+        self._watch_stop.set()
+        self._stop_event.set()
+        with self._lock:
+            handle, self._handle, self._lost_at = self._handle, None, None
+            self._indices.clear()
+            self._managed_devices.clear()
+            self._managed_windows.clear()
+            self._had_managed_windows = False
+            self._reset_topology_state()
+        for thread in (self._ping_thread, self._watch_thread):
+            if thread is not None and thread is not threading.current_thread():
+                thread.join(2.0)
+        _close_vdd_handle(handle)
+
     def _revive_display(self) -> bool:
         """驱动回来后按原来的大小重建虚拟屏，窗口由 keep_windows_on_display 放回去；还没回来返回 False。"""
 
         assert self._lost_at is not None
         # 换设备串流时主屏会变成新设备要的大小；还在变就加屏，会把旧的分辨率当成用户的改回去
+        if self._waiting_to_rebuild():
+            return False
         now, screens = time.monotonic(), _user_screens()
         if self._screens is None or self._screens[0] != screens:
             self._screens = (screens, now)
         if not find_parsec_vdd_device_paths():
-            if not self._lost_warned and time.monotonic() - self._lost_at >= _LOST_WARN_SECONDS:
+            self.problem = self.device_reset.step(now - self._lost_at) or "虚拟屏驱动停了，正在等它恢复"
+            if not self._lost_warned and now - self._lost_at >= _LOST_WARN_SECONDS:
                 self._lost_warned = True
-                log_service.warn("CAPTURE", "🖥️ 虚拟屏驱动一直没恢复，安静模式先不操作游戏；可以在设备管理器里重新启用它。")
+                log_service.warn("CAPTURE", f"🖥️ 虚拟屏 {_LOST_WARN_SECONDS:.0f} 秒还没恢复：{self.problem}。游戏先藏着，脚本停着等。")
             return False
-        if now - self._screens[1] < _SCREENS_STEADY_SECONDS:
+        if not self.device_reset.healthy() or now - self._screens[1] < _SCREENS_STEADY_SECONDS:
             return False
         with self._lock:
             previous, devices = list(self._indices), dict(self._managed_devices)
@@ -761,6 +849,9 @@ class ParsecVddManager:
         with self._lock:
             for hwnd, item in list(self._managed_windows.items()):
                 self._managed_windows[hwnd] = replace(item, device_name=new or item.device_name)
+        self._rebuilt_at.append(time.monotonic())
+        self.problem = ""
+        self.device_reset.done()
         log_service.info("CAPTURE", "🖥️ 虚拟屏驱动恢复了，已重新建好虚拟屏。")
         return True
 

@@ -11,6 +11,7 @@ import time
 from typing import Any
 
 from gamesight.core.logging_service import log_service
+from gamesight.core.managed import game_process_name
 from gamesight.input.quiet import (
     InputLease,
     QuietDesktop,
@@ -136,6 +137,8 @@ class GameWindowKeeper:
             if hwnd not in self._moves:
                 self._moves[hwnd] = 0
                 self._newest_at = self._desktop.now()
+                if self._on_display(hwnd):  # 守护进程已经抢先挪过来了，这里只登记
+                    self._place(hwnd, game)
             if self._moves[hwnd] >= _MAX_MOVES or self._on_display(hwnd) or self._desktop.is_hung(hwnd):
                 continue
             self._moves[hwnd] += 1
@@ -199,6 +202,7 @@ class QuietMode:
         self._serving: set[str] = set()
         self.lease = InputLease(desktop, self, store.load)
         self.keeper: GameWindowKeeper | None = None
+        self.shelter: Any | None = None  # 和守护进程打交道的，见 gamesight.shelter
 
     # ---- 开关 ----
 
@@ -225,6 +229,17 @@ class QuietMode:
     def serves(self, game: Any | None) -> bool:
         return game is not None and str(getattr(game, "id", "") or "") in self._serving
 
+    def programs(self) -> list[str]:
+        """这次运行要放到虚拟屏的程序：游戏和它的启动器。没在运行、也不在启动时是空的。"""
+        if self.keeper is None or self._runner._programs is None:
+            return []
+        self.serve(self._runner._step_game)
+        found = []
+        for game in self._runner._programs.games():
+            if self.serves(game):
+                found += [game_process_name(game), str(getattr(game, "launcher_process", "") or "")]
+        return [f"{name.lower().removesuffix('.exe')}.exe" for name in found if name]
+
     def _game_windows(self) -> list[tuple[int, Any]]:
         programs = self._runner._programs
         self.serve(self._runner._step_game)
@@ -237,6 +252,8 @@ class QuietMode:
         self.lease.reset_run()
         if self._run_choice:
             self.watch_windows()
+            if self.shelter is not None:
+                self.shelter.reclaim()  # 上次用户拿到主屏看的，这次要跑了可以放回去
 
     def end(self) -> None:
         if self._run_choice:
@@ -275,6 +292,8 @@ class QuietMode:
             raise QuietUnavailable(NO_DISPLAY)
         self._created_display = not had_any and bool(parsec_vdd_manager.status().get("active_indices"))
         self.watch_windows().expect_window()
+        if self.shelter is not None:
+            self.shelter.ready()
 
     def launched_outside_run(self) -> None:
         """不经过脚本直接启动游戏时，也看着它的窗口一阵子。"""
@@ -303,6 +322,7 @@ class QuietMode:
         return {
             "enabled": self.active,
             "waiting": self.lease.waiting,
+            **({"shelter": self.shelter.json()} if self.shelter is not None else {}),
             "reason": self.lease.reason,
             "waited_seconds": round(self.lease.waited_seconds, 1),
         }

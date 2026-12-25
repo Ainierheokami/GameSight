@@ -1,7 +1,15 @@
 import { durationText } from "./runs.ts";
 
 export type QuietSettings = { enabled: boolean; idle_seconds: number; max_wait_seconds: number; restore_mouse: boolean };
-export type QuietStatus = { enabled: boolean; waiting: boolean; reason?: string | null; waited_seconds?: number | null };
+/** guarding：虚拟屏上有游戏；hidden：虚拟屏没了，游戏先藏着；shown：用户把游戏拿到了主屏；problem：虚拟屏为什么没恢复。 */
+export type ShelterStatus = { guarding: boolean; hidden: boolean; shown: boolean; seconds: number; problem: string };
+export type QuietStatus = {
+  enabled: boolean;
+  waiting: boolean;
+  reason?: string | null;
+  waited_seconds?: number | null;
+  shelter?: ShelterStatus | null;
+};
 
 export const QUIET_DEFAULTS: QuietSettings = { enabled: true, idle_seconds: 8, max_wait_seconds: 600, restore_mouse: true };
 
@@ -31,4 +39,9 @@ export function parseQuietInfo(body: unknown): QuietInfo | null {
 export const quietWaitingText = (quiet: QuietStatus): string => {
   const waited = typeof quiet.waited_seconds === "number" ? `，已等 ${durationText(Math.floor(quiet.waited_seconds))}` : "";
   return `${quiet.reason || "你正在用电脑"}${waited}`;
+};
+
+export const shelterText = (shelter: ShelterStatus): string => {
+  const waited = shelter.seconds > 0 ? `，已藏 ${durationText(Math.floor(shelter.seconds))}` : "";
+  return `${shelter.problem || "虚拟屏刚没了，正在恢复"}${waited}。游戏还开着，进度没丢；恢复后会自己放回去接着跑。`;
 };

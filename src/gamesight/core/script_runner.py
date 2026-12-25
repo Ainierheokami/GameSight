@@ -106,6 +106,8 @@ _PROGRAM_STEP_KINDS = {
 # 游戏窗口重建、显示器切换时会有几秒抓不到画面
 # 虚拟屏被踢掉或驱动崩溃后，最多等这么久让它接回来
 _DISPLAY_BACK_SECONDS = 75.0
+_SHELTER_HELP_SECONDS = 60.0
+_SHELTER_REBUILD_SECONDS = 8.0
 _FRAME_WAIT_SECONDS = 6.0
 
 
@@ -902,6 +904,7 @@ class ScriptRunner(RecoverMixin, ScreenNavMixin, RunSupportMixin):
         self._virtual_display: bool = False
         self._last_work_hwnd: int | None = None
         self._last_work_pos: tuple[int, int] | None = None
+        self._sheltered = False
         self._quiet_mode: Any | None = None
         if quiet_settings is not None and quiet_desktop is not None:
             from gamesight.core.quiet_run import QuietMode
@@ -1025,6 +1028,8 @@ class ScriptRunner(RecoverMixin, ScreenNavMixin, RunSupportMixin):
                 raise NotManagedError("要操作的窗口不是已添加的游戏，没有发送键鼠操作。")
         self._quiet_mode.serve(game)
         self._quiet_mode.desktop.unminimize(hwnd)
+        if self._wait_while_sheltered():
+            raise InputInterrupted("游戏刚从藏着的状态放回来，重新看画面")
         settling = parsec_vdd_manager.settling()
         if on_game_monitor(hwnd) and not settling:
             return
@@ -1042,6 +1047,64 @@ class ScriptRunner(RecoverMixin, ScreenNavMixin, RunSupportMixin):
             raise QuietUnavailable(f"安静模式下没能把游戏放到虚拟屏，没有发送键鼠操作：{problem}") from problem
         raise QuietUnavailable(NO_DISPLAY)
 
+    def attach_shelter(self, folder: Path, manager: Any) -> Any:
+        """接上守护进程：虚拟屏没了时它把游戏藏起来，这边停下等。"""
+        from gamesight.shelter.client import Shelter
+
+        shelter = Shelter(
+            folder,
+            manager,
+            armed=lambda: self.quiet_active,
+            programs=lambda: self._quiet_mode.programs() if self._quiet_mode is not None else [],
+            released=self._game_taken_out,
+        )
+        if self._quiet_mode is not None:
+            self._quiet_mode.shelter = shelter
+        return shelter
+
+    def _game_taken_out(self) -> None:
+        if self.quiet_active and self.pause():
+            log_service.warn("SCRIPT", "⏸️ 游戏显示到你的屏幕上了，脚本先暂停；点继续会把它放回虚拟屏接着跑。")
+
+    def _wait_while_sheltered(self, stop_event: Event | None = None) -> bool:
+        """游戏藏着时停在这里，不操作也不看画面，时间不算脚本的。返回有没有等过。"""
+        shelter = self._quiet_mode.shelter if self._quiet_mode is not None else None
+        if shelter is None or not shelter.hidden() or not self._current_status.is_running or self._stop_event.is_set():
+            return False
+        if self._sheltered:  # 正在为这件事求助，别套着再等一遍
+            raise QuietUnavailable("虚拟屏没恢复，游戏还藏着，现在不能操作。")
+        self._sheltered = True
+        try:
+            self._sit_out(shelter, stop_event)
+        finally:
+            self._sheltered = False
+        return True
+
+    def _sit_out(self, shelter: Any, stop_event: Event | None) -> None:
+        evt = stop_event or self._step_stop or self._stop_event
+        began = time.monotonic()
+        told = False
+        log_service.info("SCRIPT", "🛡️ 虚拟屏没了，游戏先藏着，脚本停下等它恢复。")
+
+        def over() -> bool:
+            return evt.is_set() or self._stop_event.is_set() or not shelter.hidden()
+
+        helped = self._assist_wait_seconds
+        try_at = began + _SHELTER_REBUILD_SECONDS
+        while not over():
+            time.sleep(0.1)
+            if time.monotonic() >= try_at and not shelter.manager.display_state()["indices"]:
+                try_at = time.monotonic() + 30.0
+                try:  # 屏被拔了、没有在自动重建的，补一块
+                    self._ensure_game_monitor(self._step_game)
+                except Exception as error:
+                    log_service.warn("CAPTURE", f"🖥️ 没能重新建虚拟屏：{error}")
+            if not told and time.monotonic() - began >= _SHELTER_HELP_SECONDS:
+                told = True
+                why = shelter.json()["problem"] or "虚拟屏还没恢复"
+                self._ask_about_display(f"虚拟屏超过 {_SHELTER_HELP_SECONDS:.0f} 秒没恢复：{why}。游戏还开着，先藏着，进度没丢。", over)
+        self.add_user_wait(time.monotonic() - began - (self._assist_wait_seconds - helped))
+
     def _wait_for_display(self, hwnd: int) -> bool:
         """虚拟屏被串流踢掉或驱动停了时，等它接回、游戏放回去；没有在接回的就不等。"""
         from gamesight.core.quiet_run import on_game_monitor
@@ -1054,6 +1117,9 @@ class ScriptRunner(RecoverMixin, ScreenNavMixin, RunSupportMixin):
             settling = parsec_vdd_manager.settling()
             if on_game_monitor(hwnd) and not settling:
                 return True
+            if self._wait_while_sheltered(evt):
+                deadline = time.monotonic() + _DISPLAY_BACK_SECONDS
+                continue
             if not said:
                 if not settling and not parsec_vdd_manager.display_missing():
                     return False
@@ -1348,6 +1414,8 @@ class ScriptRunner(RecoverMixin, ScreenNavMixin, RunSupportMixin):
         with self._lock:
             if not self._current_status.is_running or not self._current_status.is_paused:
                 return False
+            if self._quiet_mode is not None and self._quiet_mode.shelter is not None:
+                self._quiet_mode.shelter.reclaim()
             self._pause_clock(False)
             self._pause_event.set()
             self._current_status.is_paused = False
@@ -1371,6 +1439,7 @@ class ScriptRunner(RecoverMixin, ScreenNavMixin, RunSupportMixin):
             if evt.is_set() or self._stop_event.is_set():
                 return False
             time.sleep(0.06)
+        self._wait_while_sheltered(evt)
         return not (evt.is_set() or self._stop_event.is_set())
 
     def stop(self) -> bool:
@@ -1580,6 +1649,7 @@ class ScriptRunner(RecoverMixin, ScreenNavMixin, RunSupportMixin):
         """
         from gamesight.core.capture import capture_screen
 
+        self._wait_while_sheltered()
         if self._capture_manager:
             deadline = time.monotonic() + _FRAME_WAIT_SECONDS
             while (located := self._selected_frame()) is None:

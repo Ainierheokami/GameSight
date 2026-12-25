@@ -211,7 +211,7 @@ def test_a_crashed_driver_gets_its_display_back(monkeypatch) -> None:
     assert not manager._revive_display()
     with pytest.raises(RuntimeError, match="等它恢复"):
         manager.add_display()
-    driver.alive, clock, main = True, [100.0], {"A": (2512, 1232, 60)}
+    driver.alive, clock, main = True, [vdd.time.monotonic() + 1], {"A": (2512, 1232, 60)}
     kept = []
     monkeypatch.setattr(vdd, "_keep_user_screens", lambda before, *_a, **_k: kept.append(before))
     monkeypatch.setattr(vdd, "_user_screens", lambda: dict(main))

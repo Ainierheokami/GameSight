@@ -157,6 +157,7 @@ class RecoverMixin:
 
         if self._recover is None or game is None:
             return False
+        self._wait_while_sheltered()  # 藏着的窗口看起来像没了
         name = game_process_name(game)
         return not runner._process_is_running(name) or not runner._find_window_by_process(name, str(getattr(game, "name", "") or ""))
 
@@ -182,6 +183,7 @@ class RecoverMixin:
     def _look_for_loss(self, error: Exception, script_id: str, game: Any, stop_event: Any) -> tuple[GameInterrupted | None, str]:
         from gamesight.core import script_runner as runner
 
+        self._wait_while_sheltered(stop_event)
         watch = self._recover.watch
         name, title = game_process_name(game), str(getattr(game, "name", "") or "")
 
