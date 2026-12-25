@@ -784,6 +784,7 @@ class ChessSession:
             state.spare_items = next((i for i in range(count) if not self.see.occupied(frame, "items", i)), count)
         self.summary.hp = self._hp = hp
         self._just_fought = False
+        self.planner.invested = self.memory.invested
         return state
 
     def _read_shop(self, frame: np.ndarray) -> list[UnitInfo | None]:
@@ -1298,15 +1299,18 @@ class ChessSession:
                 self.memory.auras.append(self._protagonist)
         if hp_loss(text, hp) != 0:
             self._hp = None
-        self._note_choice(name, text, by, f"{why}{waited}")
+        self._note_choice(screen, name, text, by, f"{why}{waited}")
 
-    def _note_choice(self, name: str, text: str, by: str, why: str) -> None:
+    def _note_choice(self, screen: str, name: str, text: str, by: str, why: str) -> None:
         """每次选择都进报告；确认没生效、又选了一遍的不重复记。"""
 
         entry = (self._stage, name, clean_name(text)[:20])
         if entry != self._last_choice:
             self._last_choice = entry
             self._choices_made += 1
+            rule = self.profile.strategy.get("bond_choices", {}).get(screen)
+            if rule and not (rule.get("not_counted") and re.search(rule["not_counted"], text)):
+                self.memory.invested[rule["bond"]] = self.memory.invested.get(rule["bond"], 0) + 1
             self.memory.choices = self._choices_made
         stage = self._stage or ((self._seen.plane, self._seen.node) if self._seen else None)
         where = f"{stage[0]}-{stage[1]} 之后 " if stage else "开局 "

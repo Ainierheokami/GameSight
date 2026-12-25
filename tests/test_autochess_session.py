@@ -1320,6 +1320,17 @@ def test_items_go_to_someone_else_when_the_first_choice_is_full() -> None:
     assert game.sim.state.spare_items < 3 and dressed
 
 
+def test_chimeras_are_remembered_with_the_match(tmp_path) -> None:
+    game = FakeGame(_profile())
+    session = _session(game, memory=MatchMemory.load(tmp_path / "match.json", "x"))
+    session._note_choice("chimera", "选一只奇美拉", "普攻/战技伤害增幅提升16%。努努斯", "agent", "")
+    session._note_choice("chimera", "选一只奇美拉", "拖动到奇兽花园上使用。奇美拉投影仪", "agent", "")
+    session._note_choice("supply", "选择补给", "治疗 藿藿", "agent", "")
+    assert session.memory.invested == {"奇兽花园": 1}
+    session.memory.save()
+    assert MatchMemory.load(tmp_path / "match.json", "x").invested == {"奇兽花园": 1}
+
+
 @pytest.mark.parametrize(("seen", "hp", "streak"), [
     (["22", "挑战结束", "3-4战斗", "火热连胜", "× 0", "28/72", "小队生命值49", "获得金币总览"], 49, 0),
     (["30", "挑战成功", "2-7", "火热连胜", "首领", "× 1", "Lv.7", "38/52", "小队生命值 87", "8"], 87, 3),

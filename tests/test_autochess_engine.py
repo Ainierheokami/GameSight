@@ -242,3 +242,25 @@ def test_offers_say_what_a_unit_really_adds(profile) -> None:
 def test_a_longer_name_is_not_also_the_shorter_one(profile) -> None:
     state = GameState()
     assert "知更鸟：" not in unit_facts(profile, state, "能量 召唤 知更鸟·晴歌")
+
+
+def _late_board(profile) -> GameState:
+    """3-6 真机上的那一盘：奇兽花园只剩海瑟音和赛飞儿，备战席上还有 3 星那刻夏。"""
+
+    state = GameState(plane=3, node=6, level=8, capacity=8)
+    state.front, state.back, state.bench = [None] * 4, [None] * 6, [None] * 9
+    for area, index, name, star in (
+        ("front", 0, "椒丘", 2), ("front", 1, "海瑟音", 2), ("front", 2, "砂金", 2), ("front", 3, "缇宝", 2),
+        ("back", 0, "娜塔莎", 2), ("back", 1, "灵砂", 3), ("back", 2, "赛飞儿", 2), ("back", 3, "藿藿", 2),
+        ("bench", 1, "罗刹", 2), ("bench", 6, "那刻夏", 3), ("bench", 7, "风堇", 1),
+    ):  # fmt: skip
+        state.put(Slot(area, index), Unit(profile.units[name], star))
+    return state
+
+
+def test_a_bond_that_got_chimeras_is_kept_alive(profile) -> None:
+    planner, state = Planner(profile), _late_board(profile)
+    garden = lambda: sum("奇兽花园" in state.at(slot).info.bonds for slot in planner.best_lineup(state).slots)  # noqa: E731
+    before = garden()
+    planner.invested = {"奇兽花园": 2}
+    assert before < 3 <= garden()

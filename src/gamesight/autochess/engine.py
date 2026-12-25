@@ -64,6 +64,8 @@ class Planner:
         self.profile = profile
         self.settings = profile.strategy
         self._phase = _Phase()
+        # 局里花选择堆在某个羁绊上的次数（奇美拉）：人数不够它就全失效，阵容里要算进去
+        self.invested: dict[str, int] = {}
         self.targets = [_parse_target(item) for item in self.settings.get("lineups", [])]
         self.target: Target | None = None
         # 游戏里应用了哪套攻略就一直凑哪套
@@ -162,6 +164,8 @@ class Planner:
             bond = self.profile.bonds[name]
             tier = max((value for value in bond.tiers if (value == count if bond.exact else value <= count)), default=0)
             total += bond.weight * per_member * tier
+            if tier:
+                total += float(self.settings.get("invested_bond", 1.5)) * self.invested.get(name, 0)
         return total
 
     def _position(self, unit: Unit) -> str:
@@ -232,8 +236,22 @@ class Planner:
                 copies[unit.name] = (slot, unit)
         pool = [copies[name] for name in sorted(copies)]
         shape = (len(state.front), len(state.back))
-        chosen: list[tuple[Slot, Unit]] = []
-        best = Lineup(0.0)
+        best = self._improve([], pool, size, shape)
+        for name in self.invested:  # 一次换一个人凑不出差两个人的羁绊，所以再从「先凑够它」起头找一遍
+            bond = self.profile.bonds.get(name)
+            members = [item for item in pool if bond and name in item[1].info.bonds and item[1].star >= bond.min_star]
+            need = min(bond.tiers) if bond else 0
+            if 0 < need <= min(len(members), size):
+                seed = sorted(members, key=lambda item: -self.power(item[1]))[:need]
+                other = self._improve(seed, [item for item in pool if item not in seed], size, shape)
+                best = max(best, other, key=lambda lineup: lineup.score)
+        return best
+
+    def _improve(self, seed: list[tuple[Slot, Unit]], pool: list[tuple[Slot, Unit]], size: int, shape: tuple[int, int]) -> Lineup:
+        """从 seed 起一个个加人，加满后逐个试着换，换到不能更好为止。"""
+
+        chosen, pool = list(seed), list(pool)
+        best = self._place(chosen, *shape) if chosen else Lineup(0.0)
         while pool and len(chosen) < size:
             options = [(self._place(chosen + [item], *shape), index) for index, item in enumerate(pool)]
             best, index = max(options, key=lambda option: (option[0].score, -option[1]))
