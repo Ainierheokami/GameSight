@@ -40,7 +40,7 @@ ESSENTIAL = {
     "buttons": ("fight", "open_shop", "close_shop", "refresh", "buy_exp", "sell"),
     "points": ("board_blank",),
 }  # fmt: skip
-_CHOICES = {"armory", "chimera", "environment", "strategy", "supply", "protagonist", "escapade"}
+_CHOICES = {"armory", "recruit", "hack", "chimera", "environment", "strategy", "supply", "protagonist", "escapade"}
 _BLANK_TEXT = "点击空白处|点击任意位置"
 _MAX_VISITS = 4
 _MAX_FAILURES = 4
@@ -52,7 +52,7 @@ _MAX_GUIDE_TRIES = 6  # 读攻略要点几十下，用户一动键鼠就得重�
 _MAX_UNANSWERED = 2  # 连着这么多次没人回答，这次运行就不再问
 _MAX_DIFFICULTY_STEPS = 60
 _MAX_WAIT_SECONDS = 300  # 载入这类要等的画面最多等多久
-_HOME = {"armory", "chimera", "prep", "shop", "detail", "guide", "guide_detail", "partners", "shop_odds", "equip_track", "bond_shop", "bond_shop_card", "bond_tip"}
+_HOME = {"armory", "recruit", "hack", "chimera", "prep", "shop", "detail", "guide", "guide_detail", "partners", "shop_odds", "equip_track", "bond_shop", "bond_shop_card", "bond_tip"}
 _STANDING = {"rank": "职级", "promotion_level": "晋升等级", "promotion": "周额外晋升点"}
 _OUTSIDE = {"lobby", "modes", "difficulty"}
 _NOT_A_SIGN = {"rank_up", "result", "result_sum", "reward", "loading", "network", "season", "mode_rules", "leave", *_OUTSIDE}  # 看到这些不能说明在打一局
@@ -1381,7 +1381,7 @@ class ChessSession:
         if screen == "protagonist":
             self._place_protagonist(text)
         after = self._look()
-        if after.screen_id == screen and screen != "armory":
+        if after.screen_id == screen and screen not in {"armory", "recruit"}:  # 这两种点一下就拿走
             button = f"confirm_{screen}"
             self._press(button if button in self.profile.ui["buttons"] else "confirm_choice", after, "确认选择")
             self._until_left(screen)

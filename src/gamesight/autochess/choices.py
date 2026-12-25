@@ -32,6 +32,7 @@ _HP_LEFT = re.compile(rf"{_HP}{_IN}{{0,6}}(?:降低|减少|下降|降|变|扣|�
 _HP_LEFT_MARK = re.compile(rf"{_HP}{_IN}{{0,8}}(?:至|到|为|成|剩)")
 _HP_LOSS_WORDS = re.compile(rf"(?:{_LOSE}){_IN}{{0,10}}{_HP}|{_HP}{_IN}{{0,6}}(?:{_LOSE})")
 _ENEMY = re.compile(rf"{_IN}{{0,12}}(?:敌人|敌方|敌军|怪物){_IN}{{0,16}}")
+_NOT_LOST = re.compile(rf"(?:未|没有?|不会|不再|不)(?:{_LOSE})")
 _LEAST_LEFT = 20  # 「降到 N」剩得不比这多，下一场没过就输了，等于扣光
 
 
@@ -39,6 +40,7 @@ def hp_loss(text: str, hp: int | None) -> int | None:
     """选了会扣小队多少生命；不扣是 0，看得出会扣但说不准扣多少是 None。"""
 
     plain = _ENEMY.sub("", normalize_text(text))  # 扣敌人生命的不算
+    plain = _NOT_LOST.sub("", plain)  # 「若未损失生命」说的是没扣
     if _HP_LEFT_MARK.search(plain) and (left := _HP_LEFT.search(plain)):
         if hp is None:
             return None

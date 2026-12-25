@@ -87,6 +87,7 @@ class FakeGame:
         self.points, self.unfinished = "0/18000", ""  # unfinished：没打完那局的标题
         self.running = "标准博弈 1-1"
         self.auras, self.aura, self.protagonist = (), "", ""  # 还要选主角时的光环、选中的光环、放上去的人
+        self.recruits = ["飞霄", "流萤", "托帕"]
         self.items = {"电磁弹射器": "使装备者的战技伤害提高 20%", "物质分解液": "攻击后使敌方防御力降低 15%"}
         self.opened: list[str] = []
         self.taken = ""
@@ -140,6 +141,12 @@ class FakeGame:
             self._write("投资环境", "0.40 0.02 0.20 0.06")
             for index, text in enumerate(("失去 10 点生命", "获得 6 金币", "随机装备")):
                 self._write(text, f"{0.15 + 0.3 * index} 0.40 0.10 0.10")
+        elif self.screen == "recruit":
+            self._write("3费聘用书", "0.4700 0.0400 0.1200 0.0300")
+            self._write("请选择1个", "0.4700 0.0800 0.1200 0.0250")
+            for index, name in enumerate(self.recruits):
+                for row, text in enumerate((*self.profile.units[name].bonds[-2:], name)):
+                    self._write(text, f"{0.25 + 0.15 * index} {0.27 + 0.032 * row} 0.08 0.02")
         elif self.screen == "armory":
             if self.item_shown and self.item_covers:
                 self._write(self.item_shown, "0.45 0.30 0.10 0.03")
@@ -350,6 +357,8 @@ class FakeGame:
             if "出售" in hit:
                 self.sim.apply(Action("sell", source=self.detail))
             self.detail = None
+        elif self.screen == "recruit":
+            self.taken, self.screen = self.recruits[round((x / WIDTH - 0.29) / 0.15)], "prep"
         elif self.screen == "armory":
             assert not self.item_shown, "详情还开着就点了"
             if hit == "查看详情":
@@ -878,7 +887,8 @@ def test_an_answer_is_dropped_when_the_options_changed_meanwhile() -> None:
 
 @pytest.mark.parametrize(("text", "hp", "loss"), [
     ("失去 25 点生命，获得 30 金币", 22, 25), ("小队生命值降低10%", 55, 6), ("获得 6 金币", 22, 0),
-    ("使敌人失去 30 点生命", 22, 0), ("恢复 10 点生命值", 22, 0), ("每次战败多扣除生命", 22, None), ("失去 10% 生命", None, None),
+    ("使敌人失去 30 点生命", 22, 0), ("恢复 10 点生命值", 22, 0),
+    ("战斗胜利后， 若未损失小队生命值，则每有 一个佩佩就会为你提供1金币。", 82, 0), ("若未损失生命，获得 2 金币，否则失去 9 点生命", 82, 9), ("每次战败多扣除生命", 22, None), ("失去 10% 生命", None, None),
     ("小队生命值降低至1点，获得30金币", 80, 80), ("生命值降至50%", 80, 40), ("生命变为 60 点", 80, 20), ("生命值减少到 30", None, None),
     ("受到的伤害降低，生命上限提高30%", 80, 0), ("生命恢复到 100", 80, 0), ("减少刷新次数；恢复生命 10", 80, 0),
 ])  # fmt: skip
@@ -1403,6 +1413,14 @@ def test_item_effects_are_read_before_asking_and_only_once(tmp_path, covers) -> 
     assert again.opened == [] and "防御力降低 15%" in again.asked[0] and again.taken == "电磁弹射器"
     # 补给里带着的装备，知道效果的也一起告诉
     assert "防御力降低 15%" in session._with_effect("治疗 藿藿 物质分解液")
+
+
+def test_recruit_books_offer_characters_not_just_their_last_bond() -> None:
+    game = FakeGame(_profile())
+    game.screen, game.answers = "recruit", ["2"]
+    session = _session(game, choices="agent")
+    session._choose("recruit", session._look())
+    assert all(name in game.asked[0] for name in game.recruits) and game.taken == game.recruits[1]
 
 
 def test_unreadable_item_details_do_not_block_the_choice(tmp_path) -> None:
