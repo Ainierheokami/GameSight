@@ -1,0 +1,165 @@
+"""自走棋的决策、数据和模拟：纯逻辑。"""
+
+from __future__ import annotations
+
+from pathlib import Path
+import random
+
+import pytest
+
+from gamesight.autochess.choices import pick_encounter, score_options
+from gamesight.autochess.engine import Planner
+from gamesight.autochess.models import Action, GameState, Slot, Unit, UnitInfo, merge_units
+from gamesight.autochess.profile import load_profile, profile_dir
+from gamesight.autochess.simulator import Simulation, compare, play_engine
+
+FOLDER = Path(__file__).parents[1] / "workspace" / "games" / "starrail" / "autochess"
+
+
+@pytest.fixture
+def profile():
+    return load_profile(FOLDER)
+
+
+def _unit(name: str, cost: int = 1, star: int = 1, position: str = "both", bonds: tuple[str, ...] = (), items: int = 0) -> Unit:
+    return Unit(UnitInfo(name, cost, bonds, position), star, items)
+
+
+def test_data_files_are_consistent(profile) -> None:
+    assert len(profile.units) == 60 and len(profile.bonds) == 29
+    for odds in profile.rules["shop"]["odds"].values():
+        assert sum(odds) == 100
+    assert set(profile.strategy["bond_weights"]) == set(profile.bonds)
+    assert set(profile.strategy["sustain_bonds"]) <= set(profile.bonds)
+
+
+def test_profile_name_cannot_leave_the_folder(tmp_path: Path) -> None:
+    with pytest.raises(ValueError):
+        profile_dir(tmp_path, "starrail", "../x")
+
+
+def test_star_is_read_back_from_the_sell_price(profile) -> None:
+    for cost in range(1, 6):
+        for star in (1, 2, 3):
+            assert profile.star_from_price(cost, profile.sell_price(cost, star)) == star
+    assert profile.star_from_price(5, 14) == 2
+    assert profile.star_from_price(5, 13) is None
+
+
+def test_misread_names_match_and_a_player_nickname_falls_back_to_cost_and_bonds(profile) -> None:
+    long = next(info for info in profile.units.values() if len(info.name) >= 4)
+    assert profile.find_unit(long.name[:-1] + "口", cost=long.cost) == long
+    assert profile.find_unit("随便起的昵称") is None
+    signatures = [(info.cost, frozenset(info.bonds)) for info in profile.units.values()]
+    unique = next(i for i in profile.units.values() if len(i.bonds) >= 2 and signatures.count((i.cost, frozenset(i.bonds))) == 1)
+    assert profile.find_unit("随便起的昵称", cost=unique.cost, bonds=unique.bonds) == unique
+
+
+def test_three_of_a_kind_merge_in_chain_and_keep_items() -> None:
+    state = GameState()
+    state.front[0] = _unit("甲", star=2, items=1)
+    state.bench[:5] = [_unit("甲", star=2), _unit("甲"), _unit("甲", items=1), _unit("甲"), None]
+    assert merge_units(state) == [("甲", 2), ("甲", 3)]
+    assert state.front[0] == _unit("甲", star=3, items=2)
+    assert not state.units("bench")
+
+
+def test_front_only_stays_in_front_and_back_only_goes_back(profile) -> None:
+    state = GameState(capacity=3)
+    state.bench[:3] = [_unit("后", 3, position="back"), _unit("前", 1, position="front"), _unit("随", 2)]
+    planner = Planner(profile)
+    for _ in range(10):
+        action = planner.decide(state)
+        if action.kind == "fight":
+            break
+        moving, other = state.at(action.source), state.at(action.target)
+        state.put(action.target, moving)
+        state.put(action.source, other)
+    assert {unit.name for unit in state.units("front")} == {"前", "随"}
+    assert {unit.name for unit in state.units("back")} == {"后"}
+
+
+def test_arranging_always_settles(profile) -> None:
+    """站位的打分不能随当前位置变，否则会来回换。"""
+
+    rng, infos = random.Random(3), list(profile.units.values())
+    for _ in range(60):
+        state = GameState(capacity=rng.randint(3, 10))
+        for slot in rng.sample([Slot(a, i) for a, n in (("front", 4), ("back", 6), ("bench", 9)) for i in range(n)], 14):
+            if slot.area == "bench" or state.fielded < state.capacity:
+                info = rng.choice(infos)
+                state.put(slot, Unit(UnitInfo(info.name, info.cost, info.bonds, rng.choice(["front", "back", "both", ""])), rng.randint(1, 2)))
+        planner = Planner(profile)
+        for _step in range(30):
+            action = planner._arrange(state)
+            if action is None:
+                break
+            moving, other = state.at(action.source), state.at(action.target)
+            state.put(action.target, moving)
+            state.put(action.source, other)
+            assert state.fielded <= state.capacity
+        else:
+            pytest.fail("站位一直没有停下来")
+
+
+def test_buys_the_copy_that_completes_a_merge(profile) -> None:
+    info = UnitInfo("甲", 2, (), "both")
+    state = GameState(gold=2, capacity=2, level=3)
+    state.front[0], state.bench[0] = Unit(info), Unit(info)
+    state.front[1], state.bench[1] = _unit("丙", 5), _unit("丁", 5)
+    state.shop = [UnitInfo("乙", 2, (), "both"), info]
+    assert Planner(profile).decide(state).index == 1
+
+
+def test_a_failed_action_is_not_repeated_in_the_same_phase(profile) -> None:
+    state = GameState(gold=9, capacity=3)
+    state.shop = [UnitInfo("甲", 1, (), "both")]
+    planner = Planner(profile)
+    first = planner.decide(state)
+    planner.block(first)
+    assert first.kind == "buy" and planner.decide(state).key() != first.key()
+    planner.begin_phase()
+    assert planner.decide(state).key() == first.key()
+
+
+def test_money_is_kept_for_interest_until_the_last_fight(profile) -> None:
+    profile.strategy["reserve_by_plane"] = {"2": 20}
+    planner = Planner(profile)
+    assert planner.reserve(GameState(plane=2, gold=37)) == 20
+    assert planner.reserve(GameState(plane=2, gold=13)) == 10
+    assert planner.reserve(GameState(plane=2, gold=37, hp=10)) == 0
+    assert planner.reserve(GameState(plane=3, gold=99, last_node_of_plane=True)) == 0
+
+
+def test_options_prefer_held_bonds_and_avoid_costs(profile) -> None:
+    held = next(info for info in profile.units.values() if info.bonds)
+    state = GameState()
+    state.bench[0] = Unit(held)
+    options = ["失去 20 点小队生命，此后无法刷新", f"获得一名{held.bonds[0]}角色", ""]
+    ranked = score_options(profile, state, options)
+    assert ranked[0].index == 1 and ranked[-1].index == 0 and len(ranked) == 2
+
+
+def test_encounter_takes_the_lowest_difficulty_or_gives_up() -> None:
+    assert pick_encounter(["敌人难度 5 奖励多", "敌人难度 2", "敌人难度 3"]) == 1
+    assert pick_encounter(["看不懂", "敌人难度 2"]) is None
+
+
+@pytest.mark.parametrize("seed", range(6))
+def test_simulated_games_are_legal_and_finish(profile, seed: int) -> None:
+    result = play_engine(profile, seed, 0.5)  # 非法操作和停不下来都会抛错
+    assert result.longest_phase <= int(profile.strategy["max_actions_per_phase"]) + 20
+
+
+def test_engine_gets_further_than_simple_play_in_the_simulator(profile) -> None:
+    table = compare(profile, 4, 0.6)
+    assert table["engine"]["avg_reached"] > max(table["greedy"]["avg_reached"], table["random"]["avg_reached"])
+
+
+def test_simulator_rejects_illegal_actions(profile) -> None:
+    from gamesight.autochess.simulator import IllegalAction
+
+    sim = Simulation(profile, 1)
+    sim.state.gold = 0
+    with pytest.raises(IllegalAction):
+        sim.apply(Action("refresh"))

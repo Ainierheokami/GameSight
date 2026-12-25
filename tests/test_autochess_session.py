@@ -1,0 +1,559 @@
+"""自走棋的读画面、执行和求助：用模拟对局画出假画面，走完整的「看 → 决定 → 点 → 核对」。"""
+
+from __future__ import annotations
+
+from contextlib import contextmanager
+from pathlib import Path
+import shutil
+from threading import Event
+from types import SimpleNamespace
+import zlib
+
+import numpy as np
+import pytest
+
+from gamesight.autochess import calibrate
+from gamesight.autochess.models import Action, Slot
+from gamesight.autochess.perception import Perception
+from gamesight.autochess.profile import load_profile
+from gamesight.autochess.session import ChessSession, ChessStuck, LookAgain, Options, Stopped
+from gamesight.autochess.simulator import ASSUMED, Simulation
+from gamesight.autochess.step import RunnerDevice, execute_auto_chess
+from gamesight.core.contracts import Rect
+from gamesight.input.quiet import InputInterrupted, InputWaitTimeout
+from gamesight.vision.ocr import TextLine
+from gamesight.vision.screens import parse_rules
+
+FOLDER = Path(__file__).parents[1] / "workspace" / "games" / "starrail" / "autochess"
+WIDTH, HEIGHT = 1600, 900
+
+
+def _profile(calibrated: bool = True):
+    profile = load_profile(FOLDER)
+    if calibrated:
+        for item in calibrate.entries(profile.ui).values():
+            item["calibrated"] = True
+    # 假画面里没有这两样
+    profile.ui["regions"]["orbs"]["calibrated"] = False
+    profile.ui["regions"]["free_refresh"]["calibrated"] = False
+    return profile
+
+
+class FakeGame:
+    """按 ui.json 的位置把模拟对局画成画面，再把点击、拖动翻译回对局动作。"""
+
+    def __init__(self, profile, seed: int = 1, difficulty: float = 0.3, nodes: int = 99) -> None:
+        self.profile = profile
+        self.sim = Simulation(profile, seed, difficulty)
+        self.screen = "environment"
+        self.detail: Slot | None = None
+        self.lines: list[TextLine] = []
+        self.now = 0.0
+        self.step = 0
+        self.nodes = nodes
+        self.battle_frames = 0
+        self.answers: list[str] = []
+        self.asked: list[str] = []
+        self.metrics: dict[str, object] = {}
+        self.interrupt_next = 0
+        self.ignore_input = False
+        self.actions = 0
+        self.keys: list[str] = []
+        self.forbidden_name = ""
+        self.sim.state.plane, self.sim.state.node = 1, 1
+        self.see = Perception(profile, reader=self)
+
+    # 替身 OCR：返回这一帧里落在区域内的文字
+    def read(self, frame, *, region: Rect | None = None, lang: str = ""):
+        def inside(box: Rect) -> bool:
+            x, y = box.x + box.width / 2, box.y + box.height / 2
+            return region is None or (region.x <= x < region.x + region.width and region.y <= y < region.y + region.height)
+
+        return [line for line in self.lines if inside(line.box)]
+
+    def _write(self, text: str, box: str) -> None:
+        x, y, w, h = (float(value) for value in box.split())
+        cx, cy = (x + w / 2) * WIDTH, (y + h / 2) * HEIGHT
+        self.lines.append(TextLine(text, 0.99, Rect(round(cx) - 10, round(cy) - 6, 20, 12), ()))
+
+    def _paint(self, frame, group: str, index: int, key: str) -> None:
+        box = self.see.slot_box(group, index, (WIDTH, HEIGHT))
+        rng = np.random.default_rng(zlib.crc32(key.encode()))
+        blocks = rng.integers(0, 255, (12, 10, 3), dtype=np.uint8)
+        rows = np.minimum(np.arange(box.height) * 12 // box.height, 11)
+        columns = np.minimum(np.arange(box.width) * 10 // box.width, 9)
+        frame[box.y : box.y + box.height, box.x : box.x + box.width] = blocks[np.ix_(rows, columns)]
+
+    def frame(self) -> np.ndarray:
+        ui, state = self.profile.ui, self.sim.state
+        frame = np.full((HEIGHT, WIDTH, 3), 40, dtype=np.uint8)
+        self.lines = []
+        regions, buttons = ui["regions"], ui["buttons"]
+        if self.screen == "battle":
+            self.battle_frames -= 1
+            if self.battle_frames < 0:
+                self._after_battle()
+                return self.frame()
+            self._write(f"{state.plane}-{state.node} 进度{self.battle_frames}", regions["battle_top"]["box"])
+            self._write("伤害", "0.80 0.15 0.20 0.12")
+        elif self.screen == "environment":
+            self._write("投资环境", "0.40 0.02 0.20 0.06")
+            for index, text in enumerate(("失去 10 点生命", "获得 6 金币", "随机装备")):
+                self._write(text, f"{0.15 + 0.3 * index} 0.40 0.10 0.10")
+        elif self.screen == "result":
+            self._write("对局胜利", "0.40 0.20 0.20 0.10")
+            self._write("返回", "0.60 0.85 0.10 0.06")
+        elif self.screen == "nowhere":
+            self._write("没见过的界面", "0.40 0.40 0.20 0.10")
+        elif self.screen == "payment":
+            self._write("星琼不足", "0.40 0.40 0.20 0.10")
+        elif self.screen in {"prep", "shop"}:
+            for name, text in {
+                "stage" if self.screen == "prep" else "stage_shop": f"{state.plane}-{state.node}", "gold": str(state.gold), "level": f"等级{state.level}",
+                "exp": f"{state.exp}/{state.exp_need or 1}", "streak": str(state.streak),
+            }.items():  # fmt: skip
+                if self.detail is not None and name == "gold":
+                    continue  # 详情面板盖住了金币
+                self._write(text, regions[name]["box"])
+            for index, unit in enumerate(state.bench):
+                if unit:
+                    self._paint(frame, "bench", index, f"{unit.name}{unit.star}{unit.items}")
+            for index in range(min(4, state.spare_items)):
+                self._paint(frame, "items", index, f"item{state.spare_items}{index}")
+            if self.screen == "prep":
+                self._prep(frame)
+            else:
+                self._write("收起", buttons["close_shop"]["region"])
+                self._write("刷新", "0.83 0.42 0.05 0.04")
+                self._write("购买经验", buttons["buy_exp"]["region"])
+                self._shop(frame)
+        return frame
+
+    def _prep(self, frame) -> None:
+        regions, buttons, state = self.profile.ui["regions"], self.profile.ui["buttons"], self.sim.state
+        self._write(str(state.hp), regions["hp"]["box"])
+        self._write(f"{state.fielded}/{state.capacity}", regions["team"]["box"])
+        self._write("首领" if state.last_node_of_plane else "战斗", regions["node_kind"]["box"])
+        for area in ("front", "back"):
+            for index, unit in enumerate(state.area(area)):
+                if unit:
+                    self._paint(frame, area, index, f"{unit.name}{unit.star}{unit.items}")
+        if self.detail is None:
+            self._write("商店", buttons["open_shop"]["region"])
+            self._write("出战", buttons["fight"]["region"])
+            return
+        unit = state.at(self.detail)
+        assert unit is not None
+        words = {"front": "前台", "back": "后台", "both": "前后台", "": "？"}
+        self._write("详情", "0.74 0.82 0.06 0.06")
+        self._write(unit.name, regions["detail_name"]["box"])
+        self._write(str(unit.info.cost), regions["detail_cost"]["box"])
+        self._write(words[unit.info.position], regions["detail_position"]["box"])
+        self._write(" ".join(unit.info.bonds), regions["detail_bonds"]["box"])
+        self._write(f"+{self.profile.sell_price(unit.info.cost, unit.star)} 出售", regions["detail_sell"]["box"])
+
+    def _shop(self, frame) -> None:
+        entry = self.profile.ui["slots"]["shop"]
+        for index, info in enumerate(self.sim.state.shop):
+            if info is None:
+                continue
+            box = self.see.slot_box("shop", index, (WIDTH, HEIGHT))
+
+            def put(text: str, key: str, box: Rect = box) -> None:
+                x, y, w, h = (float(value) for value in entry[key].split())
+                cx, cy = box.x + (x + w / 2) * box.width, box.y + (y + h / 2) * box.height
+                self.lines.append(TextLine(text, 0.99, Rect(round(cx) - 4, round(cy) - 4, 8, 8), ()))
+
+            put(info.name, "name")
+            put(str(info.cost), "cost")
+            for bond in info.bonds:
+                put(bond, "bonds")
+            if info.trial:
+                put("试用", "trial")
+            for key, area in (("position_top", "front"), ("position_bottom", "back")):
+                if info.position in {area, "both"}:
+                    x, y = (float(value) for value in entry[key].split())
+                    cx, cy = round(box.x + x * box.width), round(box.y + y * box.height)
+                    frame[cy - 6 : cy + 7, cx - 6 : cx + 7] = 250
+
+    # ---- 键鼠 ----
+
+    def _slot_at(self, x: int, y: int) -> tuple[str, int] | None:
+        groups = ("shop", "bench", "items") if self.screen == "shop" else ("front", "back", "bench", "items")
+        for group in groups:
+            for index in range(self.see.slot_count(group)):
+                box = self.see.slot_box(group, index, (WIDTH, HEIGHT))
+                if box.x <= x < box.x + box.width and box.y <= y < box.y + box.height:
+                    return group, index
+        return None
+
+    def _input(self) -> bool:
+        if self.interrupt_next:
+            self.interrupt_next -= 1
+            raise LookAgain("用户动了鼠标")
+        self.actions += 1
+        return not self.ignore_input
+
+    def click(self, x: int, y: int, reason: str) -> None:
+        if not self._input():
+            return
+        hit = self._text_at(x, y)
+        slot = self._slot_at(x, y) if self.screen in {"prep", "shop"} else None
+        if self.detail is not None:
+            if "出售" in hit:
+                self.sim.apply(Action("sell", source=self.detail))
+            self.detail = None
+        elif hit == "商店":
+            self.screen = "shop"
+        elif hit == "收起":
+            self.screen = "prep"
+        elif hit == "刷新":
+            self.sim.apply(Action("refresh"))
+        elif hit == "购买经验":
+            self.sim.apply(Action("buy_exp"))
+        elif hit == "出战":
+            self.screen, self.battle_frames = "battle", 3
+        elif self.screen == "environment":
+            assert "6 金币" in hit
+            self.sim.state.gold += 6
+            self.screen = "prep"
+        elif self.screen == "result":
+            assert hit == "返回"
+            self.screen = "after"
+        elif slot and slot[0] == "shop":
+            self.sim.apply(Action("buy", index=slot[1]))
+        elif slot and self.screen == "prep" and slot[0] != "items" and self.sim.state.at(Slot(*slot)):
+            self.detail = Slot(*slot)
+
+    def _text_at(self, x: int, y: int) -> str:
+        for line in self.lines:
+            if line.box.x <= x <= line.box.x + line.box.width and line.box.y <= y <= line.box.y + line.box.height:
+                return line.text
+        return ""
+
+    def drag(self, start, end, reason: str) -> None:
+        if not self._input():
+            return
+        source, target = self._slot_at(*start), self._slot_at(*end)
+        assert source and target
+        if source[0] == "items":
+            self.sim.apply(Action("equip", index=source[1], target=Slot(*target)))
+        else:
+            self.sim.apply(Action("move", source=Slot(*source), target=Slot(*target)))
+
+    def _after_battle(self) -> None:
+        state = self.sim.state
+        self.sim.fight(self.step, state.last_node_of_plane)
+        self.step += 1
+        self.sim.roll()
+        if state.hp <= 0 or self.step >= self.nodes or (state.last_node_of_plane and state.plane == 3):
+            self.screen = "result"
+            return
+        if state.last_node_of_plane:
+            state.plane, state.node = state.plane + 1, 1
+        else:
+            state.node += 1
+        state.last_node_of_plane = state.node == ASSUMED["nodes"][state.plane]
+        self.screen = "prep"
+
+    # ---- 其他 ----
+
+    def key(self, name: str, reason: str) -> None:
+        self.keys.append(name)
+
+    def steps(self, steps) -> None:
+        self.keys += list(steps)
+
+    def ask(self, reason: str) -> str:
+        self.asked.append(reason)
+        return self.answers.pop(0) if self.answers else "unavailable"
+
+    def metric(self, key, label, value, unit="") -> None:
+        self.metrics[key] = value
+
+    def wait(self, seconds: float) -> bool:
+        self.now += max(0.05, seconds)
+        return True
+
+    def clock(self) -> float:
+        return self.now
+
+    def forbidden(self, look) -> str:
+        return self.forbidden_name
+
+
+def _session(game: FakeGame, **options) -> ChessSession:
+    return ChessSession(game.profile, game, game.see, Options(**options))
+
+
+def test_plays_a_whole_game_through_the_screen() -> None:
+    game = FakeGame(_profile())
+    summary = _session(game).run()
+    assert game.asked == []
+    assert (summary.games, summary.wins) == (1, 1)
+    assert summary.fights == game.step
+    assert game.metrics["chess_games"] == 1 and game.metrics["chess_reached"] == f"3-{ASSUMED['nodes'][3]}"
+
+
+def test_picks_up_in_the_middle_of_a_game() -> None:
+    game = FakeGame(_profile(), nodes=6)
+    with pytest.raises(ChessStuck) as stopped:
+        _session(game, max_rounds=2).run()
+    assert stopped.value.limit and game.screen == "prep"
+    assert _session(game).run().games == 1
+
+
+def test_a_user_touching_the_mouse_means_look_again_not_a_failure() -> None:
+    game = FakeGame(_profile(), nodes=3)
+    original = game.click
+    clicks = 0
+
+    def click(x, y, reason):
+        nonlocal clicks
+        clicks += 1
+        if clicks % 5 == 0:
+            game.interrupt_next = 1
+        original(x, y, reason)
+
+    game.click = click
+    summary = _session(game).run()
+    assert summary.games == 1 and game.asked == [] and clicks > 10
+
+
+def test_endless_interruptions_end_in_asking() -> None:
+    game = FakeGame(_profile())
+    game.interrupt_next = 10_000
+    with pytest.raises(ChessStuck):
+        _session(game).run()
+    assert game.actions == 0 and len(game.asked) == 1
+
+
+def test_uncalibrated_data_never_clicks() -> None:
+    game = FakeGame(_profile(calibrated=False))
+    with pytest.raises(ChessStuck) as stopped:
+        _session(game).run()
+    assert stopped.value.expected and "regions.gold" in str(stopped.value) and game.actions == 0
+
+
+def test_uncalibrated_screen_asks_before_touching_it() -> None:
+    profile = _profile()
+    calibrate.entries(profile.ui)["screens.environment"]["calibrated"] = False
+    game = FakeGame(profile)
+    with pytest.raises(ChessStuck):
+        _session(game).run()
+    assert game.actions == 0 and "投资环境" in game.asked[0]
+
+
+def test_input_that_does_nothing_is_not_repeated_forever() -> None:
+    game = FakeGame(_profile())
+    game.screen, game.ignore_input = "prep", True
+    with pytest.raises(ChessStuck):
+        _session(game).run()
+    assert len(game.asked) == 1 and game.actions < 40
+
+
+def test_unknown_screen_waits_then_asks_and_goes_on_after_help() -> None:
+    game = FakeGame(_profile(), nodes=1)
+    game.screen = "nowhere"
+
+    def ask(reason: str) -> str:
+        game.asked.append(reason)
+        game.screen = "prep"
+        return "continue"
+
+    game.ask = ask
+    assert _session(game).run().games == 1
+    assert len(game.asked) == 1 and "没见过的界面" in game.asked[0]
+
+
+def test_paid_and_forbidden_screens_stop_without_asking() -> None:
+    game = FakeGame(_profile())
+    game.screen = "payment"
+    with pytest.raises(ChessStuck) as stopped:
+        _session(game).run()
+    assert stopped.value.expected and game.actions == 0 and game.asked == []
+    game.screen, game.forbidden_name = "prep", "跃迁"
+    with pytest.raises(ChessStuck, match="跃迁"):
+        _session(game).run()
+    assert game.actions == 0
+
+
+def test_agent_can_choose_and_silence_falls_back_to_local_rules() -> None:
+    game = FakeGame(_profile(), nodes=1)
+    game.answers = ["timeout"]
+    assert _session(game, choices="agent").run().games == 1
+    assert len(game.asked) == 1 and "6 金币" in game.asked[0]
+
+
+def test_frozen_battle_turns_on_auto_battle_once_then_asks() -> None:
+    game = FakeGame(_profile())
+    game.screen = "battle"
+    real = game.frame
+
+    def frame():
+        game.battle_frames = 10
+        return real()
+
+    game.frame = frame
+    with pytest.raises(ChessStuck):
+        _session(game).run()
+    assert game.keys == ["V"] and len(game.asked) == 1
+
+
+def test_stop_and_time_limit() -> None:
+    game = FakeGame(_profile())
+    with pytest.raises(ChessStuck) as stopped:
+        _session(game, max_minutes=0.5).run()
+    assert stopped.value.limit
+    game.wait = lambda seconds: False
+    with pytest.raises(Stopped):
+        _session(game).run()
+
+
+# ---- 接到运行器上 ----
+
+
+class FakeController:
+    def __init__(self) -> None:
+        self.sent: list[tuple] = []
+        self.interrupt_after = 10_000
+
+    def _send(self, *item) -> None:
+        if len(self.sent) >= self.interrupt_after:
+            raise InputInterrupted("用户动了鼠标")
+        self.sent.append(item)
+
+    def move_to(self, x, y) -> None:
+        self._send("move", x, y)
+
+    def mouse_down(self, button) -> None:
+        self._send("down")
+
+    def mouse_up(self, button) -> None:
+        self.sent.append(("up",))
+
+
+class FakeRunner:
+    def __init__(self, workspace: Path) -> None:
+        self._profile_registry = SimpleNamespace(paths=SimpleNamespace(workspace_dir=workspace))
+        self.controller = FakeController()
+        self.depth = 0
+        self.waited = 0.0
+        self.sessions: list[str] = []
+        self.failures: list[tuple] = []
+        self.timeout = False
+
+    @contextmanager
+    def input_session(self, kind="tap", reason="", *, stop_event=None):
+        if self.timeout:
+            raise InputWaitTimeout("用户一直在用电脑")
+        self.sessions.append(kind)
+        yield SimpleNamespace(waited=self.waited)
+
+    def _get_controller(self):
+        return self.controller
+
+    def _resolve_screen_point(self, x, y, game):
+        return x, y
+
+    def _track_mouse_down(self, button, controller) -> None:
+        controller.mouse_down(button)
+
+    def _track_mouse_up(self, button, controller) -> None:
+        controller.mouse_up(button)
+
+    def _screen_rules(self, game):
+        return []
+
+    def _active_clock(self) -> float:
+        return 0.0
+
+    def _wait_if_paused(self, stop_event) -> bool:
+        return not stop_event.is_set()
+
+    def _capture_error_snapshot(self):
+        return None
+
+    def add_metric(self, *args) -> bool:
+        return True
+
+    def _handle_step_failure(self, policy, reason, detail, *, expected=False):
+        self.failures.append((policy, reason, expected))
+        raise RuntimeError(reason)
+
+
+def _device(runner: FakeRunner) -> RunnerDevice:
+    return RunnerDevice(runner, None, Event(), [], 0, 10)
+
+
+def test_an_interrupted_drag_lets_go_and_is_not_resent(tmp_path: Path) -> None:
+    runner = FakeRunner(tmp_path)
+    runner.controller.interrupt_after = 6
+    with pytest.raises(LookAgain):
+        _device(runner).drag((10, 10), (200, 200), "上场")
+    kinds = [item[0] for item in runner.controller.sent]
+    assert kinds.count("down") == 1 and kinds[-1] == "up" and runner.sessions == ["tap"]
+
+
+def test_waiting_for_the_user_makes_the_old_position_stale(tmp_path: Path) -> None:
+    runner = FakeRunner(tmp_path)
+    runner.waited = 5.0
+    with pytest.raises(LookAgain):
+        _device(runner).click(10, 10, "买")
+    assert runner.controller.sent == []
+    runner.waited, runner.timeout = 0.0, True
+    with pytest.raises(ChessStuck) as stopped:
+        _device(runner).click(10, 10, "买")
+    assert stopped.value.expected
+
+
+def test_step_with_shipped_data_stops_and_says_what_is_missing(tmp_path: Path) -> None:
+    shutil.copytree(FOLDER, tmp_path / "games" / "starrail" / "autochess")
+    runner = FakeRunner(tmp_path)
+    with pytest.raises(RuntimeError, match="还没在真机上校准"):
+        execute_auto_chess(runner, {"trial": "true"}, game=SimpleNamespace(id="starrail", ocr_lang=""), stop_event=Event())
+    assert runner.failures[0][2] is True and runner.controller.sent == []
+
+
+def test_step_rejects_bad_parameters(tmp_path: Path) -> None:
+    game = SimpleNamespace(id="starrail", ocr_lang="")
+    for params in ({"runs": "x"}, {"mode": "hard"}, {"choices": "me"}):
+        with pytest.raises(ValueError):
+            execute_auto_chess(FakeRunner(tmp_path), params, game=game, stop_event=Event())
+
+
+# ---- 校准 ----
+
+
+def test_shipped_ui_data_is_marked_uncalibrated_and_well_formed() -> None:
+    profile = load_profile(FOLDER)
+    assert not [key for key, item in calibrate.entries(profile.ui).items() if item.get("calibrated")]
+    assert parse_rules({"screens": profile.ui["screens"]})
+    assert (FOLDER / "ui.json").read_text(encoding="utf-8") == calibrate.dump_ui(profile.ui)
+
+
+def test_calibration_reads_marks_and_only_accepts_what_was_read(tmp_path: Path) -> None:
+    folder = tmp_path / "autochess"
+    shutil.copytree(FOLDER, folder)
+    game = FakeGame(_profile())
+    game.screen = "prep"
+    frame = game.frame()
+    profile = load_profile(folder)
+    see = Perception(profile, reader=game, trial=True)
+    result = calibrate.inspect(profile, frame, see)
+    assert result["screen"] == "prep"
+    assert result["items"]["regions.gold"]["value"] == game.sim.state.gold
+    assert result["items"]["slots.bench"]["ok"] is None
+    assert calibrate.annotate(profile, frame, result).shape == frame.shape
+
+    result["items"]["regions.hp"]["ok"] = False
+    failed = calibrate._accept(profile, ["regions.gold", "regions.hp", "screens.battle", "regions.nope"], [result])
+    saved = calibrate.entries(load_profile(folder).ui)
+    assert failed == 3
+    assert saved["regions.gold"]["calibrated"] and not saved["regions.hp"]["calibrated"]
+
+    assert calibrate.main([str(folder), "--set", "regions.gold=0.1 0.2 0.3 0.4", "--set", "slots.bench.2=0.5 0.6"]) == 0
+    saved = calibrate.entries(load_profile(folder).ui)
+    assert saved["regions.gold"]["box"] == "0.1 0.2 0.3 0.4" and not saved["regions.gold"]["calibrated"]
+    assert saved["slots.bench"]["centers"][1] == "0.5 0.6"
+    assert calibrate.main([str(folder), "--set", "regions.gold=2 0 0 0"]) == 2

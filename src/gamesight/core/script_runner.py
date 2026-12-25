@@ -283,6 +283,7 @@ def _get_step_hint(step_expr: str) -> str:
         "if_not_text": "🔀 文字非条件分支",
         "walk_to_glow": "🧭 找到光团并走过去",
         "ensure_screen": "🧭 认清画面并退回",
+        "auto_chess": "♟️ 自动打自走棋",
         "if_stamina_batch": "🔀 按体力安排分支",
         "stamina_batch_done": "⚡ 记一场已领奖",
         "report": "📊 记一项数据",
@@ -3658,6 +3659,11 @@ class ScriptRunner(RunSupportMixin):
                 return True
             except _CombatAborted:
                 return False
+
+        elif kind == "auto_chess":
+            from gamesight.autochess.step import execute_auto_chess
+
+            return execute_auto_chess(self, params, game=game, stop_event=evt, depth=depth, max_depth=max_depth)
 
         elif kind == "ensure_screen":
             return self._execute_ensure_screen(params, game=game, stop_event=evt, depth=depth, max_depth=max_depth)

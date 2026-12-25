@@ -1,0 +1,32 @@
+{
+  "schema_version": 2,
+  "id": "starrail_task_currency_wars",
+  "game_id": "starrail",
+  "name": "星铁-货币战争",
+  "description": "启动登录 -> 进入货币战争 -> 打一局（没打完的接着打）-> 领取奖励。单独运行，不在每日任务里；第一次用之前要先校准界面",
+  "enabled": true,
+  "scripts": [
+    {
+      "script_id": "1",
+      "enabled": true
+    },
+    {
+      "script_id": "starrail_script_cw_login",
+      "enabled": true
+    },
+    {
+      "script_id": "starrail_script_cw_enter",
+      "enabled": true
+    },
+    {
+      "script_id": "starrail_script_cw_play",
+      "enabled": true
+    },
+    {
+      "script_id": "starrail_script_cw_claim",
+      "enabled": true
+    }
+  ],
+  "steps": [],
+  "scope": "game"
+}

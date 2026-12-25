@@ -1,0 +1,18 @@
+{
+  "schema_version": 2,
+  "id": "starrail_helper_cw_open",
+  "game_id": "starrail",
+  "name": "助手-打开货币战争",
+  "description": "在星际和平指南里找到货币战争并进入主界面；不要单独运行，由「进入货币战争」调用",
+  "enabled": true,
+  "steps": [
+    "if_not_text(text=\"星际和平指南\", then_script=\"starrail_helper_open_menu\")",
+    "find_text(text=\"旷宇纷争|货币战争\", action=\"click\", timeout_seconds=4, on_failure=\"skip\")",
+    "sleep(seconds=1.5)",
+    "find_text(text=\"货币战争\", action=\"click\", timeout_seconds=5, on_failure=\"abort\")",
+    "sleep(seconds=1.5)",
+    "if_not_text(text=\"标准博弈|超频博弈\", timeout=1, then_script=\"starrail_helper_cw_go\")",
+    "find_text(text=\"标准博弈|超频博弈\", action=\"none\", timeout_seconds=30, on_failure=\"abort\")"
+  ],
+  "scope": "game"
+}

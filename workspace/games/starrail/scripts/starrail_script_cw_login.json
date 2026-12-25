@@ -1,0 +1,13 @@
+{
+  "schema_version": 2,
+  "id": "starrail_script_cw_login",
+  "game_id": "starrail",
+  "name": "登录（已进游戏则跳过）",
+  "description": "画面上有「点击进入」才登录并等加载；已经在游戏里就直接跳过",
+  "enabled": true,
+  "steps": [
+    "find_text(text=\"点击进入\", region=\"0.30 0.80 0.40 0.18\", action=\"click\", timeout_seconds=20, on_failure=\"skip_script\")",
+    "sleep(seconds=18)"
+  ],
+  "scope": "game"
+}

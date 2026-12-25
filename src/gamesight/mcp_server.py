@@ -445,6 +445,7 @@ _KNOWN_STEP_KINDS = {
     "wait_ocr",
     "run_script",
     "run_combat",
+    "auto_chess",
     "smart_clear_stamina",
     "loop",
     "if_template",
@@ -483,7 +484,7 @@ _STEP_REFERENCE: dict[str, object] = {
         "默认等 180 秒，没人处理就按步骤自己的失败策略继续。if_text 这类条件不成立、on_failure=skip、体力不够、"
         "游戏卡死、步骤参数写错都不会求助。",
         "nested": "子脚本、loop、while、if 分支里的步骤失败，由真正失败的那一步求助。retry 只重做那一步，continue 当它做完了、"
-        "接着做它后面的步骤，循环次数和外层都不会重来。retry_until、ensure_screen、walk_to_glow、run_combat 是整体："
+        "接着做它后面的步骤，循环次数和外层都不会重来。retry_until、ensure_screen、walk_to_glow、run_combat、auto_chess 是整体："
         "它们内部的尝试不求助，整步失败才求助，retry 会把整步重新来一遍。skip_script 结束的是任务里的那个脚本（包括它调用的子脚本），"
         "abort 中断整个运行。",
     },
@@ -552,6 +553,14 @@ _STEP_REFERENCE: dict[str, object] = {
         "run_combat": {
             "params": "profile=<战斗档案id>, adapter=generic|endfield|starrail, timeout_seconds=90, tempo=1.0",
             "use": "按已配置的配队、起手/循环轴及微区 HUD 反应式插轴规则执行一场战斗",
+        },
+        "auto_chess": {
+            "params": "profile=（空=游戏的 autochess 目录）, runs=1（打几局）, max_rounds=（最多出战几次）, max_minutes=（最多多少分钟）, "
+            "difficulty=（画面上的难度文字，空=不改）, mode=standard|overclock（空=先快速后标准）, choices=auto|agent, "
+            "skip_if_full=true, trial=false, on_failure=abort",
+            "use": "自动打自走棋类玩法：认画面、读金币和角色、买卖升级站位、选投资、战斗中只看不动，从当前画面接着打。"
+            "choices=agent 时每次几选一先求助。位置数据没在真机上校准过会直接停下说明缺哪些；"
+            "trial=true 只放宽靠文字对上的画面和按钮，用来校准时试跑。到次数或时间上限算正常结束。",
         },
         "smart_clear_stamina": {
             "params": "target_id=<去向id>, reserve=0, calibrate=true, open_survival=true, sync_only=false, open_detail=false, dry_run=false, on_failure=skip_script",

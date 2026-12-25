@@ -1,0 +1,801 @@
+"""把整局打完：认画面 → 读状态 → 决策 → 动手 → 核对结果。
+
+每次都从当前画面重新认起，不依赖上次停在哪里，所以中断后再启动就能接着打。
+认不出、读不清、动作没效果、同一画面反复处理都会停下求助，不盲点。
+"""
+
+from __future__ import annotations
+
+from collections import Counter
+from collections.abc import Callable, Iterable
+from dataclasses import dataclass, replace
+import re
+from typing import Any, Protocol
+
+import numpy as np
+
+from gamesight.autochess.choices import pick_encounter, score_options
+from gamesight.autochess.engine import Planner
+from gamesight.autochess.models import Action, GameState, Slot, Unit, UnitInfo, merge_units
+from gamesight.autochess.perception import Look, Perception, Uncalibrated
+from gamesight.autochess.profile import ChessProfile, clean_name
+from gamesight.core.logging_service import log_service
+from gamesight.vision.ocr import find_in_lines
+
+# 没有这些就没法打，启动时先查
+ESSENTIAL = {
+    "screens": ("prep", "shop", "battle"),
+    "regions": (
+        "stage", "hp", "gold", "level", "team",
+        "detail_name", "detail_cost", "detail_position", "detail_bonds", "detail_sell",
+    ),
+    "slots": ("shop", "bench", "front", "back"),
+    "buttons": ("fight", "open_shop", "close_shop", "refresh", "buy_exp", "sell"),
+    "points": ("board_blank",),
+}  # fmt: skip
+_CHOICES = {"environment", "strategy", "supply", "protagonist", "escapade"}
+_BLANK_TEXT = "点击空白处|点击任意位置"
+_MAX_VISITS = 4
+_MAX_FAILURES = 4
+_MAX_RELOOKS = 12
+_MAX_ORBS = 14
+_AREA_NAMES = {"front": "前台", "back": "后台", "bench": "备战席"}
+
+
+class ChessStuck(RuntimeError):
+    """打不下去了。expected：求助也没用（还没校准、停在花钱的画面）；limit：到了用户设的上限，不算失败。"""
+
+    def __init__(self, reason: str, *, expected: bool = False, aborted: bool = False, limit: bool = False) -> None:
+        super().__init__(reason)
+        self.expected = expected
+        self.aborted = aborted
+        self.limit = limit
+
+
+class Stopped(Exception):
+    """用户停止了运行。"""
+
+
+class LookAgain(Exception):
+    """用户动了键鼠，或动手前画面已经变了：这一步不算做过，重新看画面再决定。"""
+
+
+class Device(Protocol):
+    def frame(self) -> np.ndarray: ...
+    def click(self, x: int, y: int, reason: str) -> None: ...
+    def drag(self, start: tuple[int, int], end: tuple[int, int], reason: str) -> None: ...
+    def key(self, name: str, reason: str) -> None: ...
+    def steps(self, steps: Iterable[str]) -> None: ...
+    def ask(self, reason: str) -> str: ...
+    def metric(self, key: str, label: str, value: Any, unit: str = "") -> None: ...
+    def wait(self, seconds: float) -> bool: ...
+    def clock(self) -> float: ...
+    def forbidden(self, look: Look) -> str: ...
+
+
+@dataclass(slots=True)
+class Options:
+    runs: int = 1
+    max_rounds: int = 0
+    max_minutes: float = 0.0
+    difficulty: str = ""
+    mode: str = ""
+    choices: str = "auto"  # auto 本地规则；agent 先问 agent
+    skip_if_full: bool = True
+
+
+@dataclass(slots=True)
+class Summary:
+    games: int = 0
+    wins: int = 0
+    losses: int = 0
+    fights: int = 0
+    reached: tuple[int, int] = (0, 0)
+    hp: int | None = None
+    points: int | None = None
+    note: str = ""
+
+
+@dataclass(slots=True)
+class _Known:
+    signature: np.ndarray
+    unit: Unit
+
+
+class ChessSession:
+    def __init__(self, profile: ChessProfile, device: Device, perception: Perception, options: Options) -> None:
+        self.profile = profile
+        self.device = device
+        self.see = perception
+        self.options = options
+        self.planner = Planner(profile)
+        self.summary = Summary()
+        self.timing = profile.ui["timing"]
+        self.started = device.clock()
+        # 已经点开看过的格子；缩略图没变就不用再点一次
+        self._board: dict[Slot, _Known] = {}
+        self._stage: tuple[int, int] | None = None
+        self._last_hp: int | None = None
+        self._lost = False
+        self._visits: Counter[str] = Counter()
+        self._last_screen = ""
+        self._failures = 0
+        self._relooks = 0
+        self._asked_choice = ""
+        self._chose_difficulty = False
+
+    # ---- 入口 ----
+
+    def missing_calibration(self) -> list[str]:
+        """启动前要先校准好的项；试运行时靠文字的画面和按钮可以先不校准。"""
+
+        missing = []
+        ready = {str(item["id"]): bool(item.get("calibrated")) for item in self.profile.ui["screens"]}
+        for group, names in ESSENTIAL.items():
+            if self.see.trial and group in {"screens", "buttons"}:
+                continue
+            for name in names:
+                done = ready.get(name) if group == "screens" else self.profile.ui[group][name].get("calibrated")
+                if not done:
+                    missing.append(f"{group}.{name}")
+        return missing
+
+    def run(self) -> Summary:
+        if missing := self.missing_calibration():
+            raise ChessStuck(
+                f"这些界面项还没在真机上校准，没有开始：{'、'.join(missing)}。先抓图用校准工具核对", expected=True
+            )
+        try:
+            for _ in range(max(1, self.options.runs)):
+                if not self._play_one():
+                    break
+        finally:
+            self._report()
+        return self.summary
+
+    def _report(self) -> None:
+        done, metric = self.summary, self.device.metric
+        metric("chess_games", "打完的对局", done.games, "局")
+        if done.wins + done.losses:
+            metric("chess_wins", "通关", done.wins, "局")
+            metric("chess_losses", "没通关", done.losses, "局")
+        if done.fights:
+            metric("chess_fights", "出战次数", done.fights, "次")
+        if done.reached != (0, 0):
+            metric("chess_reached", "最远到达", f"{done.reached[0]}-{done.reached[1]}")
+        if done.hp is not None:
+            metric("chess_hp", "最后看到的小队生命", done.hp)
+        if done.points is not None:
+            metric("chess_points", "本周期积分", done.points)
+        metric("chess_minutes", "自走棋用时", round((self.device.clock() - self.started) / 60, 1), "分钟")
+
+    # ---- 主循环 ----
+
+    def _pause(self, seconds: float) -> None:
+        if not self.device.wait(seconds):
+            raise Stopped
+        minutes = self.options.max_minutes
+        if minutes and (self.device.clock() - self.started) / 60 >= minutes:
+            raise ChessStuck(f"到了这次设的时间上限 {minutes:g} 分钟，对局留在当前画面，再启动会接着打", limit=True)
+
+    def _look(self) -> Look:
+        look = self.see.look(self.device.frame())
+        if name := self.device.forbidden(look):
+            raise ChessStuck(f"停在不能自动操作的「{name}」界面", expected=True)
+        return look
+
+    def _help(self, reason: str) -> None:
+        """求助。处理好了就当什么都不知道，重新看画面。"""
+
+        log_service.warn("SCRIPT", f"♟️ {reason}")
+        answer = self.device.ask(reason)
+        if answer == "stopped":
+            raise Stopped
+        if answer not in {"retry", "continue"}:
+            raise ChessStuck(reason, aborted=answer == "abort")
+        self._board.clear()
+        self._visits.clear()
+        self._failures = self._relooks = 0
+
+    def _play_one(self) -> bool:
+        """打完一局返回 True；不用打（奖励已满）返回 False。"""
+
+        unknown_since: float | None = None
+        came_from = ""
+        self._stage, self._last_hp, self._lost = None, None, False
+        self._board.clear()
+        while True:
+            self._pause(0.0)
+            look = self._look()
+            screen, rule = look.screen_id, look.screen
+            if screen != self._last_screen:
+                log_service.info("SCRIPT", f"♟️ 现在是：{rule.name if rule else '不认识的画面'}", {"seen_text": look.seen[:40]})
+                self._visits.clear()
+                self._last_screen = screen
+            if rule is None:
+                now = self.device.clock()
+                unknown_since = now if unknown_since is None else unknown_since
+                # 战斗里放大招、进出场时会有一阵认不出来
+                patience = float(self.timing["screen_timeout_seconds"]) * (2 if came_from == "battle" else 1)
+                if now - unknown_since >= patience:
+                    self._help(f"停在不认识的画面，等了 {patience:.0f} 秒没有变化。看到的文字：{'、'.join(look.seen[:12]) or '无'}")
+                    unknown_since = None
+                self._pause(1.5)
+                continue
+            unknown_since, came_from = None, screen
+            if rule.kind == "stop":
+                raise ChessStuck(f"停在「{rule.name}」：{rule.reason or '需要人来处理'}", expected=True)
+            try:
+                if rule.kind != "wait":
+                    self._visits[screen] += 1
+                    if self._visits[screen] > _MAX_VISITS:
+                        self._help(f"在「{rule.name}」反复处理了 {_MAX_VISITS} 次都没有离开")
+                        continue
+                    if not self.see.screen_ready(screen):
+                        raise Uncalibrated(f"画面「{rule.name}」还没在真机上校准")
+                finished = self._handle(screen, look)
+            except LookAgain as reason:
+                self._visits[screen] -= 1
+                self._relooks += 1
+                log_service.debug("SCRIPT", f"♟️ 重新看画面：{reason}")
+                if self._relooks > _MAX_RELOOKS:
+                    self._help("一直被打断或画面一直在变，没法接着操作")
+                self._pause(0.5)
+                continue
+            except (Uncalibrated, ValueError) as error:
+                self._help(str(error))
+                continue
+            if finished is not None:
+                return finished
+
+    def _handle(self, screen: str, look: Look) -> bool | None:
+        rule = look.screen
+        assert rule is not None
+        if screen == "battle":
+            self._battle()
+        elif rule.kind == "wait":
+            self._pause(1.5)
+        elif screen in {"prep", "shop"}:
+            self._prepare(look)
+        elif screen == "encounter" or screen in _CHOICES:
+            self._choose(screen, look)
+        elif screen == "boss_preview":
+            if not self._press("next", look, "看完首领，下一步"):
+                raise ValueError("首领预览里没找到「下一步」")
+        elif screen == "detail":
+            self._close_detail()
+        elif screen == "result":
+            self._finish_game(look)
+            return True
+        elif screen == "lobby":
+            if self._lobby(look):
+                return False
+        elif screen == "lobby_mode":
+            self._start_game(look)
+        elif rule.leave:
+            self.device.steps(rule.leave)
+        else:
+            self._press_blank(look)
+        self._pause(float(self.timing["settle_seconds"]))
+        return None
+
+    # ---- 小动作 ----
+
+    def _until(self, check: Callable[[np.ndarray], Any], timeout: float | None = None) -> np.ndarray | None:
+        """等到画面满足条件，返回那一帧；等不到返回 None。"""
+
+        limit = self.device.clock() + float(self.timing["action_timeout_seconds"] if timeout is None else timeout)
+        while True:
+            self._pause(0.35)
+            frame = self.device.frame()
+            if check(frame):
+                return frame
+            if self.device.clock() >= limit:
+                return None
+
+    def _press(self, name: str, look: Look, reason: str) -> bool:
+        box = self.see.find_button(look, name)
+        if box is None:
+            return False
+        self.device.click(box.x + box.width // 2, box.y + box.height // 2, reason)
+        return True
+
+    def _press_blank(self, look: Look) -> None:
+        hits = find_in_lines(look.lines, _BLANK_TEXT)
+        if not hits:
+            raise ValueError("没找到「点击空白处继续」这类提示")
+        self.device.click(*hits[0].center, "继续")
+
+    def _close_detail(self) -> None:
+        point = self.see.require("points", "board_blank")
+        height, width = self.device.frame().shape[:2]
+        x, y = (float(value) for value in point["at"].split())
+        self.device.click(round(x * width), round(y * height), "关掉角色详情")
+
+    def _slot_point(self, slot: Slot, frame: np.ndarray) -> tuple[int, int]:
+        self.see.require("slots", slot.area)
+        return self.see.slot_center(slot.area, slot.index, (frame.shape[1], frame.shape[0]))
+
+    def _number(self, name: str, frame: np.ndarray, *, needed: bool = True) -> Any:
+        """读一个数；读不清就换一帧再读，三次都不行：必须有的求助，可有可无的返回 None。"""
+
+        if not needed and not self.see.item("regions", name).get("calibrated"):
+            return None
+        self.see.require("regions", name)
+        reading = self.see.read_region(frame, name)
+        for _ in range(2):
+            if reading.value is not None or not needed:
+                return reading.value
+            self._pause(0.4)
+            reading = self.see.read_region(self.device.frame(), name)
+        if reading.value is None:
+            raise ValueError(f"读不清「{name}」，画面上是「{reading.text or '没有文字'}」")
+        return reading.value
+
+    def _gold_becomes(self, amount: int) -> np.ndarray | None:
+        return self._until(lambda image: self.see.read_region(image, "gold").value == amount)
+
+    # ---- 备战 ----
+
+    def _prepare(self, look: Look) -> None:
+        if look.screen_id == "shop":
+            look = self._toggle_shop(look, want_open=False)
+        state = self._read_state(look.frame)
+        if self._stage != (state.plane, state.node):
+            self._stage = (state.plane, state.node)
+            self.summary.reached = max(self.summary.reached, self._stage)
+            self._lost = self._last_hp is not None and state.hp < self._last_hp
+            self._last_hp = state.hp
+            self._failures = self._relooks = 0
+            self.planner.begin_phase()
+            log_service.info(
+                "SCRIPT", f"♟️ 备战 {state.plane}-{state.node}：生命 {state.hp}，金币 {state.gold}，等级 {state.level}"
+            )
+            self._collect_orbs(look.frame)
+        state.last_fight_lost = self._lost
+        self._sync_board(state)
+        opened = False
+        for _ in range(3 * int(self.profile.strategy["max_actions_per_phase"])):
+            if not opened and not state.shop:
+                look = self._toggle_shop(self._look(), want_open=True)
+                state.shop, opened = self.see.read_shop(look.frame), True
+            action = self.planner.decide(state)
+            needs_shop = action.kind in {"buy", "refresh", "buy_exp"}
+            if needs_shop != opened:
+                look = self._toggle_shop(self._look(), want_open=needs_shop)
+                opened = needs_shop
+                if opened:
+                    state.shop = self.see.read_shop(look.frame)
+                else:
+                    self._sync_board(state)
+                continue  # 真实画面可能和推算的不一样，重新决定
+            log_service.info("SCRIPT", f"♟️ {action.reason or action.kind}")
+            if action.kind == "fight":
+                self._fight(state)
+                return
+            if self._execute(action, state):
+                self._failures = self._relooks = 0
+                self._visits[look.screen_id] = 0
+                continue
+            self.planner.block(action)
+            self._failures += 1
+            if self._failures >= _MAX_FAILURES:
+                self._help(f"连续 {self._failures} 个动作都没有效果，最后一个是「{action.reason or action.kind}」")
+            return  # 从头看一遍画面再决定
+        self._help("这个备战阶段做了太多动作还没出战")
+
+    def _toggle_shop(self, look: Look, *, want_open: bool) -> Look:
+        wanted, words = ("shop", "打开商店") if want_open else ("prep", "收起商店")
+        for _ in range(3):
+            if look.screen_id == wanted:
+                return look
+            if look.screen_id == "detail":
+                self._close_detail()
+            elif look.screen_id not in {"prep", "shop"}:
+                raise LookAgain("不在备战画面了")
+            elif not self._press("open_shop" if want_open else "close_shop", look, words):
+                raise ValueError(f"没找到「{words}」的按钮")
+            self._pause(float(self.timing["settle_seconds"]))
+            look = self._look()
+        if look.screen_id == wanted:
+            return look
+        raise ValueError(f"没能{words}")
+
+    def _read_state(self, frame: np.ndarray) -> GameState:
+        stage, team = self._number("stage", frame), self._number("team", frame)
+        if not (isinstance(stage, tuple) and len(stage) == 2 and isinstance(team, tuple) and len(team) == 2):
+            raise ValueError(f"节点或上场人数读出来不对：{stage} / {team}")
+        hp, gold, level = (self._number(name, frame) for name in ("hp", "gold", "level"))
+        planes, (fielded, capacity) = int(self.profile.rules["match"]["planes"]), team
+        spots = self.see.slot_count("front") + self.see.slot_count("back")
+        # 上限可能比等级多（财富宝钻一类），但不会比等级少
+        if not (1 <= stage[0] <= planes and 1 <= level <= capacity <= level + 4 and fielded <= capacity):
+            raise ValueError(f"读到的数不合理：节点 {stage}，等级 {level}，上场 {fielded}/{capacity}")
+        state = GameState(plane=stage[0], node=stage[1], hp=hp, gold=gold, level=level, capacity=min(capacity, spots))
+        for area in ("front", "back", "bench"):
+            setattr(state, area, [None] * self.see.slot_count(area))
+        self._read_exp(state, frame)
+        state.streak = self._number("streak", frame, needed=False) or 0
+        state.free_refresh = self._number("free_refresh", frame, needed=False) or 0
+        if self.see.item("regions", "node_kind").get("calibrated"):
+            state.last_node_of_plane = str(self.profile.ui["boss_word"]) in self.see.read_region(frame, "node_kind").text
+        if self.see.item("slots", "items").get("calibrated"):
+            state.spare_items = sum(self.see.occupied(frame, "items", i) for i in range(self.see.slot_count("items")))
+        self.summary.hp = hp
+        return state
+
+    def _read_exp(self, state: GameState, frame: np.ndarray) -> None:
+        exp = self._number("exp", frame, needed=False)
+        if isinstance(exp, tuple) and len(exp) == 2:
+            state.exp, state.exp_need = exp
+
+    def _sync_board(self, state: GameState) -> None:
+        """把每个格子和记住的对一遍；没见过的点开看名字、费用、羁绊、站位和星级。"""
+
+        frame = self.device.frame()
+        for area in ("front", "back", "bench"):
+            self.see.require("slots", area)
+            for index in range(len(state.area(area))):
+                slot = Slot(area, index)
+                if not self.see.occupied(frame, area, index):
+                    state.put(slot, None)
+                    self._board.pop(slot, None)
+                    continue
+                signature = self.see.signature(frame, area, index)
+                unit = self._recall(slot, signature)
+                if unit is None:
+                    unit = self._inspect(slot)
+                    frame = self.device.frame()
+                self._board[slot] = _Known(signature, unit)
+                state.put(slot, unit)
+
+    def _recall(self, slot: Slot, signature: np.ndarray) -> Unit | None:
+        known = self._board.get(slot)
+        if known is not None and self.see.same_signature(known.signature, signature):
+            return known.unit
+        # 同一排里挪了位置、或又来一个一样的，缩略图也一样；穿了装备的不能照抄
+        for other, item in self._board.items():
+            if other.area == slot.area and not item.unit.items and self.see.same_signature(item.signature, signature):
+                return item.unit
+        return None
+
+    def _open_detail(self, slot: Slot, reason: str) -> Any:
+        self.device.click(*self._slot_point(slot, self.device.frame()), reason)
+        shown = self._until(lambda image: self.see.read_region(image, "detail_cost").value is not None)
+        if shown is None:
+            raise ValueError(f"点开{_slot_name(slot)}后没看到角色详情")
+        return self.see.read_detail(shown)
+
+    def _inspect(self, slot: Slot) -> Unit:
+        detail = self._open_detail(slot, f"看看{_slot_name(slot)}是谁")
+        if detail.star is None:
+            raise ValueError(f"{_slot_name(slot)}的 {detail.info.name} 星级对不上：费用 {detail.info.cost}，售价 {detail.price}")
+        self._close_detail()
+        self._pause(0.4)
+        known = self._board.get(slot)
+        return Unit(detail.info, detail.star, known.unit.items if known and known.unit.name == detail.info.name else 0)
+
+    def _collect_orbs(self, frame: np.ndarray) -> None:
+        if not self.see.item("regions", "orbs").get("calibrated"):
+            return
+        for _ in range(_MAX_ORBS):
+            orbs = find_orbs(self.see, frame)
+            if not orbs:
+                return
+            self.device.click(*orbs[0], "打开战利品")
+            self._pause(0.7)
+            look = self._look()
+            if look.screen_id == "reward":
+                self._press_blank(look)
+                self._pause(0.7)
+                look = self._look()
+            if look.screen_id != "prep":
+                raise LookAgain("打开战利品后换了画面")
+            if find_orbs(self.see, look.frame) == orbs:
+                return  # 点了没反应，不是能开的东西
+            frame = look.frame
+
+    # ---- 执行一个动作并核对 ----
+
+    def _execute(self, action: Action, state: GameState) -> bool:
+        return getattr(self, f"_do_{action.kind}")(action, state)
+
+    def _do_buy(self, action: Action, state: GameState) -> bool:
+        info = state.shop[action.index]
+        assert info is not None
+        frame = self.device.frame()
+        now = self.see.read_shop(frame)[action.index]
+        if now is None or now.name != info.name:
+            raise LookAgain("商店变了")
+        self.see.require("slots", "shop")
+        self.device.click(*self.see.slot_center("shop", action.index, (frame.shape[1], frame.shape[0])), action.reason)
+        if self._gold_becomes(state.gold - info.cost) is None:
+            return False
+        state.gold -= info.cost
+        state.shop[action.index] = None
+        self._add_unit(state, info)
+        return True
+
+    @staticmethod
+    def _add_unit(state: GameState, info: UnitInfo) -> None:
+        """先按规则推算买完的样子；收起商店后会对着画面重新核一遍。"""
+
+        size, slot = len(state.bench), state.free_slot("bench")
+        if slot is None:
+            state.bench.append(Unit(info))
+        else:
+            state.put(slot, Unit(info))
+        merge_units(state)
+        state.bench = state.bench[:size]
+
+    def _do_refresh(self, action: Action, state: GameState) -> bool:
+        before, free = [info.name if info else "" for info in state.shop], state.free_refresh
+        if not self._press("refresh", self._look(), action.reason):
+            raise ValueError("没找到刷新按钮")
+        gold = state.gold if free else state.gold - self.profile.refresh_cost
+        if self._gold_becomes(gold) is None:
+            return False
+        self._pause(float(self.timing["settle_seconds"]))
+        shop = self.see.read_shop(self.device.frame())
+        state.gold, state.shop = gold, shop
+        state.free_refresh = max(0, free - 1)
+        return not free or [info.name if info else "" for info in shop] != before
+
+    def _do_buy_exp(self, action: Action, state: GameState) -> bool:
+        if not self._press("buy_exp", self._look(), action.reason):
+            raise ValueError("没找到购买经验的按钮")
+        frame = self._gold_becomes(state.gold - self.profile.exp_cost)
+        if frame is None:
+            return False
+        state.gold -= self.profile.exp_cost
+        level = self._number("level", frame)
+        state.capacity = min(state.capacity + max(0, level - state.level), len(state.front) + len(state.back))
+        state.level = level
+        self._read_exp(state, frame)
+        return True
+
+    def _do_sell(self, action: Action, state: GameState) -> bool:
+        slot = action.source
+        assert slot is not None
+        unit = state.at(slot)
+        assert unit is not None
+        detail = self._open_detail(slot, f"选中 {unit.name}")
+        if (detail.info.name, detail.star) != (unit.name, unit.star):  # 点到的不是要卖的，绝不卖
+            self._board.pop(slot, None)
+            self._close_detail()
+            raise LookAgain(f"要卖 {unit.name}，点开的是 {detail.info.name}")
+        if not self._press("sell", self._look(), action.reason):
+            raise ValueError("没找到出售按钮")
+        frame = self._until(lambda image: not self.see.occupied(image, slot.area, slot.index))
+        if frame is None:
+            return False
+        state.put(slot, None)
+        self._board.pop(slot, None)
+        state.gold = self._number("gold", frame)
+        return True
+
+    def _do_move(self, action: Action, state: GameState) -> bool:
+        source, target = action.source, action.target
+        assert source is not None and target is not None
+        frame = self.device.frame()
+        moving, other = state.at(source), state.at(target)
+        before = self.see.signature(frame, target.area, target.index)
+        self.device.drag(self._slot_point(source, frame), self._slot_point(target, frame), action.reason)
+
+        def moved(image: np.ndarray) -> bool:
+            if self.see.occupied(image, source.area, source.index) != (other is not None):
+                return False
+            now = self.see.signature(image, target.area, target.index)
+            return self.see.occupied(image, target.area, target.index) and not self.see.same_signature(before, now)
+
+        after = self._until(moved)
+        if after is None:
+            return False
+        for slot, unit in ((target, moving), (source, other)):
+            state.put(slot, unit)
+            self._board.pop(slot, None)
+            if unit is not None:
+                self._board[slot] = _Known(self.see.signature(after, slot.area, slot.index), unit)
+        return True
+
+    def _do_equip(self, action: Action, state: GameState) -> bool:
+        slot = action.target
+        assert slot is not None
+        self.see.require("slots", "items")
+        frame, count = self.device.frame(), self.see.slot_count("items")
+        before = [self.see.signature(frame, "items", i) for i in range(count)]
+        start = self.see.slot_center("items", action.index, (frame.shape[1], frame.shape[0]))
+        self.device.drag(start, self._slot_point(slot, frame), action.reason)
+        after = self._until(
+            lambda image: any(not self.see.same_signature(before[i], self.see.signature(image, "items", i)) for i in range(count))
+        )
+        if after is None:
+            return False
+        unit = state.at(slot)
+        assert unit is not None
+        unit = replace(unit, items=min(3, unit.items + 1))
+        state.put(slot, unit)
+        state.spare_items -= 1
+        self._board[slot] = _Known(self.see.signature(after, slot.area, slot.index), unit)
+        return True
+
+    def _fight(self, state: GameState) -> None:
+        if not state.units("front"):
+            raise ValueError("前台一个人都没有，没有出战")
+        limit = self.options.max_rounds
+        if limit and self.summary.fights >= limit:
+            raise ChessStuck(f"到了这次设的出战次数上限 {limit} 次，对局留在备战画面，再启动会接着打", limit=True)
+        if not self._press("fight", self._look(), "出战"):
+            raise ValueError("没找到出战按钮")
+        for seconds in (1.5, 2.0):
+            self._pause(seconds)
+            if self._look().screen_id not in {"prep", "shop"}:
+                self.summary.fights += 1
+                return
+        # 没点上，主循环会再来；次数由反复处理的上限管着
+
+    # ---- 战斗 ----
+
+    def _battle(self) -> None:
+        """自动战斗，只看不动；很久没变化先按一次自动战斗，还不动就求助。"""
+
+        begin = changed_at = self.device.clock()
+        last, nudged = "", False
+        by_region = all(self.see.item("regions", name).get("calibrated") for name in ("battle_top", "battle_side"))
+        while True:
+            self._pause(float(self.timing["battle_poll_seconds"]))
+            frame = self.device.frame()
+            if by_region:
+                top = self.see.read_region(frame, "battle_top")
+                if top.value is None:
+                    return
+                now = top.text + self.see.read_region(frame, "battle_side").text
+            else:
+                look = self.see.look(frame)
+                if look.screen_id != "battle":
+                    return
+                now = "".join(look.seen)
+            moment = self.device.clock()
+            if now != last:
+                last, changed_at = now, moment
+            if moment - begin >= float(self.timing["battle_minutes"]) * 60:
+                self._help("这场战斗打得太久了，看看是不是卡住了")
+                return
+            if moment - changed_at < float(self.timing["battle_stall_seconds"]):
+                continue
+            key = self.see.item("keys", "auto_battle")
+            if nudged or not key.get("calibrated"):
+                self._help("战斗画面很久没有变化，可能没开自动战斗")
+                return
+            self.device.key(str(key["scan_code"]), "打开自动战斗")
+            nudged, changed_at = True, moment
+
+    # ---- 几选一 ----
+
+    def _choose(self, screen: str, look: Look) -> None:
+        name = look.screen.name if look.screen else screen
+        options = self.see.read_options(look)
+        if len(options) < 2:
+            self._pause(1.5)  # 选项可能还在翻出来
+            look = self._look()
+            if look.screen_id != screen:
+                return
+            options = self.see.read_options(look)
+            if len(options) < 2:
+                raise ValueError(f"「{name}」只认出 {len(options)} 个选项")
+        texts = [text for text, _box in options]
+        mark = clean_name("".join(texts))
+        if self.options.choices == "agent" and mark != self._asked_choice:
+            self._asked_choice = mark
+            listed = "；".join(f"{index + 1}. {text[:80]}" for index, text in enumerate(texts))
+            answer = self.device.ask(f"{name}：请选好并确认，再继续。选项：{listed}")
+            if answer == "stopped":
+                raise Stopped
+            if answer in {"abort", "skip_script"}:
+                raise ChessStuck(f"在「{name}」被要求停下", aborted=answer == "abort", expected=True)
+            if answer in {"retry", "continue"}:
+                return
+            log_service.info("SCRIPT", "♟️ 没有等到选择，按本地规则选。")
+            look = self._look()
+            if look.screen_id != screen:
+                return
+        if screen == "encounter":
+            picked = pick_encounter(texts)
+            if picked is None:
+                raise ValueError(f"看不出哪个遭遇难度最低：{'；'.join(texts)[:120]}")
+            why = "难度最低"
+        else:
+            state = GameState(bench=[item.unit for item in self._board.values()])
+            ranked = score_options(self.profile, state, texts)
+            picked, why = ranked[0].index, "、".join(ranked[0].reasons[:4]) or "没有更好的，选最左边的"
+        text, box = options[picked]
+        log_service.info("SCRIPT", f"♟️ {name}：选「{text[:40]}」（{why}）", {"options": texts})
+        self.device.click(box.x + box.width // 2, box.y + box.height // 2, f"选「{text[:20]}」")
+        self._pause(float(self.timing["settle_seconds"]))
+        after = self._look()
+        if after.screen_id == screen:
+            self._press("confirm_choice", after, "确认选择")
+
+    # ---- 局外 ----
+
+    def _lobby(self, look: Look) -> bool:
+        """选模式或接着打；本周期积分已满、不用再打时返回 True。"""
+
+        if self._press("resume", look, "接着上次没打完的对局"):
+            return False
+        if self.see.item("regions", "points").get("calibrated"):
+            points = self.see.read_region(look.frame, "points").value
+            if isinstance(points, tuple) and len(points) == 2:
+                self.summary.points = points[0]
+                if self.options.skip_if_full and points[0] >= points[1]:
+                    self.summary.note = f"本周期积分已满（{points[0]}/{points[1]}），不用再打"
+                    log_service.info("SCRIPT", f"♟️ {self.summary.note}")
+                    return True
+        # 快速模式没解锁时点了没反应，下一次换标准模式
+        order = {"standard": ["standard"], "overclock": ["overclock"]}.get(self.options.mode, ["overclock", "standard"])
+        tried = min(max(0, self._visits["lobby"] - 1), len(order) - 1)
+        if not self._press(order[tried], look, "选择模式"):
+            raise ValueError("没找到模式入口")
+        return False
+
+    def _start_game(self, look: Look) -> None:
+        if self._press("resume", look, "接着上次没打完的对局"):
+            return
+        if self.options.difficulty and not self._chose_difficulty:
+            hits = find_in_lines(look.lines, self.options.difficulty)
+            if not hits:
+                raise ValueError(f"画面上没有要选的难度「{self.options.difficulty}」")
+            self.device.click(*hits[0].center, f"选难度 {self.options.difficulty}")
+            self._chose_difficulty = True
+        elif not self._press("start", look, "开始对局"):
+            raise ValueError("没找到开始对局的按钮")
+
+    def _finish_game(self, look: Look) -> None:
+        text, words = clean_name("".join(look.seen)), self.profile.ui["result_words"]
+        won, lost = (bool(re.search(words[key], text)) for key in ("win", "lose"))
+        self.summary.games += 1
+        if won != lost:
+            self.summary.wins += won
+            self.summary.losses += lost
+        outcome = "结束了，没看清胜负" if won == lost else "通关了" if won else "没有通关"
+        log_service.info("SCRIPT", f"♟️ 这一局{outcome}")
+        for _ in range(6):  # 结算可能有好几页
+            try:
+                if look.screen_id == "result":
+                    if not self._press("finish", look, "离开结算"):
+                        self._press_blank(look)
+                elif look.screen_id == "reward":
+                    self._press_blank(look)
+                elif look.screen_id:
+                    return
+            except LookAgain:
+                pass
+            except (Uncalibrated, ValueError) as error:
+                self._help(str(error))
+            self._pause(2.0)
+            look = self._look()
+        if look.screen_id in {"result", "reward"}:
+            self._help("结算画面没能退出来")
+
+
+def _slot_name(slot: Slot) -> str:
+    return f"{_AREA_NAMES[slot.area]}第 {slot.index + 1} 格"
+
+
+def find_orbs(see: Perception, frame: np.ndarray) -> list[tuple[int, int]]:
+    """在掉落区里找一颗颗圆形的战利品，返回中心点（从左到右）。"""
+
+    import cv2
+
+    from gamesight.vision.ocr import parse_region
+
+    height, width = frame.shape[:2]
+    area = parse_region(see.item("regions", "orbs")["box"], (width, height))
+    assert area is not None
+    crop = np.ascontiguousarray(frame[area.y : area.y + area.height, area.x : area.x + area.width, :3])
+    gray = cv2.GaussianBlur(cv2.cvtColor(crop, cv2.COLOR_BGR2GRAY), (5, 5), 0)
+    low, high = round(height * 0.012), round(height * 0.04)
+    circles = cv2.HoughCircles(gray, cv2.HOUGH_GRADIENT, 1.2, low * 2, param1=120, param2=32, minRadius=low, maxRadius=high)
+    if circles is None:
+        return []
+    return sorted((area.x + round(float(x)), area.y + round(float(y))) for x, y, _r in circles.reshape(-1, 3))

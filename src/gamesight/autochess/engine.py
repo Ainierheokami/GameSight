@@ -1,0 +1,336 @@
+"""备战阶段的决策：看一份状态，给出下一个动作。纯逻辑，不碰画面。
+
+思路：先保证上场人数和站位，再凑羁绊、升星；钱平时留够利息，血量告急或最后一战才花光。
+阵容不写死，每次都从手上和商店里的角色现算哪几个一起上最强。
+"""
+
+from __future__ import annotations
+
+from collections import Counter
+from collections.abc import Iterable
+from dataclasses import dataclass, field
+
+from gamesight.autochess.models import BACK, BOTH, FRONT, Action, GameState, Slot, Unit, UnitInfo, merge_units
+from gamesight.autochess.profile import ChessProfile
+
+MAX_ITEMS = 3
+
+
+@dataclass(frozen=True, slots=True)
+class Lineup:
+    score: float
+    front: tuple[Slot, ...] = ()
+    back: tuple[Slot, ...] = ()
+
+    @property
+    def slots(self) -> tuple[Slot, ...]:
+        return self.front + self.back
+
+
+@dataclass(slots=True)
+class _Phase:
+    actions: int = 0
+    refreshes: int = 0
+    sold: set[str] = field(default_factory=set)
+    blocked: Counter = field(default_factory=Counter)
+
+
+class Planner:
+    def __init__(self, profile: ChessProfile) -> None:
+        self.profile = profile
+        self.settings = profile.strategy
+        self._phase = _Phase()
+
+    # ---- 每个备战阶段 ----
+
+    def begin_phase(self) -> None:
+        self._phase = _Phase()
+
+    def block(self, action: Action) -> None:
+        """这个动作做了没有效果；这个备战阶段里不再试它。"""
+
+        self._phase.blocked[action.key()] += 1
+
+    def decide(self, state: GameState) -> Action:
+        action = self._choose(state)
+        self._phase.actions += 1
+        if action.kind == "refresh":
+            self._phase.refreshes += 1
+        elif action.kind == "sell" and action.source is not None and (unit := state.at(action.source)):
+            self._phase.sold.add(unit.name)
+        return action
+
+    def _choose(self, state: GameState) -> Action:
+        over = self._phase.actions >= int(self.settings["max_actions_per_phase"])
+        steps = (self._buy, self._level_up, self._refresh, self._sell_surplus, self._arrange, self._equip)
+        # 动作次数用完时只把人摆好就开打，不再买卖
+        for step in (self._arrange,) if over else steps:
+            action = step(state)
+            if action is not None and not self._phase.blocked[action.key()]:
+                return action
+        return Action("fight", reason="准备好了")
+
+    # ---- 阵容 ----
+
+    def power(self, unit: Unit) -> float:
+        info, table = unit.info, self.settings["power"]
+        value = float(table["cost"].get(str(info.cost), info.cost)) * float(table["star"][str(min(4, unit.star))])
+        if info.trial:
+            value *= float(table["trial"])
+        return value * (1 + float(table["item"]) * unit.items)
+
+    def bond_score(self, units: Iterable[Unit]) -> float:
+        total = 0.0
+        best: dict[str, int] = {}
+        infos: dict[str, UnitInfo] = {}
+        for unit in units:
+            best[unit.name] = max(best.get(unit.name, 0), unit.star)
+            infos[unit.name] = unit.info
+        members: Counter[str] = Counter()
+        for name, info in infos.items():
+            for bond_name in info.bonds:
+                bond = self.profile.bonds.get(bond_name)
+                if bond is not None and best[name] >= bond.min_star:
+                    members[bond_name] += 1
+        per_member = float(self.settings["power"]["bond_member"])
+        for name, count in members.items():
+            bond = self.profile.bonds[name]
+            tier = max((value for value in bond.tiers if (value == count if bond.exact else value <= count)), default=0)
+            total += bond.weight * per_member * tier
+        return total
+
+    def _place(self, chosen: list[tuple[Slot, Unit]], front_size: int, back_size: int) -> Lineup:
+        """把选好的人分到前后台，并给整套阵容打分。"""
+
+        table = self.settings["power"]
+        front: list[tuple[Slot, Unit]] = []
+        back: list[tuple[Slot, Unit]] = []
+        flexible: list[tuple[Slot, Unit]] = []
+        ranked = sorted(chosen, key=lambda item: (-self.power(item[1]), item[1].name))
+        for item in ranked:
+            position = item[1].info.position
+            if position == FRONT and len(front) < front_size:
+                front.append(item)
+            elif position == BACK and len(back) < back_size:
+                back.append(item)
+            else:
+                flexible.append(item)
+        # 前台才由自己出手，两边都行的先补前台。不看现在站在哪：看了的话每挪一步答案都会变，会来回换
+        flexible.sort(key=lambda item: item[1].info.position not in {BOTH, ""})
+        for item in flexible:
+            if len(front) < front_size and item[1].info.position != BACK:
+                front.append(item)
+            elif len(back) < back_size:
+                back.append(item)
+            elif len(front) < front_size:
+                front.append(item)
+        if not front and back:
+            front.append(back.pop())
+        score = 0.0
+        for item in front:
+            score += self.power(item[1]) * (float(table["back_in_front"]) if item[1].info.position == BACK else 1.0)
+        for item in back:
+            score += self.power(item[1]) * (float(table["front_in_back"]) if item[1].info.position == FRONT else 1.0)
+        placed = [unit for _slot, unit in front + back]
+        score += self.bond_score(placed)
+        sustain = set(self.settings["sustain_bonds"])
+        if any(sustain & set(unit.info.bonds) for unit in placed):
+            score += float(table["sustain"])
+        return Lineup(score, tuple(slot for slot, _ in front), tuple(slot for slot, _ in back))
+
+    def best_lineup(self, state: GameState, capacity: int | None = None) -> Lineup:
+        size = min(state.capacity if capacity is None else capacity, len(state.front) + len(state.back))
+        copies: dict[str, tuple[Slot, Unit]] = {}
+        for slot, unit in state.slots():
+            old = copies.get(unit.name)
+            if old is None or (unit.star, unit.items, slot.area != "bench") > (old[1].star, old[1].items, old[0].area != "bench"):
+                copies[unit.name] = (slot, unit)
+        pool = [copies[name] for name in sorted(copies)]
+        shape = (len(state.front), len(state.back))
+        chosen: list[tuple[Slot, Unit]] = []
+        best = Lineup(0.0)
+        while pool and len(chosen) < size:
+            options = [(self._place(chosen + [item], *shape), index) for index, item in enumerate(pool)]
+            best, index = max(options, key=lambda option: (option[0].score, -option[1]))
+            chosen.append(pool.pop(index))
+        for _ in range(size):  # 逐个试着换人，换到不能更好为止
+            improved = False
+            for out in range(len(chosen)):
+                for into in range(len(pool)):
+                    trial = [*chosen[:out], pool[into], *chosen[out + 1 :]]
+                    lineup = self._place(trial, *shape)
+                    if lineup.score > best.score + 1e-6:
+                        chosen[out], pool[into] = pool[into], chosen[out]
+                        best, improved = lineup, True
+            if not improved:
+                break
+        return best
+
+    # ---- 钱 ----
+
+    def in_danger(self, state: GameState) -> bool:
+        return state.hp <= int(self.settings["danger_hp"])
+
+    def is_final(self, state: GameState) -> bool:
+        return state.last_node_of_plane and state.plane >= int(self.profile.rules["match"]["planes"])
+
+    def reserve(self, state: GameState) -> int:
+        """这时候手里至少留多少钱：平时留住整十的利息，危险时放宽，最后一战不留。"""
+
+        if self.is_final(state):
+            return 0
+        step = self.profile.interest_step
+        limit = int(self.settings["danger_reserve"]) if self.in_danger(state) else int(
+            self.settings["reserve_by_plane"].get(str(state.plane), step * self.profile.interest_cap)
+        )  # fmt: skip
+        return min(limit, state.gold // step * step)
+
+    def wanted_level(self, state: GameState) -> int:
+        level = 0
+        for item in self.settings["level_plan"]:
+            if (state.plane, state.node) >= (int(item["plane"]), int(item["node"])):
+                level = int(item["level"])
+        return min(level, self.profile.max_level)
+
+    # ---- 单个动作 ----
+
+    def item_value(self, state: GameState, info: UnitInfo, before: float | None = None) -> float:
+        """买下这个角色能让队伍强多少；还差几张才升星的按进度折算。"""
+
+        if any(unit.name == info.name and unit.star >= 3 for unit in state.units()):
+            return 0.0
+        horizon = state.capacity + 1
+        if before is None:
+            before = self.best_lineup(state, horizon).score
+        after = state.clone()
+        same = after.copies(info.name)
+        if (slot := after.free_slot("bench")) is not None:
+            after.put(slot, Unit(info))
+        else:
+            after.bench.append(Unit(info))
+        merge_units(after)
+        gain = max(0.0, self.best_lineup(after, horizon).score - before)
+        if same < 2:
+            progress = float(self.settings["pair_progress" if same else "single_progress"])
+            gain += progress * self.power(Unit(info))
+        return gain
+
+    def _buy(self, state: GameState) -> Action | None:
+        before = self.best_lineup(state, state.capacity + 1).score
+        spendable = state.gold - self.reserve(state)
+        short_handed = len({unit.name for unit in state.units()}) < state.capacity
+        options: list[tuple[float, int, UnitInfo]] = []
+        for index, info in enumerate(state.shop):
+            if info is None or info.cost > state.gold or info.name in self._phase.sold:
+                continue
+            if self._phase.blocked[Action("buy", index=index).key()]:
+                continue
+            value = self.item_value(state, info, before)
+            completes = state.copies(info.name) >= 2
+            if info.cost > spendable and not (short_handed or completes):
+                continue
+            if value < float(self.settings["min_gain_per_gold"]) * info.cost:
+                continue
+            options.append((value / max(1, info.cost), index, info))
+        if not options:
+            return None
+        _ratio, index, info = max(options, key=lambda option: (option[0], -option[1]))
+        if state.free_slot("bench") is None and state.copies(info.name) < 2:
+            # 备战席满了：先卖掉一个比它更没用的
+            return self._sell_worst(state, below=self.item_value(state, info, before))
+        return Action("buy", index=index, reason=f"买 {info.name}（{info.cost} 金币）")
+
+    def _level_up(self, state: GameState) -> Action | None:
+        cost = self.profile.exp_cost
+        if state.level >= self.profile.max_level or state.gold - self.reserve(state) < cost or self.is_final(state):
+            return None
+        rich = state.gold - cost >= int(self.settings["rich_gold"])
+        if state.level < self.wanted_level(state) or rich:
+            return Action("buy_exp", reason=f"升级到 {state.level + 1} 级，多上一个人")
+        return None
+
+    def _refresh(self, state: GameState) -> Action | None:
+        if not state.shop or state.free_slot("bench") is None:
+            return None
+        if self._phase.refreshes >= int(self.settings["max_refreshes_per_phase"]):
+            return None
+        if state.free_refresh > 0:
+            return Action("refresh", reason="有免费刷新")
+        cost, urgent = self.profile.refresh_cost, self.in_danger(state) or self.is_final(state)
+        spendable = state.gold - self.reserve(state)
+        if not urgent and state.level < int(self.settings["refresh_from_level"]):
+            return None
+        # 刷出来还得买得起
+        if spendable < cost + int(self.settings["refresh_spare_gold"]):
+            return None
+        return Action("refresh", reason="找升星和羁绊要用的角色")
+
+    def _keep_value(self, state: GameState, slot: Slot, unit: Unit) -> float:
+        same = state.copies(unit.name, unit.star)
+        value = self.power(unit) * float(self.settings["single_progress"])
+        if same >= 2 or any(other.name == unit.name and other.star > unit.star for other in state.units()):
+            value = self.power(unit) * float(self.settings["pair_progress"])
+        return value
+
+    def _sell_worst(self, state: GameState, below: float = float("inf")) -> Action | None:
+        needed = set(self.best_lineup(state, state.capacity + 1).slots)
+        spare = [
+            (self._keep_value(state, slot, unit), slot.index, unit)
+            for slot, unit in state.slots("bench")
+            if slot not in needed and not self._phase.blocked[Action("sell", source=slot).key()]
+        ]
+        if not spare:
+            return None
+        value, index, unit = min(spare, key=lambda item: item[:2])
+        if value >= below:
+            return None
+        return Action("sell", source=Slot("bench", index), reason=f"卖掉用不上的 {unit.name}")
+
+    def _sell_surplus(self, state: GameState) -> Action | None:
+        if len(state.units("bench")) <= int(self.settings["bench_keep"]):
+            return None
+        return self._sell_worst(state)
+
+    def _arrange(self, state: GameState) -> Action | None:
+        """每次只走一步，每一步都让「该上场的在场上」或「站对地方的」多一个，所以一定会停。"""
+
+        lineup = self.best_lineup(state)
+        wanted = {slot: "front" for slot in lineup.front} | {slot: "back" for slot in lineup.back}
+        incoming = sorted((slot for slot in wanted if slot.area == "bench"), key=lambda slot: slot.index)
+        outgoing = [slot for slot, _unit in state.slots("front", "back") if slot not in wanted]
+        if incoming:
+            source = incoming[0]
+            name = state.at(source).name  # type: ignore[union-attr]
+            target = None
+            if state.fielded < state.capacity:
+                target = state.free_slot(wanted[source]) or state.free_slot("back") or state.free_slot("front")
+            if target is None and outgoing:
+                target = next((slot for slot in outgoing if slot.area == wanted[source]), outgoing[0])
+            if target is not None:
+                return Action("move", source=source, target=target, reason=f"{name} 上场")
+        for source, area in sorted(wanted.items(), key=lambda item: (item[0].area, item[0].index)):
+            if source.area in {area, "bench"}:
+                continue
+            target = state.free_slot(area)
+            if target is None:
+                target = next((slot for slot, _u in state.slots(area) if wanted.get(slot) != area), None)
+            if target is not None:
+                name = state.at(source).name  # type: ignore[union-attr]
+                return Action("move", source=source, target=target, reason=f"{name} 换到{'前台' if area == 'front' else '后台'}")
+        return None
+
+    def _equip(self, state: GameState) -> Action | None:
+        if state.spare_items <= 0:
+            return None
+        ready = [
+            (slot, unit)
+            for slot, unit in state.slots("front")
+            if unit.items < MAX_ITEMS
+            and (unit.star >= 2 or state.plane >= 2 or self.in_danger(state))
+            and not self._phase.blocked[Action("equip", index=0, target=slot).key()]
+        ]
+        if not ready:
+            return None
+        # 集中给一个主力，比平摊有用
+        slot, unit = max(ready, key=lambda item: (item[1].items > 0, self.power(item[1]), -item[0].index))
+        return Action("equip", index=0, target=slot, reason=f"装备给 {unit.name}")

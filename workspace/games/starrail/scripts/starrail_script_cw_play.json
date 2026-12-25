@@ -1,0 +1,74 @@
+{
+  "schema_version": 2,
+  "id": "starrail_script_cw_play",
+  "game_id": "starrail",
+  "name": "打货币战争",
+  "description": "自动打货币战争：买卖、升级、站位、选投资、出战都自己做，战斗中只看不动。要先在货币战争界面里（先跑「进入货币战争」），对局打到一半也能接着打。优先超频博弈，本周期积分满了就不打；只花对局里的金币，不碰星琼。界面位置要先用真机截图校准，没校准会直接停下说明缺什么",
+  "enabled": true,
+  "steps": [
+    "foreground_window",
+    "auto_chess(runs=\"{runs}\", max_rounds=\"{max_rounds}\", max_minutes=\"{max_minutes}\", difficulty=\"{difficulty}\", mode=\"{mode}\", choices=\"{choices}\", skip_if_full=\"{skip_if_full}\", trial=\"{trial}\", on_failure=\"abort\")"
+  ],
+  "scope": "game",
+  "params": [
+    {
+      "name": "runs",
+      "type": "integer",
+      "description": "这次打几局",
+      "default": 1,
+      "min": 1,
+      "max": 20
+    },
+    {
+      "name": "max_minutes",
+      "type": "integer",
+      "description": "最多打多少分钟，到了就停在当前画面，下次接着打",
+      "default": 120,
+      "min": 5,
+      "max": 600
+    },
+    {
+      "name": "max_rounds",
+      "type": "integer",
+      "description": "最多出战几次；不填不限",
+      "min": 1,
+      "max": 200
+    },
+    {
+      "name": "mode",
+      "type": "text",
+      "description": "standard 标准博弈，overclock 超频博弈；不填先试超频，没解锁再用标准",
+      "choices": [
+        "standard",
+        "overclock"
+      ]
+    },
+    {
+      "name": "difficulty",
+      "type": "text",
+      "description": "要选的难度，写画面上的文字；不填用游戏里当前选中的"
+    },
+    {
+      "name": "choices",
+      "type": "text",
+      "description": "几选一由谁决定：auto 按本地规则，agent 每次先问 agent",
+      "default": "auto",
+      "choices": [
+        "auto",
+        "agent"
+      ]
+    },
+    {
+      "name": "skip_if_full",
+      "type": "boolean",
+      "description": "本周期积分已满时不再打",
+      "default": true
+    },
+    {
+      "name": "trial",
+      "type": "boolean",
+      "description": "试运行：靠文字认出的画面和按钮没校准也先用，校准时才开",
+      "default": false
+    }
+  ]
+}

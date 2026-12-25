@@ -1,0 +1,12 @@
+{
+  "schema_version": 2,
+  "id": "starrail_helper_cw_go",
+  "game_id": "starrail",
+  "name": "助手-前往货币战争",
+  "description": "点指南里货币战争那一栏的「参与/前往/进入」；不要单独运行",
+  "enabled": true,
+  "steps": [
+    "find_text(text=\"参与|前往|进入\", region=\"0.5 0.2 0.5 0.8\", action=\"click\", timeout_seconds=5, on_failure=\"abort\")"
+  ],
+  "scope": "game"
+}
