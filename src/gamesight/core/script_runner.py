@@ -104,6 +104,8 @@ _PROGRAM_STEP_KINDS = {
 }
 
 # 游戏窗口重建、显示器切换时会有几秒抓不到画面
+# 虚拟屏被踢掉或驱动崩溃后，最多等这么久让它接回来
+_DISPLAY_BACK_SECONDS = 75.0
 _FRAME_WAIT_SECONDS = 6.0
 
 
@@ -1012,6 +1014,7 @@ class ScriptRunner(RecoverMixin, ScreenNavMixin, RunSupportMixin):
         """借焦点前确认窗口在虚拟屏上，放不上去就不操作。"""
         from gamesight.core.managed import _window_program
         from gamesight.core.quiet_run import NO_DISPLAY, on_game_monitor
+        from gamesight.vdd import parsec_vdd_manager
 
         _ensure_input_access(hwnd)
         game = self._step_game
@@ -1022,13 +1025,40 @@ class ScriptRunner(RecoverMixin, ScreenNavMixin, RunSupportMixin):
                 raise NotManagedError("要操作的窗口不是已添加的游戏，没有发送键鼠操作。")
         self._quiet_mode.serve(game)
         self._quiet_mode.desktop.unminimize(hwnd)
-        if not on_game_monitor(hwnd):
+        if on_game_monitor(hwnd):
+            return
+        problem: Exception | None = None
+        if not parsec_vdd_manager.display_missing():
             try:
                 self._ensure_window_on_virtual_display(hwnd, game, ensure_vdd=True, hide_from_taskbar=False)
             except Exception as error:
-                raise QuietUnavailable(f"安静模式下没能把游戏放到虚拟屏，没有发送键鼠操作：{error}") from error
-            if not on_game_monitor(hwnd):
-                raise QuietUnavailable(NO_DISPLAY)
+                problem = error
+            if on_game_monitor(hwnd):
+                return
+        if self._wait_for_display(hwnd):
+            raise InputInterrupted("虚拟屏刚接回来，位置可能变了，重新看画面")
+        if problem is not None:
+            raise QuietUnavailable(f"安静模式下没能把游戏放到虚拟屏，没有发送键鼠操作：{problem}") from problem
+        raise QuietUnavailable(NO_DISPLAY)
+
+    def _wait_for_display(self, hwnd: int) -> bool:
+        """虚拟屏被串流踢掉或驱动停了时，等它接回、游戏放回去；没有在接回的就不等。"""
+        from gamesight.core.quiet_run import on_game_monitor
+        from gamesight.vdd import parsec_vdd_manager
+
+        evt = self._step_stop or self._stop_event
+        deadline = time.monotonic() + _DISPLAY_BACK_SECONDS
+        said = False
+        while time.monotonic() < deadline and not evt.is_set():
+            if on_game_monitor(hwnd):
+                return True
+            if not said:
+                if not parsec_vdd_manager.display_missing():
+                    return False
+                said = True
+                log_service.info("CAPTURE", "🖥️ 虚拟屏暂时不在，等它接回来再继续操作。")
+            evt.wait(0.5)
+        return False
 
     def launch_quietly(self, game: Any | None, *, outside_run: bool = False) -> bool:
         """启动程序前调用。安静模式下先备好虚拟屏并看着新窗口，返回 True；没有虚拟屏时抛错，不启动。"""

@@ -11,7 +11,7 @@ from __future__ import annotations
 from collections.abc import Callable
 import ctypes
 from ctypes import wintypes
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 import os
 from pathlib import Path
 import subprocess
@@ -44,6 +44,8 @@ _TOPOLOGY_SETTLE_SECONDS = 3.0
 _REATTACH_RETRY_SECONDS = 5.0
 _RESTORE_MAX_ATTEMPTS = 8
 _HUNG_FOCUS_SECONDS = 10.0
+_LOST_AFTER_FAILED_PINGS = 3
+_LOST_WARN_SECONDS = 60.0
 _PROCESS_QUERY_LIMITED_INFORMATION = 0x1000
 _STILL_ACTIVE = 259
 
@@ -299,6 +301,7 @@ def _vdd_ioctl(handle: int, code: int, data: bytes = b"") -> int:
             False,
         )
         if not ok:
+            kernel32.CancelIoEx(wintypes.HANDLE(handle), ctypes.byref(overlapped))  # 别让迟到的结果写进已经释放的内存
             raise OSError("Parsec VDD DeviceIoControl 超时或失败")
         return int(out_val.value)
     finally:
@@ -523,6 +526,8 @@ class ParsecVddManager:
         self.strays = StrayWindows()
         self._reset_topology_state()
         self._handle: int | None = None
+        self._lost_at: float | None = None  # 驱动崩溃、虚拟屏没了的时刻；等 Windows 把它拉起来再建一块
+        self._lost_warned = False
         self._indices: list[int] = []
         self._managed_devices: dict[int, set[str]] = {}
         self._managed_windows: dict[int, ManagedVddWindow] = {}
@@ -566,6 +571,13 @@ class ParsecVddManager:
             self._hung_since = None
             log_service.warn("CAPTURE", "🖥️ 虚拟屏里的游戏卡住了还占着焦点，把焦点还给主屏。")
             self._release_focus(hwnds)
+
+    def display_missing(self) -> bool:
+        """该有的虚拟屏现在不在桌面上（被串流踢掉，或驱动停了），正在接回。"""
+        with self._lock:
+            if not self._indices:
+                return False
+        return not any(self.is_managed_monitor(m) for m in list_monitors())
 
     def reattach_display(self) -> bool:
         """虚拟屏还插着、只是被踢出桌面时接回来；已经在桌面上或接回成功返回 True。"""
@@ -673,6 +685,7 @@ class ParsecVddManager:
             self._ping_thread.start()
 
     def _heartbeat_loop(self) -> None:
+        failed = 0
         while not self._stop_event.wait(_HEARTBEAT_INTERVAL_SECONDS):
             with self._lock:
                 handle = self._handle
@@ -681,8 +694,53 @@ class ParsecVddManager:
                 return
             try:
                 _vdd_ioctl(handle, _VDD_IOCTL_UPDATE)
+                failed = 0
             except Exception as error:
+                failed += 1
                 log_service.debug("CAPTURE", f"Parsec VDD 心跳异常: {error}")
+                if failed >= _LOST_AFTER_FAILED_PINGS or not find_parsec_vdd_device_paths():
+                    self._driver_lost(handle)
+                    return
+
+    def _driver_lost(self, handle: int) -> None:
+        """驱动崩溃了：旧句柄不放手，Windows 就没法把它重新启动。"""
+
+        with self._lock:
+            if self._handle != handle:
+                return
+            self._handle, self._lost_at, self._lost_warned = None, time.monotonic(), False
+        _close_vdd_handle(handle)
+        log_service.warn("CAPTURE", "🖥️ 虚拟屏驱动停了（多半是切换串流时崩溃），等它恢复后重新建虚拟屏。")
+
+    def _revive_display(self) -> bool:
+        """驱动回来后按原来的大小重建虚拟屏，窗口由 keep_windows_on_display 放回去；还没回来返回 False。"""
+
+        assert self._lost_at is not None
+        if not find_parsec_vdd_device_paths():
+            if not self._lost_warned and time.monotonic() - self._lost_at >= _LOST_WARN_SECONDS:
+                self._lost_warned = True
+                log_service.warn("CAPTURE", "🖥️ 虚拟屏驱动一直没恢复，安静模式先不操作游戏；可以在设备管理器里重新启用它。")
+            return False
+        with self._lock:
+            previous, devices = list(self._indices), dict(self._managed_devices)
+            width, height, hz = self._mode
+            self._indices.clear()
+            self._managed_devices.clear()
+            lost_at, self._lost_at = self._lost_at, None
+        try:
+            added = self.add_display(f"{width}x{height}", refresh_rate=hz)
+        except Exception:
+            with self._lock:  # 状态留着，下一轮再试
+                handle, self._handle = self._handle, None
+                self._indices, self._managed_devices, self._lost_at = previous, devices, lost_at
+            _close_vdd_handle(handle)
+            raise
+        new = next((str(item["device_name"]) for item in added["new_monitors"]), "")
+        with self._lock:
+            for hwnd, item in list(self._managed_windows.items()):
+                self._managed_windows[hwnd] = replace(item, device_name=new or item.device_name)
+        log_service.info("CAPTURE", "🖥️ 虚拟屏驱动恢复了，已重新建好虚拟屏。")
+        return True
 
     def status(self) -> dict[str, object]:
         paths = find_parsec_vdd_device_paths()
@@ -744,6 +802,8 @@ class ParsecVddManager:
         auto_install: bool = False,
     ) -> dict[str, object]:
         """创建一块独立虚拟屏并固定到指定分辨率（如 1920x1080）。"""
+        if self._lost_at is not None:
+            raise RuntimeError("虚拟屏驱动刚停了，正在等它恢复。")
         width, height = parse_size(resolution)
         hz = max(30, min(240, int(refresh_rate)))
 
@@ -893,6 +953,8 @@ class ParsecVddManager:
                 res = self.reconcile_managed_windows()
                 if res.get("auto_removed"):
                     return
+                if self._lost_at is not None and not self._revive_display():
+                    continue
                 self.keep_windows_on_display()
                 self.clear_strays()
             except Exception as error:
@@ -958,7 +1020,7 @@ class ParsecVddManager:
         self.clear_strays(final=True)
         user_screens, cursor = _user_screens(), _cursor_position()
         with self._lock:
-            if not self._handle or not self._indices:
+            if not self._indices or (not self._handle and self._lost_at is None):
                 return {"removed": False, "reason": "当前没有由 GameSight 挂载的独立虚拟屏", "monitors": [m.json() for m in list_monitors()]}
             handle = self._handle
             key = str(target).strip().lower()
@@ -973,8 +1035,14 @@ class ParsecVddManager:
             removed_devices: set[str] = set()
             for idx in to_remove:
                 payload = bytes([(idx >> 8) & 0xFF, idx & 0xFF])
-                _vdd_ioctl(handle, _VDD_IOCTL_REMOVE, payload)
-                _vdd_ioctl(handle, _VDD_IOCTL_UPDATE)
+                try:
+                    if handle:
+                        _vdd_ioctl(handle, _VDD_IOCTL_REMOVE, payload)
+                        _vdd_ioctl(handle, _VDD_IOCTL_UPDATE)
+                except OSError:
+                    if find_parsec_vdd_device_paths():
+                        raise
+                    # 驱动崩溃时屏已经没了，只剩清理自己的记录
                 if idx in self._indices:
                     self._indices.remove(idx)
                 removed_devices.update(self._managed_devices.pop(idx, set()))
@@ -987,7 +1055,7 @@ class ParsecVddManager:
                 self._watch_stop.set()
                 self._stop_event.set()
                 _close_vdd_handle(self._handle)
-                self._handle = None
+                self._handle = self._lost_at = None
             elif removed_devices:
                 for hwnd, item in list(self._managed_windows.items()):
                     if item.device_name.lower() in removed_devices:
@@ -1014,7 +1082,7 @@ class ParsecVddManager:
             self._stop_event.set()
             self._watch_stop.set()
             _close_vdd_handle(self._handle)
-            self._handle = None
+            self._handle = self._lost_at = None
             self._indices.clear()
             self._managed_devices.clear()
             self._managed_windows.clear()

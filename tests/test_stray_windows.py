@@ -159,3 +159,85 @@ def test_runner_tells_the_guard_what_belongs_to_the_run() -> None:
     assert strays.may_move_cursor()
     lease.held = True
     assert not strays.may_move_cursor()
+
+
+# ---- 驱动崩溃 ----
+
+
+class Driver:
+    """切换串流时崩溃过一次的虚拟屏驱动。"""
+
+    def __init__(self, monkeypatch) -> None:
+        self.manager = vdd.ParsecVddManager()
+        self.manager.strays = StrayWindows(FakeDesk())
+        self.alive, self.shown, self.handles, self.closed = True, False, 0, []
+        monkeypatch.setattr(vdd, "find_parsec_vdd_device_paths", lambda: ["vdd"] if self.alive else [])
+        monkeypatch.setattr(vdd, "_open_vdd_handle", self._open)
+        monkeypatch.setattr(vdd, "_close_vdd_handle", lambda handle: handle and self.closed.append(handle))
+        monkeypatch.setattr(vdd, "_vdd_ioctl", self._ioctl)
+        monkeypatch.setattr(vdd, "list_monitors", lambda: SCREENS if self.shown else [PRIMARY])
+        monkeypatch.setattr(vdd, "set_display_mode", lambda *_: True)
+        monkeypatch.setattr(vdd, "_user_screens", dict)
+        monkeypatch.setattr(vdd, "_cursor_position", lambda: None)
+        monkeypatch.setattr(vdd, "_keep_user_screens", lambda *_a, **_k: None)
+        monkeypatch.setattr(vdd, "_attach_unattached_parsec_display", lambda *_a, **_k: None)
+        monkeypatch.setattr(self.manager, "_ensure_heartbeat", lambda: None)
+        monkeypatch.setattr(self.manager, "_ensure_watchdog", lambda: None)
+
+    def _open(self, _path) -> int:
+        self.handles += 1
+        return self.handles
+
+    def _ioctl(self, handle, code, _data=b"") -> int:
+        if not self.alive or handle in self.closed:
+            raise OSError("超时或失败")
+        if code == vdd._VDD_IOCTL_ADD:
+            self.shown = True
+        return 0
+
+    def crash(self) -> None:
+        self.alive = self.shown = False
+
+
+def test_a_crashed_driver_gets_its_display_back(monkeypatch) -> None:
+    driver = Driver(monkeypatch)
+    manager = driver.manager
+    manager.add_display()
+    manager._managed_windows[GAME] = vdd.ManagedVddWindow(GAME, 10, "game.exe", VIRTUAL.device_name)
+    assert not manager.display_missing()
+    driver.crash()
+    manager._heartbeat_loop()  # 一发现就收手，放开旧句柄
+    assert driver.closed == [1] and manager.display_missing()
+    assert not manager._revive_display()
+    with pytest.raises(RuntimeError, match="等它恢复"):
+        manager.add_display()
+    driver.alive = True
+    assert manager._revive_display()
+    assert manager._indices == [0] and manager._handle == 2 and not manager.display_missing()
+    assert GAME in manager._managed_windows and manager._lost_at is None
+
+
+def test_the_display_record_is_dropped_when_the_game_quits_after_a_crash(monkeypatch) -> None:
+    driver = Driver(monkeypatch)
+    driver.manager.add_display()
+    driver.crash()
+    assert driver.manager.remove_display("all")["removed"]  # 心跳还没发现时
+    assert driver.manager._indices == [] and driver.manager._handle is None
+    driver.alive = True
+    driver.manager.add_display()
+    driver.crash()
+    driver.manager._heartbeat_loop()
+    assert driver.manager.remove_display("all")["removed"]
+    assert driver.manager._indices == [] and driver.manager._lost_at is None
+
+
+def test_input_waits_for_the_display_to_come_back(monkeypatch) -> None:
+    runner = ScriptRunner()
+    seen = iter([False, False, True])
+    monkeypatch.setattr(quiet_run, "on_game_monitor", lambda _hwnd: next(seen))
+    monkeypatch.setattr(vdd.parsec_vdd_manager, "display_missing", lambda: True)
+    monkeypatch.setattr(runner._stop_event, "wait", lambda _seconds: False)
+    assert runner._wait_for_display(GAME)
+    monkeypatch.setattr(quiet_run, "on_game_monitor", lambda _hwnd: False)
+    monkeypatch.setattr(vdd.parsec_vdd_manager, "display_missing", lambda: False)
+    assert not runner._wait_for_display(GAME)  # 本来就没有虚拟屏，不等

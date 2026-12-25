@@ -8,6 +8,9 @@ from gamesight import vdd
 from gamesight.windowing import MonitorInfo
 
 
+MAIN_ONLY = [MonitorInfo(0, 0, 0, 2512, 1232, True, r"\\.\DISPLAY15", "Zako Display Adapter")]
+
+
 def test_vdd_manager_install_and_lifecycle(monkeypatch, tmp_path: Path) -> None:
     manager = vdd.ParsecVddManager()
     installer = tmp_path / "parsec-vdd-0.45.0.0.exe"
@@ -58,7 +61,7 @@ def test_vdd_manager_install_and_lifecycle(monkeypatch, tmp_path: Path) -> None:
         ],
         [MonitorInfo(0, 0, 0, 2512, 1232, True, r"\\.\DISPLAY15", "Zako Display Adapter")],
     ])
-    monkeypatch.setattr(vdd, "list_monitors", lambda: next(monitor_states))
+    monkeypatch.setattr(vdd, "list_monitors", lambda: next(monitor_states, MAIN_ONLY))
     mode_calls = []
     monkeypatch.setattr(vdd, "set_display_mode", lambda dev, w, h, hz: mode_calls.append((dev, w, h, hz)) or True)
 
