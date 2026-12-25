@@ -296,8 +296,13 @@ class GuideReader:
             return guide
         session = self.session
         began = time.monotonic()
-        session.device.click(found.box.x + found.box.width // 2, found.box.y + found.box.height // 2, f"看攻略「{row.title}」")
-        page = session._until(lambda image: session.see.look(image).screen_id == "guide_detail")
+        title = (found.box.x + found.box.width // 2, found.box.y + found.box.height // 2)
+        page = None
+        for _ in range(3):
+            if self._try(lambda: session.device.click(*title, f"看攻略「{row.title}」")):
+                page = session._until(lambda image: session.see.look(image).screen_id == "guide_detail")
+            if page is not None:
+                break
         if page is None:
             return guide
         session._pause(0.5)
@@ -323,8 +328,10 @@ class GuideReader:
         )
         if guide["units"]:
             self.store.save(guide)
-        session._click_point("guide_back", "回到攻略列表")
-        session._pause(float(session.timing["settle_seconds"]))
+        for _ in range(3):
+            self._try(lambda: session._click_point("guide_back", "回到攻略列表"))
+            if session._until(lambda image: session.see.look(image).screen_id == "guide") is not None:
+                break
         return guide
 
     def _read_card(self, group: str, index: int, page: Any, taken: set[str]) -> dict[str, Any]:

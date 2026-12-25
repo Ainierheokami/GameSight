@@ -725,6 +725,8 @@ def test_an_answer_is_dropped_when_the_options_changed_meanwhile() -> None:
 @pytest.mark.parametrize(("text", "hp", "loss"), [
     ("失去 25 点生命，获得 30 金币", 22, 25), ("小队生命值降低10%", 55, 6), ("获得 6 金币", 22, 0),
     ("使敌人失去 30 点生命", 22, 0), ("恢复 10 点生命值", 22, 0), ("每次战败多扣除生命", 22, None), ("失去 10% 生命", None, None),
+    ("小队生命值降低至1点，获得30金币", 80, 80), ("生命值降至50%", 80, 40), ("生命变为 60 点", 80, 20), ("生命值减少到 30", None, None),
+    ("受到的伤害降低，生命上限提高30%", 80, 0), ("生命恢复到 100", 80, 0), ("减少刷新次数；恢复生命 10", 80, 0),
 ])  # fmt: skip
 def test_hp_cost_is_read_from_the_option(text, hp, loss) -> None:
     assert hp_loss(text, hp) == loss

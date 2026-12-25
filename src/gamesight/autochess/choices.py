@@ -22,18 +22,28 @@ class Scored:
 
 
 _LOSE = "失去|扣除|扣|减少|降低|损失|消耗|流失|下降"
+_IN = "[^,，。;；]"  # 同一个分句里；读字时全角标点可能变成半角
+_HP = "(?:生命|血量)(?!上限)"
 _HP_LOSS = (
-    re.compile(rf"(?:{_LOSE})[^\d，。；]{{0,8}}(\d+)\s*(%?)[^\d，。；]{{0,4}}(?:生命|血量)"),
-    re.compile(rf"(?:生命|血量)[^\d，。；]{{0,6}}(?:{_LOSE}|-|－|−)[^\d，。；]{{0,4}}(\d+)\s*(%?)"),
+    re.compile(rf"(?:{_LOSE})[^\d,，。;；]{{0,8}}(\d+)\s*(%?)[^\d,，。;；]{{0,4}}{_HP}"),
+    re.compile(rf"{_HP}[^\d,，。;；]{{0,6}}(?:{_LOSE}|-|－|−)[^\d,，。;；至到为]{{0,4}}(\d+)\s*(%?)"),
 )
-_HP_LOSS_WORDS = re.compile(rf"(?:{_LOSE})[^，。；]{{0,10}}(?:生命|血量)|(?:生命|血量)[^，。；]{{0,6}}(?:{_LOSE})")
-_ENEMY = re.compile(r"[^，。；]{0,12}(?:敌人|敌方|敌军|怪物)[^，。；]{0,16}")
+_HP_LEFT = re.compile(rf"{_HP}{_IN}{{0,6}}(?:降低|减少|下降|降|变|扣|只剩|剩余?)(?:至|到|为|成)?{_IN}{{0,4}}?(\d+)\s*(%?)")
+_HP_LEFT_MARK = re.compile(rf"{_HP}{_IN}{{0,8}}(?:至|到|为|成|剩)")
+_HP_LOSS_WORDS = re.compile(rf"(?:{_LOSE}){_IN}{{0,10}}{_HP}|{_HP}{_IN}{{0,6}}(?:{_LOSE})")
+_ENEMY = re.compile(rf"{_IN}{{0,12}}(?:敌人|敌方|敌军|怪物){_IN}{{0,16}}")
+_LEAST_LEFT = 20  # 「降到 N」剩得不比这多，下一场没过就输了，等于扣光
 
 
 def hp_loss(text: str, hp: int | None) -> int | None:
     """选了会扣小队多少生命；不扣是 0，看得出会扣但说不准扣多少是 None。"""
 
     plain = _ENEMY.sub("", normalize_text(text))  # 扣敌人生命的不算
+    if _HP_LEFT_MARK.search(plain) and (left := _HP_LEFT.search(plain)):
+        if hp is None:
+            return None
+        remain = hp * int(left.group(1)) // 100 if left.group(2) else int(left.group(1))
+        return hp if remain <= _LEAST_LEFT else max(0, hp - remain)
     amounts = [match.groups() for pattern in _HP_LOSS for match in pattern.finditer(plain)]
     if not amounts:
         return None if _HP_LOSS_WORDS.search(plain) else 0
