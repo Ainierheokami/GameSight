@@ -585,7 +585,7 @@ class ChessSession:
                     continue
                 unit, seen = self._recall(frame, slot), frame
                 if unit is None:
-                    unit = self._inspect(slot)
+                    unit = self._inspect(slot, seen)
                     frame = self.device.frame()
                 self._board[slot] = self._known(seen, slot, unit)
                 state.put(slot, unit)
@@ -632,14 +632,18 @@ class ChessSession:
             raise LookAgain("点开的不是角色")
         return self.see.read_detail(shown)
 
-    def _inspect(self, slot: Slot) -> Unit:
+    def _inspect(self, slot: Slot, frame: np.ndarray) -> Unit:
+        """frame 是点开之前那一帧，记缩略图用。"""
+
         detail = self._open_detail(slot, f"看看{_slot_name(slot)}是谁")
         if detail.star is None:
             raise ValueError(f"{_slot_name(slot)}的 {detail.info.name} 星级对不上：费用 {detail.info.cost}，售价 {detail.price}")
+        known = self._board.get(slot)
+        unit = Unit(detail.info, detail.star, known.unit.items if known and known.unit.name == detail.info.name else 0)
+        self._board[slot] = self._known(frame, slot, unit)  # 先记下，关面板时被打断也不用再点开
         self._close_detail()
         self._pause(0.4)
-        known = self._board.get(slot)
-        return Unit(detail.info, detail.star, known.unit.items if known and known.unit.name == detail.info.name else 0)
+        return unit
 
     def _collect_orbs(self, frame: np.ndarray) -> None:
         if not self.see.item("regions", "orbs").get("calibrated"):
