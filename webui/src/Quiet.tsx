@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
 import { HttpError, loadFailure, request, sendJson, type Loaded } from "./http";
-import { QUIET_DEFAULTS, parseQuietSettings, quietWaitingText, type QuietSettings, type QuietStatus } from "./quiet";
+import { QUIET_DEFAULTS, parseQuietInfo, quietWaitingText, type QuietInfo, type QuietSettings, type QuietStatus } from "./quiet";
 import "./Quiet.css";
 
 /** 运行中等用户停手时的横条。 */
@@ -13,8 +13,41 @@ export function QuietWaiting({ quiet }: { quiet: QuietStatus }) {
   );
 }
 
-export function QuietSettingsCard({ onSaved }: { onSaved: (settings: QuietSettings) => void }) {
-  const [saved, setSaved] = useState<Loaded<QuietSettings>>({ state: "loading" });
+/** 没有虚拟屏，启动被拒：说明原因，给出两条出路。 */
+export function QuietBlocked({
+  name,
+  problem,
+  onInstall,
+  onSkip,
+  onClose,
+}: {
+  name: string;
+  problem: string;
+  onInstall: () => void;
+  /** 启动游戏没有单次关闭，不传 */
+  onSkip?: () => void;
+  onClose: () => void;
+}) {
+  return (
+    <div className="quiet-waiting quiet-blocked" role="alert">
+      <strong>「{name}」没有启动</strong>
+      <span>{problem}</span>
+      <span className="quiet-blocked-actions">
+        <button type="button" onClick={onInstall}>去装虚拟屏</button>
+        {onSkip && <button type="button" className="secondary" onClick={onSkip}>这次在主屏上跑</button>}
+        <button type="button" className="secondary" onClick={onClose}>知道了</button>
+      </span>
+    </div>
+  );
+}
+
+export function QuietSettingsCard({ installed, onInstall, onSaved }: {
+  /** 虚拟屏装好或卸掉后要重新看能不能用 */
+  installed: string;
+  onInstall: () => void;
+  onSaved: (settings: QuietSettings) => void;
+}) {
+  const [saved, setSaved] = useState<Loaded<QuietInfo>>({ state: "loading" });
   const [draft, setDraft] = useState<QuietSettings>(QUIET_DEFAULTS);
   const [saving, setSaving] = useState(false);
   const [message, setMessage] = useState<{ ok: boolean; text: string } | null>(null);
@@ -25,11 +58,11 @@ export function QuietSettingsCard({ onSaved }: { onSaved: (settings: QuietSettin
     let active = true;
     request<unknown>("/api/settings/quiet")
       .then((body) => {
-        const settings = parseQuietSettings(body);
-        if (!settings) throw Error("设置内容看不懂");
+        const info = parseQuietInfo(body);
+        if (!info) throw Error("设置内容看不懂");
         if (!active) return;
-        setDraft(settings);
-        setSaved({ state: "ready", data: settings });
+        setDraft(info.settings);
+        setSaved({ state: "ready", data: info });
       })
       .catch((error) => {
         if (active) setSaved(loadFailure(error));
@@ -39,13 +72,29 @@ export function QuietSettingsCard({ onSaved }: { onSaved: (settings: QuietSettin
     };
   }, [attempt]);
 
+  // 只更新「能不能用」，不动正在改的内容
+  useEffect(() => {
+    let active = true;
+    request<unknown>("/api/settings/quiet")
+      .then((body) => {
+        const info = parseQuietInfo(body);
+        if (active && info) setSaved((old) => (old.state === "ready" ? { state: "ready", data: info } : old));
+      })
+      .catch(() => undefined);
+    return () => {
+      active = false;
+    };
+  }, [installed]);
+
   const save = async () => {
     setSaving(true);
     setMessage(null);
     try {
-      const settings = parseQuietSettings(await sendJson<unknown>("/api/settings/quiet", "PUT", draft)) ?? draft;
+      const info = parseQuietInfo(await sendJson<unknown>("/api/settings/quiet", "PUT", draft));
+      if (!info) throw Error("服务返回的内容看不懂");
+      const { settings } = info;
       setDraft(settings);
-      setSaved({ state: "ready", data: settings });
+      setSaved({ state: "ready", data: info });
       setMessage({ ok: true, text: "已保存，下一次运行开始生效。" });
       onSaved(settings);
     } catch (error) {
@@ -56,8 +105,8 @@ export function QuietSettingsCard({ onSaved }: { onSaved: (settings: QuietSettin
     }
   };
 
-  const valid = draft.idle_seconds >= 1 && draft.max_wait_seconds >= 1;
-  const changed = saved.state === "ready" && JSON.stringify(saved.data) !== JSON.stringify(draft);
+  const valid = draft.idle_seconds >= 1 && draft.max_wait_seconds >= 5;
+  const changed = saved.state === "ready" && JSON.stringify(saved.data.settings) !== JSON.stringify(draft);
 
   return (
     <section className="tool-card quiet-card">
@@ -69,6 +118,14 @@ export function QuietSettingsCard({ onSaved }: { onSaved: (settings: QuietSettin
         <p className="quiet-problem" role="alert">
           设置没读到：{saved.message}{" "}
           <button type="button" className="link" onClick={() => setAttempt(attempt + 1)}>重试</button>
+        </p>
+      )}
+      {saved.state === "ready" && !saved.data.supported && <p className="quiet-problem">这台电脑上没有安静模式可用，下面的设置不会生效。</p>}
+      {saved.state === "ready" && saved.data.supported && saved.data.problem && (
+        <p className="quiet-problem" role="alert">
+          {draft.enabled ? "现在启动脚本会被拒绝：没有可用的虚拟屏。" : "还没有可用的虚拟屏，打开安静模式前要先装好。"}{" "}
+          <button type="button" className="link" onClick={onInstall}>去装虚拟屏</button>
+          <small>{saved.data.problem}</small>
         </p>
       )}
       {saved.state === "ready" && (
@@ -102,13 +159,13 @@ export function QuietSettingsCard({ onSaved }: { onSaved: (settings: QuietSettin
               最多等多久（秒）
               <input
                 type="number"
-                min="1"
+                min="5"
                 max="86400"
                 required
                 value={draft.max_wait_seconds || ""}
                 onChange={(event) => setDraft({ ...draft, max_wait_seconds: Number(event.target.value) })}
               />
-              <small>默认 {QUIET_DEFAULTS.max_wait_seconds} 秒。超过后不会强抢，按失败或求助处理。</small>
+              <small>默认 {QUIET_DEFAULTS.max_wait_seconds} 秒。超过后不会强抢焦点，这次运行按失败处理。</small>
             </label>
             <label className="quiet-check">
               <input

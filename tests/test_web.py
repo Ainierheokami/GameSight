@@ -7,7 +7,7 @@ import numpy as np
 from gamesight.mcp_follow import RUNNING_BUILD
 from gamesight.osd import OsdRegistry
 from gamesight.input.macro_runtime import MacroRuntime
-from gamesight.profiles import ProfileRegistry
+from gamesight.profiles import GameProfile, ProfileRegistry
 from gamesight.storage import AppPaths
 from gamesight.web import app as web_app
 from gamesight.web.app import app
@@ -637,15 +637,14 @@ def test_launch_button_runs_the_launch_script_and_old_pages_do_not_clear_it(tmp_
 
 def test_game_screens_lists_rules_and_reports_a_broken_file(tmp_path) -> None:
     original = web_app.profile_registry
-    registry = ProfileRegistry(tmp_path / "games.json", tmp_path / "tasks.json", tmp_path / "scripts.json")
+    registry = ProfileRegistry(paths=AppPaths.for_project(tmp_path))
     web_app.profile_registry = registry
     try:
-        registry.ensure_defaults()
-        game_id = registry.games()[0].id
-        url = f"/api/games/{game_id}/screens"
+        registry.upsert_game(GameProfile("demo", "Demo"))
+        url = "/api/games/demo/screens"
         assert client.get(url).json() == {"screens": []}
 
-        path = registry.paths.workspace_dir / "games" / game_id / "screens.json"
+        path = registry.paths.workspace_dir / "games" / "demo" / "screens.json"
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text('{"screens": [{"id": "menu", "name": "主菜单", "all": [["通行证", "0 0 1 1"], "寻访"], "leave": ["sleep"]}]}', encoding="utf-8")
         rule = client.get(url).json()["screens"][0]

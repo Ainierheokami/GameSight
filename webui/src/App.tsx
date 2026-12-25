@@ -16,13 +16,13 @@ import "./App.css";
 import LiveView from "./LiveView";
 import AssistCard, { type AssistStatus } from "./AssistCard";
 import Overview from "./Overview";
-import { QuietSettingsCard, QuietWaiting } from "./Quiet";
+import { QuietBlocked, QuietSettingsCard, QuietWaiting } from "./Quiet";
 import { AssetUsage, ScreenRules, ScriptList, ScriptRelations, TaskList } from "./Relations";
 import RunDialog, { type RunOptions, type RunRequest } from "./RunDialog";
 import RunsView, { type RunsFocus } from "./RunsView";
-import { HttpError, sendJson } from "./http";
+import { HttpError, request, sendJson } from "./http";
 import { SCRIPT_GROUPS, buildLinks, scriptGroup, type ScreenRule } from "./relations";
-import type { QuietStatus } from "./quiet";
+import { parseQuietInfo, type QuietStatus } from "./quiet";
 import { useScreens } from "./useScreens";
 
 type Health = { status: string; version: string };
@@ -1416,6 +1416,7 @@ export default function App() {
   const [vddStatus, setVddStatus] = useState<VddStatus | null>(null);
   const [vddResolution, setVddResolution] = useState<string>("1920x1080");
   const [vddBusy, setVddBusy] = useState<boolean>(false);
+  const [quietBlocked, setQuietBlocked] = useState<{ name: string; problem: string; skip?: () => void } | null>(null);
   const [pendingPrompts, setPendingPrompts] = useState<AgentPrompt[]>([]);
   const [promptModalMinimized, setPromptModalMinimized] = useState<boolean>(false);
   const [promptSelected, setPromptSelected] = useState<string[]>([]);
@@ -2148,10 +2149,24 @@ export default function App() {
     }
   };
 
+  // 409 有两种：已经在跑，或安静模式没有虚拟屏。后一种要给出去处
+  const quietProblemOf = async (error: unknown): Promise<string> => {
+    if (!(error instanceof HttpError) || error.status !== 409) return "";
+    const info = await request<unknown>("/api/settings/quiet").then(parseQuietInfo, () => null);
+    return info?.supported && info.problem && info.problem === error.message ? info.problem : "";
+  };
+
+  const openVddSettings = () => {
+    setQuietBlocked(null);
+    switchView("设置");
+    window.setTimeout(() => document.getElementById("virtual-display")?.scrollIntoView({ block: "start" }), 0);
+  };
+
   const launchGameById = async (gameId: string, label: string) => {
     setGameProcBusyId(gameId);
     try {
-      const res = await api<{ pid: number; capture_bound?: boolean; capture_error?: string; launch_script?: string; name?: string }>(`/api/games/${encodeURIComponent(gameId)}/launch`, {
+      setQuietBlocked(null);
+      const res = await request<{ pid: number; capture_bound?: boolean; capture_error?: string; launch_script?: string; name?: string }>(`/api/games/${encodeURIComponent(gameId)}/launch`, {
         method: "POST",
       });
       setNote(
@@ -2164,6 +2179,11 @@ export default function App() {
       setSources(ps.processes);
     } catch (error) {
       setNote(error instanceof Error ? error.message : `启动「${label}」失败。`);
+      const problem = await quietProblemOf(error);
+      if (problem) {
+        setQuietBlocked({ name: label, problem });
+        return;
+      }
       showToast(`启动「${label}」失败`, "error", error instanceof Error ? error.message : undefined);
     } finally {
       setGameProcBusyId("");
@@ -3440,7 +3460,7 @@ export default function App() {
     const expr = encodeStep(step);
     if (!expr) return setNote("当前动作未配置完整表达式。");
     setRunningStepDebugIndex(stepIndex);
-    setNote(`正在运行本步动作: ${expr}`);
+    setNote(`正在运行本步动作: ${expr}${execStatus.quiet?.enabled ? "（安静模式：最多等你停手 20 秒）" : ""}`);
     try {
       const res = await api<{ success: boolean; step_expr: string }>("/api/scripts/step/run", {
         method: "POST",
@@ -3883,6 +3903,7 @@ export default function App() {
   ) => {
     const label = kind === "scripts" ? "脚本" : "任务";
     const params = Object.fromEntries(Object.entries(values).filter(([, value]) => value.trim() !== ""));
+    setQuietBlocked(null);
     try {
       const res = await sendJson<{ name: string }>(`/api/${kind}/${encodeURIComponent(id)}/run`, "POST", {
         params,
@@ -3895,6 +3916,12 @@ export default function App() {
     } catch (err: any) {
       const busy = err instanceof HttpError && err.status === 409;
       setNote(`启动${label}「${name}」失败: ${err?.message || "请检查服务状态"}`);
+      const problem = await quietProblemOf(err);
+      if (problem) {
+        setRunRequest(null);
+        setQuietBlocked({ name, problem, skip: () => void startRunnable(kind, id, name, values, { ...options, skipQuiet: true }) });
+        return;
+      }
       showToast(busy ? `「${name}」没有启动` : `启动${label}失败`, busy ? "warn" : "error", err?.message);
     }
   };
@@ -4138,7 +4165,16 @@ export default function App() {
           </div>
         )}
 
-        {execStatus.is_running && execStatus.quiet?.waiting && <QuietWaiting quiet={execStatus.quiet} />}
+        {execStatus.quiet?.waiting && <QuietWaiting quiet={execStatus.quiet} />}
+        {quietBlocked && (
+          <QuietBlocked
+            name={quietBlocked.name}
+            problem={quietBlocked.problem}
+            onInstall={openVddSettings}
+            onSkip={quietBlocked.skip}
+            onClose={() => setQuietBlocked(null)}
+          />
+        )}
 
         {view === "概览" && (
           <div className="overview">
@@ -7702,6 +7738,8 @@ export default function App() {
         {view === "设置" && (
           <div className="tools">
             <QuietSettingsCard
+              installed={`${vddStatus?.installed}|${vddStatus?.active_indices?.length ?? 0}`}
+              onInstall={openVddSettings}
               onSaved={(settings) =>
                 setExecStatus((old) => ({ ...old, quiet: { ...(old.quiet ?? { waiting: false }), enabled: settings.enabled } }))
               }
@@ -7844,7 +7882,7 @@ export default function App() {
                 </button>
               </div>
             </section>
-            <section className="tool-card vdd-card">
+            <section className="tool-card vdd-card" id="virtual-display">
               <div className="asset-library-heading">
                 <div>
                   <small>VIRTUAL DISPLAY &amp; BACKGROUND TEST</small>

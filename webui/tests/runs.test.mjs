@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { durationText, groupMetrics, isLiveRun, mergeRuns, metricText, numberText, outcomeOf, resolutionText, timeText } from "../src/runs.ts";
+import { parseQuietInfo } from "../src/quiet.ts";
 
 test("没有的数据说没读到，真正的 0 照实显示", () => {
   for (const missing of [null, undefined, NaN]) {
@@ -49,4 +50,11 @@ test("求助的处理结果写明是谁", () => {
   assert.match(resolutionText({ by: "timeout", resolution: "timeout" }), /超时/);
   assert.match(resolutionText({ by: "timeout", resolution: "interrupted" }), /中途退出/);
   assert.match(resolutionText({ by: "user", resolution: "stopped" }), /被停止/);
+});
+
+test("安静模式：没有虚拟屏的说明原样带出来", () => {
+  const quiet = { enabled: true, idle_seconds: 8, max_wait_seconds: 600, restore_mouse: true };
+  assert.deepEqual(parseQuietInfo({ quiet, supported: true, problem: "没有虚拟屏" }), { settings: quiet, supported: true, problem: "没有虚拟屏" });
+  assert.equal(parseQuietInfo({ quiet, supported: false, problem: "" }).supported, false);
+  assert.equal(parseQuietInfo({}), null);
 });

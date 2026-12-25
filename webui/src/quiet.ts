@@ -1,4 +1,4 @@
-import { durationText } from "./runs";
+import { durationText } from "./runs.ts";
 
 export type QuietSettings = { enabled: boolean; idle_seconds: number; max_wait_seconds: number; restore_mouse: boolean };
 export type QuietStatus = { enabled: boolean; waiting: boolean; reason?: string | null; waited_seconds?: number | null };
@@ -17,6 +17,15 @@ export function parseQuietSettings(body: unknown): QuietSettings | null {
     max_wait_seconds: seconds(raw.max_wait_seconds, QUIET_DEFAULTS.max_wait_seconds),
     restore_mouse: typeof raw.restore_mouse === "boolean" ? raw.restore_mouse : QUIET_DEFAULTS.restore_mouse,
   };
+}
+
+/** problem：现在为什么用不了（没有虚拟屏），空串就是能用；supported 为 false 是这台机器没有安静模式。 */
+export type QuietInfo = { settings: QuietSettings; supported: boolean; problem: string };
+
+export function parseQuietInfo(body: unknown): QuietInfo | null {
+  const settings = parseQuietSettings(body);
+  if (!settings || !isRecord(body)) return null;
+  return { settings, supported: body.supported !== false, problem: typeof body.problem === "string" ? body.problem : "" };
 }
 
 export const quietWaitingText = (quiet: QuietStatus): string => {

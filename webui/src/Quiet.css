@@ -55,3 +55,15 @@
 .tools .quiet-card {
   grid-column: 1 / -1;
 }
+.quiet-problem small {
+  display: block;
+  margin-top: 4px;
+}
+.quiet-blocked-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.quiet-blocked {
+  margin-top: 14px;
+}
