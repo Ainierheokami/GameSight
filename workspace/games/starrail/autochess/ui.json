@@ -23,6 +23,7 @@
     {"id": "leave", "name": "要不要离开对局", "kind": "popup", "all": [["暂时离开", "0.5781 0.6667 0.0859 0.0472"], ["是否中断挑战", "0.3828 0.3639 0.2891 0.0361"]], "calibrated": true, "source": "4.7 真机截图"},
     {"id": "detail", "name": "角色详情", "kind": "page", "all": [["出售", "0.8359 0.8194 0.1328 0.0556"], ["详情", "0.7312 0.8194 0.0984 0.0556"]], "calibrated": true, "source": "4.7 真机截图"},
     {"id": "partners", "name": "羁绊让选几个角色", "kind": "page", "all": [["个角色", "0.3906 0.1083 0.3125 0.0333"], ["确认选择", "0.6758 0.5069 0.2031 0.0528"]], "calibrated": true, "source": "4.7 真机截图"},
+    {"id": "stats", "name": "数据统计", "kind": "popup", "all": [["数据统计", "0.1992 0.2292 0.0859 0.0417"]], "leave": ["press_scan_codes(scan_code=\"Esc\")", "sleep(seconds=1)"], "calibrated": true, "source": "4.7 真机截图"},
     {"id": "shop_odds", "name": "商店刷新概率", "kind": "popup", "all": [["商店刷新概率", "0.2031 0.2222 0.1172 0.0486"]], "leave": ["press_scan_codes(scan_code=\"Esc\")", "sleep(seconds=1)"], "calibrated": true, "source": "4.7 真机截图"},
     {"id": "armory", "name": "打开箱子，选一件", "kind": "page", "all": [["请选择1个|请选择一个", "0.4688 0.0764 0.1328 0.0319"]], "calibrated": true, "source": "4.7 真机截图"},
     {"id": "bond_tip", "name": "羁绊说明", "kind": "popup", "all": [["简略描述|详细描述", "0.2969 0.0833 0.2969 0.9167"]], "calibrated": true, "source": "4.7 真机截图", "note": "点到羁绊图标弹出来的，会盖住棋盘"},

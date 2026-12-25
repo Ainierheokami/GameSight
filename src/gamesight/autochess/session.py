@@ -229,9 +229,9 @@ class ChessSession:
         return self.summary
 
     def leave(self) -> bool:
-        """保留进度退到选模式的页面。战斗等它打完，几选一按本地规则选完；绝不结算、不放弃。"""
+        """保留进度退到选模式的页面。战斗等它打完，停在几选一就停下说明；绝不结算、不放弃。"""
 
-        self._leaving, self.options = True, replace(self.options, choices="auto")
+        self._leaving = True
         try:
             return not self._play_one()
         finally:
@@ -442,6 +442,12 @@ class ChessSession:
         assert rule is not None
         if self._leaving and screen in _OUTSIDE:
             return False
+        if self._leaving and screen == "protagonist":
+            if not self._press("back_to_prep", look, "先回到备战"):
+                raise ValueError("没找到「返回备战界面」")
+            return None
+        if self._leaving and (screen in _CHOICES or screen in {"encounter", "partners"}):
+            raise ChessStuck(f"停在「{rule.name}」，选了改不回来，没有替你选；选完再退出", expected=True)
         if self._leaving and screen in {"prep", "shop", "prep_aura"}:
             if screen == "shop":
                 self._toggle_shop(look, want_open=False)
@@ -476,7 +482,9 @@ class ChessSession:
         elif screen == "bond_shop":
             self._bond_shop(look)
         elif screen in {"guide", "guide_detail"}:
-            self._click_point("guide_back", "离开攻略")
+            self._pause(float(self.timing["settle_seconds"]))  # 上一下返回可能刚点过：退出去以后，同一个位置是别的按钮
+            if self._look().screen_id == screen:
+                self._click_point("guide_back", "离开攻略")
         elif screen == "boss_preview":
             if not self._press("next", look, "看完首领，下一步"):
                 raise ValueError("首领预览里没找到「下一步」")

@@ -6,6 +6,7 @@
 
 from __future__ import annotations
 
+from collections import Counter
 from collections.abc import Callable
 from dataclasses import dataclass, field
 import difflib
@@ -166,8 +167,9 @@ class GuideReader:
 
         profile, settings = self.session.profile, self.session.profile.strategy["guide_choice"]
         rows = parse_rows(self.look())
-        versions = sorted({row.version for row in rows if row.version})
-        self.store.open(" ".join([str(profile.rules.get("season") or ""), *versions]).strip())
+        season, versions = str(profile.rules.get("season") or ""), Counter(row.version for row in rows if row.version)
+        if versions or not self.store.version.startswith(season):  # 这一眼没读到版本号时，存着的先留着
+            self.store.open(" ".join([season, *(version for version, _count in versions.most_common(1))]).strip())
         applied = next((row for row in rows if row.applied), None)  # 应用中的那套排在最上面
         if applied and (state.plane, state.node) > (1, 2) and self._usable(guide := self._read(applied)):
             return guide, "游戏里已经应用了这套，中途不换"
