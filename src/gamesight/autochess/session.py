@@ -1285,7 +1285,8 @@ class ChessSession:
         buttons = [Rect(x, y, 1, 1) for x, y in centers]
         order = sorted(range(len(options)), key=lambda index: options[index][1].x)
         price = f"花 {cost} 金币" if cost else "免费"
-        return [(f"{price}把选项 {index + 1} 换成别的光环（换掉就没了，还能换 {left} 次）", buttons[order.index(index)]) for index in range(len(options))]
+        hint = "" if cost else "，不花钱：先留着好的那张，把差的那张换一换再定"
+        return [(f"{price}把选项 {index + 1} 换成别的光环（只换这一张，别的留着还能选；还能换 {left} 次{hint}）", buttons[order.index(index)]) for index in range(len(options))]
 
     def _reroll_aura(self, texts: list[str], words: str, box: Rect, why: str) -> None:
         self._rerolls += not words.startswith("免费")
