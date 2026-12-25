@@ -948,6 +948,7 @@ def test_unreadable_battles_and_endless_loading_end_in_asking() -> None:
     (["对局结束", "成功经验"], 0, 0), (["对局失败", "成功经验"], 0, 1), (["对局胜利", "成功经验"], 1, 0),
     (["挑战成功", "SSS"], 1, 0),
     (["挑战结束"], 0, 1),
+    (["晋升成功", "B", "职级晋升"], 1, 0),
 ])  # fmt: skip
 def test_result_is_not_guessed_from_other_words(texts, wins, losses) -> None:
     game = FakeGame(_profile())

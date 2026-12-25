@@ -12,7 +12,7 @@
   "position_words": {"前后台": "both", "前台": "front", "后台": "back"},
   "trial_word": "试用",
   "boss_word": "首领",
-  "result_words": {"win": "挑战成功|对局胜利|博弈成功|对局成功|职级提升", "lose": "对局失败|博弈失败|挑战失败|挑战结束"},
+  "result_words": {"win": "挑战成功|对局胜利|博弈成功|对局成功|职级提升|晋升成功", "lose": "对局失败|博弈失败|挑战失败|挑战结束|晋升失败"},
   "occupied_std": 40.0,
   "timing": {"settle_seconds": 0.8, "action_timeout_seconds": 4, "screen_timeout_seconds": 40, "battle_poll_seconds": 4, "battle_stall_seconds": 60, "battle_minutes": 25, "new_node_seconds": 2.0},
   "screens": [
