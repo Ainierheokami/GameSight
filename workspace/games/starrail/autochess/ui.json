@@ -39,6 +39,7 @@
     {"id": "strategy", "name": "选择投资策略", "kind": "page", "all": [["投资策略", "0.3906 0.0694 0.2188 0.0486"]], "calibrated": true, "source": "4.7 真机截图"},
     {"id": "supply", "name": "选择补给", "kind": "page", "all": [["补给阶段", "0.4531 0.1278 0.0938 0.0333"]], "calibrated": true, "source": "4.7 真机截图"},
     {"id": "encounter", "name": "选择遭遇难度", "kind": "page", "all": [["遭遇节点", "0.4500 0.0650 0.1000 0.0500"]], "calibrated": true, "source": "4.7 真机截图"},
+    {"id": "aura_swap", "name": "要不要替换光环", "kind": "popup", "all": [["替换该角色原有光环", "0.3900 0.4400 0.2200 0.0600"]], "calibrated": true, "source": "4.7 真机截图", "note": "这个角色已经有主角光环了；确认会让原来的失效"},
     {"id": "protagonist", "name": "选择主角光环", "kind": "page", "all": [["主角光环", "0.3359 0.0611 0.3281 0.0444"]], "calibrated": true, "source": "4.7 真机截图"},
     {"id": "escapade", "name": "奇遇", "kind": "page", "all": [["奇遇|幕后茶歇", "0.30 0.00 0.40 0.12"]], "calibrated": false, "source": "rules-text"},
     {"id": "boss_preview", "name": "本场首领预览", "kind": "page", "all": [["本场对局首领", "0.2188 0.1528 0.1719 0.0694"]], "calibrated": true, "source": "4.7 真机截图"},
@@ -129,6 +130,8 @@
     "protagonist": {"text": "选择主角", "region": "0.8694 0.6844 0.1306 0.0757", "screens": ["prep", "prep_aura"], "calibrated": true, "source": "4.7 真机截图", "note": "首领战前要先选主角，选完才变回「出战」"},
     "leave_for_now": {"text": "暂时离开", "region": "0.5148 0.6639 0.1875 0.0514", "screens": ["leave"], "calibrated": true, "source": "4.7 真机截图", "note": "旁边的「放弃并结算」不点"},
     "confirm_protagonist": {"text": "确认", "region": "0.3906 0.8556 0.2094 0.0542", "screens": ["protagonist"], "calibrated": true, "source": "4.7 真机截图"},
+    "keep_aura": {"text": "取消", "region": "0.2974 0.5954 0.1875 0.0537", "screens": ["aura_swap"], "calibrated": true, "source": "4.7 真机截图"},
+    "swap_aura": {"text": "确认", "region": "0.5151 0.5954 0.1875 0.0537", "screens": ["aura_swap"], "calibrated": true, "source": "4.7 真机截图"},
     "back_to_prep": {"text": "返回备战界面", "region": "0.8328 0.0361 0.1672 0.0500", "screens": ["protagonist"], "calibrated": true, "source": "4.7 真机截图"}
   },
   "points": {

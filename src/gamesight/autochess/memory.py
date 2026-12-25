@@ -31,6 +31,7 @@ class MatchMemory:
     interrupted: bool = False
     tally: dict[str, int] = field(default_factory=dict)  # 断开前这次任务打完几局、用了几秒
     board: list[dict[str, Any]] = field(default_factory=list)  # 看过的格子；缩略图还对得上才用
+    auras: list[str] = field(default_factory=list)  # 已经有主角光环的角色；每人只能有一个，再给会顶掉
 
     @classmethod
     def load(cls, path: Path | None, season: str) -> MatchMemory:
@@ -49,6 +50,7 @@ class MatchMemory:
                 bool(data["interrupted"]) and time.time() - float(data["saved_at"]) < _RESTART_SECONDS,
                 {str(key): int(value) for key, value in data["tally"].items()},
                 [item for item in data["board"] if isinstance(item, dict)],
+                [str(name) for name in data.get("auras", [])],
             )  # fmt: skip
         except (KeyError, TypeError, ValueError, AttributeError):
             return fresh
@@ -63,12 +65,12 @@ class MatchMemory:
         self.mode = self.guide_text = ""
         self.fights = self.choices = self.resumes = 0
         self.minutes = 0.0
-        self.breaks, self.board = [], []
+        self.breaks, self.board, self.auras = [], [], []
 
     def save(self) -> None:
         if self.path is None:
             return
-        names = ("season", "mode", "stage", "guide", "guide_text", "fights", "choices", "minutes", "resumes", "breaks", "interrupted", "tally", "board")
+        names = ("season", "mode", "stage", "guide", "guide_text", "fights", "choices", "minutes", "resumes", "breaks", "interrupted", "tally", "board", "auras")
         write_json(self.path, {name: getattr(self, name) for name in names} | {"saved_at": time.time()})
 
 

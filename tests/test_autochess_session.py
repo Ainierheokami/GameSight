@@ -87,6 +87,7 @@ class FakeGame:
         self.points, self.unfinished = "0/18000", ""  # unfinished：没打完那局的标题
         self.running = "标准博弈 1-1"
         self.auras, self.aura, self.protagonist = (), "", ""  # 还要选主角时的光环、选中的光环、放上去的人
+        self.aura_owners: list[str] = []  # 已经有主角光环的人，再给会弹提示
         self.mode, self.locked = "标准", ""
         self.level, self.applied = 40, ""
         self.after_result = "after"
@@ -195,6 +196,10 @@ class FakeGame:
             self._write("商店", buttons["open_shop"]["region"])
             self._write("2", regions["detail_cost"]["box"])  # 装备追踪的数量，正好在详情里费用的位置
             self._write("选择主角", buttons["protagonist"]["region"])
+        elif self.screen == "aura_swap":
+            self._write("是否替换该角色原有光环？", "0.42 0.45 0.16 0.04")
+            self._write("取消", buttons["keep_aura"]["region"])
+            self._write("确认", buttons["swap_aura"]["region"])
         elif self.screen == "nowhere":
             self._write("没见过的界面", "0.40 0.40 0.20 0.10")
         elif self.screen == "payment":
@@ -353,8 +358,15 @@ class FakeGame:
         elif self.screen == "protagonist" and hit in self.auras:
             self.aura = hit
         elif self.screen == "protagonist" and hit == "确认":
-            if self.aura and self.protagonist:
+            if self.aura and self.protagonist in self.aura_owners:
+                self.screen = "aura_swap"
+            elif self.aura and self.protagonist:
                 self.screen, self.auras = "prep", ()
+                self.aura_owners.append(self.protagonist)
+        elif self.screen == "aura_swap":
+            self.screen = "protagonist" if hit == "取消" else "prep"
+            if hit == "确认":
+                self.auras = ()
         elif hit == "商店":
             self.screen = "shop"
         elif hit == "收起":
@@ -1279,6 +1291,29 @@ def test_the_protagonist_gets_an_aura_that_fits() -> None:
         game.auras = ("四维狂潮 9费 获得羁绊。仅限 9费角色生效：获得15%伤害增幅", "前台专家 前台 输出 该角色获得40%前台强度")
         assert session.run().games == 1
         assert game.aura.startswith("前台专家") and game.protagonist and game.asked == []
+
+
+@pytest.mark.parametrize("alone", [False, True])
+def test_a_second_aura_goes_to_someone_who_has_none(alone) -> None:
+    game = FakeGame(_profile())
+    units = list(game.profile.units.values())
+    game.screen = "protagonist"
+    game.sim.state.put(Slot("front", 0), Unit(units[0], 3))
+    if not alone:
+        game.sim.state.put(Slot("front", 1), Unit(units[1], 1))
+    game.auras = ("聚光灯 输出 该角色获得40%强度", "独角戏 输出 该角色获得50%强度")
+    session = _session(game, choices="agent")
+    session._seen, session._attached, session._mode_seen = game.sim.state.clone(), True, True
+    game.aura_owners, game.answers = [units[0].name], ["2"]
+    if alone:
+        game.sim.state.back = [None] * 6
+    for _ in range(6):
+        look = session._look()
+        if look.screen_id not in {"protagonist", "aura_swap"}:
+            break
+        session._handle(look.screen_id, look)
+    assert game.screen == "prep" and len(game.asked) == 1
+    assert session.memory.auras == ([units[0].name] if alone else [units[0].name, units[1].name])
 
 
 def test_full_points_only_stop_the_mode_that_does_not_rank() -> None:

@@ -178,6 +178,7 @@ class ChessSession:
         self._board: dict[Slot, _Known] = {}
         # 备战做到一半被打断时的局面：回来对得上就接着做，不用收起商店从头读一遍
         self._halfway: GameState | None = None
+        self._protagonist = ""  # 刚放上去当主角的人
         self._stage: tuple[int, int] | None = None
         self._last_hp: int | None = None
         self._hp: int | None = None  # 刚读到的生命；一出战就作废
@@ -387,7 +388,9 @@ class ChessSession:
             if screen != self._last_screen:
                 log_service.info("SCRIPT", f"♟️ 现在是：{rule.name if rule else '不认识的画面'}", {"seen_text": look.seen[:40]})
                 self._visits.clear()
-                self._last_screen, self._asked_choice = screen, ""
+                self._last_screen = screen
+                if screen not in {"", "aura_swap", "protagonist"}:  # 换个人给光环时不用再问一遍
+                    self._asked_choice = ""
             if rule is None:
                 self._check_outside(look)
                 now = self.device.clock()
@@ -470,6 +473,8 @@ class ChessSession:
         elif screen in {"prep", "shop", "prep_aura"} and self._leave_to_check():
             self._left_to_check = True
             self._click_point("exit", "不知道这局是哪种模式，先退到选模式的页面看看")
+        elif screen == "aura_swap":
+            self._swap_aura(look)
         elif screen == "bond_tip":
             self._click_point("tip_blank", "关掉羁绊说明")
         elif screen == "bond_shop_card":
@@ -1143,7 +1148,21 @@ class ChessSession:
         target = self.planner.followed or self.planner.target
         carries = target.carries if target else frozenset()
         fits = [item for item in units if fits_aura(text, item[1], item[0].area)]
+        fits = [item for item in fits if item[1].name not in self.memory.auras] or fits  # 每人只能有一个
         return max(fits, key=lambda item: (item[1].name in carries, self.planner.power(item[1]) * (2 + item[1].items)), default=None)
+
+    def _swap_aura(self, look: Look) -> None:
+        """要给的人已经有光环了：场上还有别人就取消、换一个人给，两个都留着；都有了才替换。"""
+
+        if self._protagonist and self._protagonist not in self.memory.auras:
+            self.memory.auras.append(self._protagonist)
+        seen = self._seen
+        others = {unit.name for unit in seen.units("front", "back")} - set(self.memory.auras) if seen else set()
+        keep = bool(others) or not self._protagonist
+        words = "他已经有光环了，换个人给" if keep else "场上的人都有光环了，替换掉原来的"
+        if not self._press("keep_aura" if keep else "swap_aura", look, words):
+            raise ValueError("替换光环的提示里没找到按钮")
+        self._until_left("aura_swap")
 
     def _place_protagonist(self, text: str) -> None:
         """光环选好后，把角色拖到中间的空位。"""
@@ -1162,6 +1181,7 @@ class ChessSession:
         self._until(lambda image: not self.see.read_region(image, "protagonist_hint").text, 2.0)
         if self.see.read_region(self.device.frame(), "protagonist_hint").text:
             raise LookAgain("主角没放上去")
+        self._protagonist = unit.name
         log_service.info("SCRIPT", f"♟️ 主角是 {unit.name}")
         self.device.metric(f"chess_protagonist_{self._choices_made + 1}", "主角", unit.name)
 
@@ -1221,6 +1241,8 @@ class ChessSession:
             button = f"confirm_{screen}"
             self._press(button if button in self.profile.ui["buttons"] else "confirm_choice", after, "确认选择")
             self._until_left(screen)
+            if screen == "protagonist" and self._look().screen_id in {"prep", "shop", "battle"} and self._protagonist not in self.memory.auras:
+                self.memory.auras.append(self._protagonist)
         if hp_loss(text, hp) != 0:
             self._hp = None
         self._note_choice(name, text, by, f"{why}{waited}")
