@@ -170,6 +170,22 @@ function Detail({ report, status, onOpenScript }: { report: RunReport; status: E
         <p className="run-none">{running ? "第一个脚本跑完后显示" : "没有跑完的脚本"}</p>
       )}
 
+      {!!report.recoveries?.length && (
+        <>
+          <h3>自动恢复了 {report.recoveries.length} 次</h3>
+          <ol className="run-assists">
+            {report.recoveries.map((item, index) => (
+              <li key={index}>
+                <strong>{item.reason || "没读到原因"}</strong>
+                <p>
+                  {timeText(item.at)}，{item.kind === "left" ? "回到刚才的玩法" : "重新登录"}后从「{item.script_name || item.script_id || "没读到的脚本"}」接着跑
+                </p>
+              </li>
+            ))}
+          </ol>
+        </>
+      )}
+
       {!!assists.length && (
         <>
           <h3>求助过程</h3>

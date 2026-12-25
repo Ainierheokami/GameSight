@@ -173,7 +173,7 @@ def test_going_round_in_circles_ends_with_the_whole_story(small) -> None:
 
 def test_failure_carries_a_picture_and_the_way_walked(small, monkeypatch) -> None:
     world, details = small("menu", table={("menu", "mail"): "menu"}), []
-    monkeypatch.setattr(world.runner, "_handle_step_failure", lambda _policy, _reason, detail: details.append(detail) or True)
+    monkeypatch.setattr(world.runner, "_handle_step_failure", lambda _policy, _reason, detail, **_: details.append(detail) or True)
     world.go("mail")
     assert details[0]["error_screenshot"] == "图" and details[0]["trail"] == ["菜单", "大世界"] and "邮件" in details[0]["stuck_at_edge"]
 
@@ -199,6 +199,15 @@ def test_wait_screen_has_its_own_patience(small) -> None:
     with pytest.raises(RuntimeError, match="还没打完"):
         world.go("world", timeout_seconds="600")
     assert world.log == [] and world.clock < 40
+
+
+def test_slow_way_out_of_a_match_does_not_eat_the_deadline(monkeypatch) -> None:
+    def moves(at, _step):
+        world.clock += 400  # 等这一战打完再退出去
+        return "cw_modes"
+
+    world = World(ScriptRunner(), monkeypatch, STARRAIL, "cw_match", moves)
+    assert world.go("cw_modes", timeout_seconds="60") and len(world.log) == 1
 
 
 def test_moving_download_is_waited_for_past_the_deadline(small) -> None:
@@ -247,8 +256,8 @@ def _starrail_moves(at, step):
 
 
 PARENTS = {
-    "cw_leave": "cw_modes", "cw_match": "cw_leave", "cw_detail": "cw_match", "cw_odds": "cw_match", "cw_equip": "cw_match",
-    "cw_side": "cw_aura", "cw_aura": "cw_leave", "cw_battle_end": "cw_match", "cw_difficulty": "cw_modes", "cw_modes": "cw_lobby",
+    "cw_leave": "cw_modes", "cw_match": "cw_modes", "cw_detail": "cw_modes", "cw_boss": "cw_modes", "cw_odds": "cw_match", "cw_equip": "cw_match",
+    "cw_side": "cw_match", "cw_aura": "cw_modes", "cw_battle_end": "cw_modes", "cw_difficulty": "cw_modes", "cw_modes": "cw_lobby",
     "cw_ranks": "cw_modes", "cw_guide": "cw_modes", "cw_rules": "cw_modes", "assignments": "menu", "honor": "menu", "mail": "menu",
     "stage_enter": "world", "stage_team": "stage_enter",
 }  # fmt: skip
@@ -300,6 +309,8 @@ def test_nothing_gives_up_progress_or_spends() -> None:
     assert not re.search("放弃|结束并结算|充值|购买|跃迁|确认支付", steps)
     for name in ("kicked", "login", "banned", "maintenance", "download_ask", "battle_paused", "cw_pick", "sim_run"):
         assert BY_ID[name].kind == "stop" and BY_ID[name].reason and not BY_ID[name].leave
+    for name in ("cw_match", "cw_aura", "cw_boss", "cw_battle_end", "cw_detail"):
+        assert BY_ID[name].leave[0] == 'auto_chess(action="leave")', name  # 对局里只存进度退出
     assert BY_ID["cw_battle"].kind == BY_ID["battle"].kind == "wait"
 
 
@@ -353,6 +364,26 @@ def test_click_can_use_a_share_of_the_window(monkeypatch) -> None:
     monkeypatch.setattr(text_reader, "read", lambda *_a, **_kw: [])
     assert runner.execute_step('click(at="0.5 0.25")')
     assert clicks == [(640, 180)]
+
+
+@pytest.mark.parametrize("screen", ["kicked", "banned", "login", "maintenance"])
+def test_account_screens_stop_without_asking_anyone(monkeypatch, screen) -> None:
+    world = World(ScriptRunner(), monkeypatch, STARRAIL, screen, lambda at, _step: at)
+    with pytest.raises(RuntimeError) as caught:
+        world.go("world")
+    assert caught.value.expected and world.log == []  # expected 的失败不求助，什么也没点
+    assert not world.runner._worth_asking("ensure_screen", caught.value)
+
+
+def test_notice_mentioning_maintenance_is_not_maintenance() -> None:
+    from gamesight.vision import ocr
+    from gamesight.vision.ocr import Rect
+
+    def seen(*texts):
+        return [ocr.TextLine(text, 0.99, Rect(900, 100 + 60 * i, 200, 20)) for i, text in enumerate(texts)]
+
+    rule = BY_ID["maintenance"]
+    assert rule.matches(seen("服务器维护中"), (1920, 1080)) and not rule.matches(seen("游戏公告", "停服维护补偿"), (1920, 1080))
 
 
 # ---- 跑完回到、网页上的「回到……」 ----

@@ -968,6 +968,7 @@ def update_task(
             task.steps,
             task.scope,
             task.finish_at,
+            task.recover,
         )
     )
     _audit("update_task", task_id=updated.id, backup_id=backup_id)
@@ -3085,6 +3086,9 @@ def _build_terminal_result(
     outcome, summary = _run_outcome(status, scripts)
     if status.relaunches:
         summary = f"启动时游戏卡死过，已自动关掉重开 {status.relaunches} 次。{summary}"
+    if status.recoveries:
+        reasons = "、".join(dict.fromkeys(str(item.get("reason")) for item in status.recoveries))
+        summary = f"途中游戏断过，已自动恢复 {len(status.recoveries)} 次（{reasons}）。{summary}"
     issues = [
         message[:_LOG_MESSAGE_CHARS]
         for level, message in records

@@ -88,7 +88,9 @@ export function buildLinks(
           pushOnce(own.calls, { id: value, name: names.get(value)! }, (other) => other.id === value);
           pushOnce(links.get(value)!.callers, { id: script.id, name: names.get(script.id)! }, (other) => other.id === script.id);
         }
-        if (kind === "ensure_screen" && key === "screen" && value) pushOnce(own.screens, value, (other) => other === value);
+        if (kind === "ensure_screen" && key === "screen") {
+          for (const id of value.split("|").map((item) => item.trim()).filter(Boolean)) pushOnce(own.screens, id, (other) => other === id);
+        }
         for (const [asset] of value.matchAll(/asset:\/\/[^\s"'|,]+/g)) {
           pushOnce(own.assets, asset, (other) => other === asset);
           const users = assetUsers.get(asset) ?? [];

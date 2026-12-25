@@ -182,6 +182,7 @@ class ScreenNavMixin:
         last_name = ""
         seen: list[str] = []
         reason = ""
+        for_user = False
         while self._active_clock() < deadline:
             if stop_event.is_set():
                 return False
@@ -216,6 +217,7 @@ class ScreenNavMixin:
             unknown = blank = 0
             if rule.kind == "stop":
                 reason = f"停在「{rule.name}」：{rule.reason or '需要人来处理'}"
+                for_user = rule.forbidden  # 登录、顶号这类只能用户自己处理，不求助，免得被点掉
                 break
             if rule.kind == "wait":
                 now = self._active_clock()
@@ -247,7 +249,7 @@ class ScreenNavMixin:
             if moves > _MAX_MOVES:
                 reason = f"走了 {_MAX_MOVES} 步还没到{goal}"
                 break
-            there = route.next_hop(rule.id)
+            there, begun = route.next_hop(rule.id), self._active_clock()
             if there is not None:
                 pending, looked_again = (rule.id, there), False
                 route.uses[pending] += 1
@@ -266,6 +268,8 @@ class ScreenNavMixin:
                 break
             if not done:
                 return False
+            if any(step.startswith("auto_chess") for step in rule.leave):  # 存进度退出对局可能要等几分钟
+                deadline += self._active_clock() - begun
             time.sleep(1.0)
         reason = reason or f"没能到{goal}，最后停在「{last_name}」"
         if story := route.story():
@@ -277,7 +281,7 @@ class ScreenNavMixin:
             "seen_text": seen[:40],
             "error_screenshot": self._capture_error_snapshot(),
         }
-        return self._handle_step_failure(params.get("on_failure", "abort"), reason, detail)
+        return self._handle_step_failure(params.get("on_failure", "abort"), reason, detail, expected=for_user)
 
     def _describe_stuck_screen(self, game: Any | None) -> dict[str, Any] | None:
         try:

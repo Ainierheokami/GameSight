@@ -171,6 +171,7 @@ const normalizePipelineItem = (item: string | PipelineStepItem): PipelineStepIte
   return { script_id: item.script_id, enabled: item.enabled !== false };
 };
 
+type TaskRecover = { enabled?: boolean; limit?: number; enter?: string };
 type ApiTask = {
   id: string;
   game_id: string;
@@ -181,6 +182,7 @@ type ApiTask = {
   steps?: string[];
   scope: "global" | "game";
   finish_at?: string;
+  recover?: TaskRecover;
 };
 type Task = ApiTask;
 
@@ -2933,6 +2935,7 @@ export default function App() {
       game_id: source.game_id || (games[0]?.id || ""),
       scripts: newScripts,
       finish_at: source.finish_at,
+      recover: source.recover,
     };
 
     setTask(draft);
@@ -7487,6 +7490,48 @@ export default function App() {
                 task.finish_at,
                 (finish_at) => setTask({ ...task, finish_at }),
                 "全部脚本跑完后自动走到这个画面。中途失败或停止时留在原地，方便看卡在哪。"
+              )}
+              {task.scope === "game" && (
+                <fieldset className="task-recover">
+                  <label className="switch">
+                    <input
+                      type="checkbox"
+                      checked={Boolean(task.recover?.enabled)}
+                      onChange={(e) => setTask({ ...task, recover: { limit: 3, ...task.recover, enabled: e.target.checked } })}
+                    />
+                    游戏中途断了，自动重新登录接着跑
+                  </label>
+                  <small>
+                    游戏闪退、掉线退回标题时，重新登录，再从断掉的那个脚本接着跑，每次都记在运行记录里。
+                    你自己关掉游戏、点了停止，或分不清是怎么断的，都不会重新打开；账号在别处登录、要输密码时停下来等你。
+                  </small>
+                  {task.recover?.enabled && (
+                    <div className="form-grid">
+                      <label>
+                        最多恢复几次
+                        <input
+                          type="number"
+                          min={1}
+                          max={10}
+                          value={task.recover.limit ?? 3}
+                          onChange={(e) =>
+                            setTask({ ...task, recover: { ...task.recover, limit: Math.min(10, Math.max(1, Math.round(Number(e.target.value)) || 1)) } })
+                          }
+                        />
+                      </label>
+                      <label>
+                        登录后先跑（可选）
+                        <select value={task.recover.enter || ""} onChange={(e) => setTask({ ...task, recover: { ...task.recover, enter: e.target.value } })}>
+                          <option value="">不用，直接从断掉的脚本接着跑</option>
+                          {scripts
+                            .filter((item) => item.scope === "global" || item.game_id === task.game_id)
+                            .map((item) => <option key={item.id} value={item.id}>{item.name}</option>)}
+                        </select>
+                        <small>断掉的脚本要在某个玩法里才能开始时，选「进入这个玩法」的脚本。</small>
+                      </label>
+                    </div>
+                  )}
+                </fieldset>
               )}
 
               <div className="pipeline-builder">

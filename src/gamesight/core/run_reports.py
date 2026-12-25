@@ -145,6 +145,9 @@ def compose_summary(report: dict[str, Any]) -> str:
         parts.append(f"{when}{stamina.get('name') or '体力'} {latest}{limit}")
     if skipped:
         parts.append(f"{len(skipped)} 个脚本中途跳过：{'、'.join(skipped)}")
+    if report.get("recoveries"):
+        reasons = list(dict.fromkeys(_clip(item.get("reason"), 80) for item in report["recoveries"] if isinstance(item, dict)))
+        parts.append(f"游戏中途断过，自动恢复 {len(report['recoveries'])} 次（{'、'.join(reasons)}）")
     if report.get("assists"):
         parts.append(f"求助 {len(report['assists'])} 次")
     if outcome == "failed" and report.get("outcome_reason"):
@@ -203,7 +206,7 @@ class RunReportStore:
             report["duration_seconds"] = float(report.get("duration_seconds") or 0.0)
             if report.get("outcome") not in (*OUTCOMES, "running"):
                 return None
-            for key in ("scripts", "metrics", "assists", "issues"):
+            for key in ("scripts", "metrics", "assists", "issues", "recoveries"):
                 if not isinstance(report.get(key), list):
                     report[key] = []
             if not isinstance(report.get("stamina"), dict):
@@ -328,7 +331,7 @@ def brief_report(report: dict[str, Any]) -> dict[str, Any]:
     """给 agent 汇报用的精简版：每个脚本的结局和警告原文在 get_run_result 别的字段里已经有了。"""
     brief = {
         key: report.get(key)
-        for key in ("run_id", "outcome", "outcome_reason", "summary", "started_at", "finished_at", "duration_seconds", "metrics", "stamina", "waits")
+        for key in ("run_id", "outcome", "outcome_reason", "summary", "started_at", "finished_at", "duration_seconds", "metrics", "stamina", "waits", "recoveries")
     }
     brief["assists"] = [
         {
@@ -383,6 +386,7 @@ class RunRecorder:
             "stamina": None,
             "waits": {"user_seconds": 0.0, "assist_seconds": 0.0, "paused_seconds": 0.0},
             "assists": [],
+            "recoveries": [],
             "issues": [],
             "summary": "",
             "owner": _process_identity(),
@@ -498,6 +502,12 @@ class RunRecorder:
         with self._lock:
             waits = self._report["waits"]
             waits[f"{kind}_seconds"] = round(waits.get(f"{kind}_seconds", 0.0) + max(0.0, seconds), 1)
+
+    def recovery(self, entry: dict[str, Any]) -> None:
+        """任务跑到一半游戏断了，自动恢复了一次。"""
+        with self._lock:
+            self._report["recoveries"].append({**entry, "reason": _clip(entry.get("reason"))})
+            self.flush()
 
     def assist_opened(self, assist_id: str, reason: str, step: str, opened_at: float) -> None:
         with self._lock:

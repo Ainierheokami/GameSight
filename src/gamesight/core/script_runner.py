@@ -15,11 +15,12 @@ from typing import Any
 if sys.platform == "win32":
     from ctypes import wintypes
 
+from gamesight.core.recover_run import RecoverGame, RecoverMixin
 from gamesight.core.run_params import declared_params, fill_params, launch_phase, resolve_params, task_script_ids
 from gamesight.core.logging_service import log_service
 from gamesight.core.overlay import LogOverlay
 from gamesight.input.contracts import InputController
-from gamesight.core.managed import ManagedPrograms, NotManagedError, game_process_name
+from gamesight.core.managed import ManagedPrograms, NotManagedError, game_process_name, program_key
 from gamesight.core.run_reports import RunOptions
 from gamesight.core.run_support import RunSupportMixin
 from gamesight.core.screen_nav import ScreenNavMixin
@@ -178,6 +179,8 @@ class ExecutionStatus:
     game_hung: bool = False
     # 启动阶段卡死后自动关掉重开了几次
     relaunches: int = 0
+    # 任务跑到一半游戏断了、自动恢复的记录：{at, kind, reason, script_id, script_name}
+    recoveries: list[dict[str, Any]] = field(default_factory=list)
     # 启动时传的参数，只对这一次运行有效
     params: dict[str, Any] = field(default_factory=dict)
     # 安静模式：{"enabled", "waiting": 正在等用户停手, "reason", "waited_seconds": 这次运行累计等了多久}
@@ -218,6 +221,7 @@ class ExecutionStatus:
             "stuck_at": self.stuck_at,
             "game_hung": self.game_hung,
             "relaunches": self.relaunches,
+            "recoveries": [dict(item) for item in self.recoveries],
             "quiet": dict(self.quiet),
             "run_id": self.run_id,
             "assist": self.assist,
@@ -855,7 +859,7 @@ def _resolve_game_for_script(
     return None
 
 
-class ScriptRunner(ScreenNavMixin, RunSupportMixin):
+class ScriptRunner(RecoverMixin, ScreenNavMixin, RunSupportMixin):
     def __init__(
         self,
         overlay: LogOverlay | None = None,
@@ -906,6 +910,7 @@ class ScriptRunner(ScreenNavMixin, RunSupportMixin):
         self._quiet_wait_limit: float | None = None
 
         self._init_run_support()
+        self._init_recover()
 
         def _forward_to_overlay(entry: Any) -> None:
             self._report_log(entry)
@@ -1469,10 +1474,12 @@ class ScriptRunner(ScreenNavMixin, RunSupportMixin):
             self._hung_window = None
             raise GameHungError(f"游戏窗口已经 {now - hung[1]:.0f} 秒没有响应，应该是卡死了；请关闭游戏后重新启动。")
 
-    def close_game(self, game: Any, *, force: bool = True, tree: bool = True) -> dict[str, Any]:
-        """结束游戏和它的启动器，解绑画面，收回虚拟屏。"""
+    def close_game(self, game: Any, *, force: bool = True, tree: bool = True, by: str = "user") -> dict[str, Any]:
+        """结束游戏和它的启动器，解绑画面，收回虚拟屏。by="runner" 是自己关掉重开，其他的关了就不再自动打开。"""
         from gamesight.vdd import parsec_vdd_manager
 
+        if by != "runner":
+            self._note_closed(game, by)
         process = game_process_name(game)
         launcher = getattr(game, "launcher_process", "")
         terminated = terminate_process_by_name(process, force=force, tree=tree)
@@ -1503,7 +1510,9 @@ class ScriptRunner(ScreenNavMixin, RunSupportMixin):
             self._current_status.relaunches += 1
             self._current_status.current_step_hint = "游戏启动时卡死，正在关掉重开"
         log_service.warn("SCRIPT", f"🔁 {error} 还在启动阶段，自动关掉重开一次。")
-        self.close_game(game)
+        if self._recover is not None:
+            self._recover.watch.close()
+        self.close_game(game, by="runner")
         deadline = time.monotonic() + _CLOSE_WAIT_SECONDS
         while _process_is_running(game_process_name(game)):
             if stop_event.is_set():
@@ -2948,6 +2957,7 @@ class ScriptRunner(ScreenNavMixin, RunSupportMixin):
                     cwd = game.launch_cwd
             if not executable:
                 raise ValueError("启动进程步骤未指定路径，且所属游戏档案中未配置启动项。")
+            self._allow_launch(game)
             self.launch_quietly(game)
             launch_executable(executable, args=args, cwd=cwd, auto_elevate=True, activate=not self.quiet_active)
             then_script_id = params.get("then_script", "").strip()
@@ -3016,6 +3026,8 @@ class ScriptRunner(ScreenNavMixin, RunSupportMixin):
 
             log_service.info("SCRIPT", f"🛑 正在关闭/终止目标进程「{proc_name}」(强制: {force}, 进程树: {tree})...")
 
+            if game is not None and program_key(proc_name) == program_key(game_process_name(game)):
+                self._note_closed(game, "script")
             killed_any = terminate_process_by_name(proc_name, force=force, tree=tree)
 
             # 如果关闭的是当前正在捕获的窗口，自动重置捕获与 HUD 状态
@@ -3046,6 +3058,7 @@ class ScriptRunner(ScreenNavMixin, RunSupportMixin):
             game_title = _game_title_for(game, proc_name)
             hwnd = _find_window_by_process(proc_name, game_title) if (proc_name or game_title) else None
             if hwnd and sys.platform == "win32":
+                self._note_closed(game, "script")
                 # 发送 WM_CLOSE (0x0010)
                 ctypes.windll.user32.PostMessageW(hwnd, 0x0010, 0, 0)
                 log_service.info("SCRIPT", f"🚪 已向窗口 [{hwnd}] 发送优雅退出信号 (WM_CLOSE)")
@@ -3993,10 +4006,15 @@ class ScriptRunner(ScreenNavMixin, RunSupportMixin):
                 step_kind, _ = _parse_step_expression(step_expr)
                 if (recorder := self._recorder()) is not None:
                     recorder.heartbeat()
+                self._watch_game(resolved_game)
                 try:
                     self.execute_step(step_expr, game=resolved_game, stop_event=evt)
                 except SkipScriptException as sse:
                     self._release_held_inputs()
+                    if parent_task is not None and not evt.is_set():
+                        interrupted, _refusal = self._why_interrupted(sse, script.id, resolved_game, evt)
+                        if interrupted is not None:
+                            raise RecoverGame(interrupted) from sse
                     log_service.info("SCRIPT", f"⏩ 脚本「{script.name}」在步骤 [{idx}] 触发失败策略【跳过本脚本】: {sse.reason}")
                     if self._overlay:
                         self._overlay.write(f"跳过脚本: {script.name}")
@@ -4019,6 +4037,14 @@ class ScriptRunner(ScreenNavMixin, RunSupportMixin):
                             except GameHungError as still_there:
                                 e = still_there
                     err_text = str(e)
+                    if parent_task is not None:
+                        interrupted, refusal = self._why_interrupted(e, script.id, resolved_game, evt)
+                        if evt.is_set() or self._stop_event.is_set():
+                            return self._stopped_at(script, idx, step_expr)
+                        if interrupted is not None:
+                            raise RecoverGame(interrupted) from e
+                        if refusal:
+                            err_text = f"{refusal}。原来的报错：{err_text}"
                     screenshot = _capture_error_snapshot(self._capture_manager)
                     stuck_at = self._describe_stuck_screen(resolved_game)
                     with self._lock:
@@ -4152,7 +4178,10 @@ class ScriptRunner(ScreenNavMixin, RunSupportMixin):
         options：从哪启动、失败时要不要求助。
         """
         def body() -> bool:
-            return self._run_task(task, scripts_map, stop_event, snap_back=snap_back, params=params, from_script=from_script)
+            try:
+                return self._run_task(task, scripts_map, stop_event, snap_back=snap_back, params=params, from_script=from_script)
+            finally:
+                self._end_recover()
 
         return self._tracked_run("task", task, self._game_by_id(task.game_id), options, body)
 
@@ -4216,6 +4245,11 @@ class ScriptRunner(ScreenNavMixin, RunSupportMixin):
             except Exception:
                 pass
 
+        self._start_recover(task, game)
+        if self._recover is not None:  # 恢复时会多跑启动脚本和进入脚本，它们的参数也要有值
+            extra = [str(getattr(game, "launch_script", "") or ""), self._recover.enter]
+            self._run_params = self._start_params([*task_script_ids(task, from_script), *(item for item in extra if item)], params)
+
         work_hwnd: int | None = None
         work_pos: tuple[int, int] | None = None
         return_focus = self._remember_work_window(game)
@@ -4225,9 +4259,12 @@ class ScriptRunner(ScreenNavMixin, RunSupportMixin):
         try:
             step_counter = 0
             position = start
-            while position < len(items):
-                item = items[position]
-                position += 1
+            lead: list[ScriptProfile] = []  # 恢复时先跑的：启动登录、回到原来的玩法
+            while lead or position < len(items):
+                leading = lead.pop(0) if lead else None
+                item = items[position] if leading is None else leading.id
+                if leading is None:
+                    position += 1
                 idx = position
                 if evt.is_set():
                     with self._lock:
@@ -4242,12 +4279,12 @@ class ScriptRunner(ScreenNavMixin, RunSupportMixin):
                 if not enabled:
                     log_service.info("TASK", f"流水线步骤 [{idx:02d}] 已跳过: {script_id}")
                     continue
-                script = scripts_map.get(script_id)
+                script = leading or scripts_map.get(script_id)
                 if not script:
                     log_service.warn("TASK", f"流水线步骤 [{idx:02d}] 引用了不存在的脚本: {script_id}")
                     continue
 
-                step_counter += 1
+                step_counter += leading is None
                 with self._lock:
                     self._current_status.current_step_index = step_counter
                     self._current_status.current_step_hint = f"执行脚本「{script.name}」"
@@ -4256,6 +4293,17 @@ class ScriptRunner(ScreenNavMixin, RunSupportMixin):
 
                 try:
                     success = self.run_script(script, game=game, stop_event=evt, parent_task=task, snap_back=use_snap_back)
+                except RecoverGame as lost:
+                    if leading is None:
+                        position -= 1
+                        step_counter -= 1
+                    self._begin_recovery(lost.cause, scripts_map[ids[position]])
+                    restart = self._relaunch_position(task, ids[position], game) if lost.cause.kind != "left" else None
+                    if restart is not None:  # 断在登录途中，从打开游戏那一步重来
+                        position, step_counter, lead = restart, max(0, enabled_from(start) - enabled_from(restart)), []
+                    else:
+                        lead = self._recovery_lead(lost.cause, task, ids[position], game, scripts_map)
+                    continue
                 except _RelaunchGame as hang:
                     try:
                         self._relaunch_after_hang(game, hang.error, evt)
@@ -4270,6 +4318,9 @@ class ScriptRunner(ScreenNavMixin, RunSupportMixin):
                             self._current_status.error_message = str(still_there)
                         success = False
                     else:
+                        if leading is not None:  # 恢复途中登录时卡死：重新登录，接着跑的位置不变
+                            lead.insert(0, scripts_map[game.launch_script])
+                            continue
                         position = self._relaunch_position(task, script.id, game) or 0
                         self._run_params = self._start_params(task_script_ids(task, ids[position]), params)
                         step_counter = 0

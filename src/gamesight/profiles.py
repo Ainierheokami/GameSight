@@ -4,11 +4,12 @@ from __future__ import annotations
 
 import json
 import re
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, field
 from pathlib import Path
 import shutil
 from typing import Any
 
+from gamesight.core.recovery import normalize_recover
 from gamesight.core.run_params import normalize_params
 from gamesight.storage import AppPaths, SCHEMA_VERSION, app_paths, parse_resolution, read_json, safe_id, write_json
 
@@ -115,6 +116,8 @@ class TaskProfile:
     scope: str = "game"
     # 全部跑完后回到哪个画面；空的不动
     finish_at: str = ""
+    # 跑到一半游戏断了要不要自动恢复，见 core/recovery.py；空的就是不恢复
+    recover: dict[str, Any] = field(default_factory=dict)
 
     def json(self) -> dict[str, object]:
         document = {
@@ -124,7 +127,17 @@ class TaskProfile:
         }
         if not self.finish_at:
             del document["finish_at"]
+        if not self.recover:
+            del document["recover"]
         return document
+
+
+def _read_recover(item: dict[str, Any]) -> dict[str, Any]:
+    """文件里写坏了就当没开，不让整个任务列表读不出来。"""
+    try:
+        return normalize_recover(item.get("recover"))
+    except ValueError:
+        return {}
 
 
 class ProfileRegistry:
@@ -242,6 +255,7 @@ class ProfileRegistry:
                     steps=steps,
                     scope=item.get("scope", "game"),
                     finish_at=str(item.get("finish_at") or ""),
+                    recover=_read_recover(item),
                 )
             )
         return result
@@ -557,6 +571,12 @@ class ProfileRegistry:
             if missing:
                 raise ValueError(f"Unknown script id: {', '.join(missing)}")
 
+        recover = normalize_recover(profile.recover)
+        if recover.get("enabled") and scope == "global":
+            raise ValueError("通用任务不绑定游戏，不能自动恢复")
+        if recover.get("enter") and recover["enter"] not in {script.id for script in self.scripts()}:
+            raise ValueError(f"recover 的 enter 指向了不存在的脚本: {recover['enter']}")
+
         normalized = TaskProfile(
             normalized_id,
             game_id,
@@ -567,6 +587,7 @@ class ProfileRegistry:
             tuple(step.strip() for step in profile.steps if step.strip()),
             scope,
             self._checked_finish(profile.finish_at, game_id),
+            recover,
         )
         if not self._legacy_mode:
             write_json(

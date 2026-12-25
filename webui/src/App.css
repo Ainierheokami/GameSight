@@ -5017,3 +5017,11 @@ body.is-marquee-active * {
 .run-option small { display: block; margin-top: 2px; font: 12px "Noto Sans SC", sans-serif; }
 .service .service-quiet { width: 100%; margin-top: 8px; padding: 5px 9px; border-color: #454d5c; background: transparent; color: #c7cfdb; box-shadow: none; font-size: 12px; text-align: left; }
 .process-page { margin-top: 24px; }
+
+.task-recover {
+  display: grid;
+  gap: 8px;
+  margin: 0;
+  padding: 0;
+  border: 0;
+}

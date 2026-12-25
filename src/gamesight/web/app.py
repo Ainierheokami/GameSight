@@ -459,7 +459,9 @@ class TaskProfileRequest(BaseModel):
     scripts: list[Any] = Field(default_factory=list)
     steps: list[str] = Field(default_factory=list)
     scope: str = "game"
-    finish_at: str | None = None  # 不传就保留原来的
+    # 这两个不传就保留原来的
+    finish_at: str | None = None
+    recover: dict[str, Any] | None = None
 
 
 ScriptProfileRequest.model_rebuild()
@@ -1417,6 +1419,7 @@ def save_task(request: TaskProfileRequest) -> dict[str, object]:
     try:
         saved = next((item for item in profile_registry.tasks() if item.id == request.id.strip()), None)
         finish_at = request.finish_at if request.finish_at is not None else (saved.finish_at if saved else "")
+        recover = request.recover if request.recover is not None else (saved.recover if saved else {})
         profile = profile_registry.upsert_task(
             TaskProfile(
                 **{
@@ -1424,6 +1427,7 @@ def save_task(request: TaskProfileRequest) -> dict[str, object]:
                     "scripts": tuple(request.scripts),
                     "steps": tuple(request.steps),
                     "finish_at": finish_at,
+                    "recover": recover,
                 }
             )
         )

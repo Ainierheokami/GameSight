@@ -24,5 +24,10 @@
     }
   ],
   "steps": [],
-  "scope": "game"
+  "scope": "game",
+  "recover": {
+    "enabled": true,
+    "limit": 3,
+    "enter": "starrail_script_cw_enter"
+  }
 }

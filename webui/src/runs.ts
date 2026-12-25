@@ -26,6 +26,7 @@ export type RunSummary = {
   summary?: string | null;
   script_count?: number;
   assist_count?: number;
+  recoveries?: RunRecovery[] | null;
 };
 export type RunScript = {
   script_id: string;
@@ -46,6 +47,8 @@ export type RunAssist = {
   /** result 是 ok 或没做成的原因 */
   actions?: { kind: string; detail?: string | null; at?: number | null; note?: string | null; result?: string | null }[] | null;
 };
+/** 任务跑到一半游戏断了，自动重新登录接着跑的一次 */
+export type RunRecovery = { at?: number | null; kind?: string | null; reason?: string | null; script_id?: string; script_name?: string | null };
 export type RunReport = RunSummary & {
   scripts?: RunScript[] | null;
   waits?: { user_seconds?: number | null; assist_seconds?: number | null; paused_seconds?: number | null } | null;
@@ -159,7 +162,10 @@ export const resolutionText = (assist: Pick<RunAssist, "by" | "resolution">): st
 };
 
 /** 列表里的一行补充：中途跳过、求助这些只看结果看不出来。 */
-export const assistCountText = (run: RunSummary): string => (run.assist_count ? `求助 ${run.assist_count} 次` : "");
+export const assistCountText = (run: RunSummary): string =>
+  [run.assist_count ? `求助 ${run.assist_count} 次` : "", run.recoveries?.length ? `自动恢复 ${run.recoveries.length} 次` : ""]
+    .filter(Boolean)
+    .join(" · ");
 
 /** 汇总一句话；有些数据没有就不提，不补 0。 */
 export const statsText = (stats: RunStats): string[] => {
