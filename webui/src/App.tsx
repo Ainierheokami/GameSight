@@ -10,10 +10,20 @@ const generateCopyName = (baseName: string): string => {
   return `${trimmed} (副本)`;
 };
 
-import { useEffect, useLayoutEffect, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import type { FormEvent } from "react";
 import "./App.css";
 import LiveView from "./LiveView";
+import AssistCard, { type AssistStatus } from "./AssistCard";
+import Overview from "./Overview";
+import { QuietSettingsCard, QuietWaiting } from "./Quiet";
+import { AssetUsage, ScreenRules, ScriptList, ScriptRelations, TaskList } from "./Relations";
+import RunDialog, { type RunOptions, type RunRequest } from "./RunDialog";
+import RunsView, { type RunsFocus } from "./RunsView";
+import { sendJson } from "./http";
+import { SCRIPT_GROUPS, buildLinks, scriptGroup, type ScreenRule } from "./relations";
+import type { QuietStatus } from "./quiet";
+import { useScreens } from "./useScreens";
 
 type Health = { status: string; version: string };
 type Game = {
@@ -138,6 +148,8 @@ export type GameProcessEntry = {
   process_name: string;
   virtual_display_pref: boolean;
   running: boolean;
+  /** 填的程序路径在不在；没填是 null，旧后端没有这一项 */
+  installed?: boolean | null;
   pids: number[];
   memory_mb: number;
   windows: Source[];
@@ -412,7 +424,24 @@ type SystemUpdateStatus = {
   git: SystemGitInfo;
   summary: string;
 };
-type View = "概览" | "预览" | "游戏" | "脚本" | "任务" | "进程" | "设置" | "日志";
+type View = "概览" | "运行记录" | "预览" | "游戏" | "任务" | "脚本" | "进程" | "设置" | "日志";
+
+const NAV_GROUPS: { label: string; views: View[] }[] = [
+  { label: "日常使用", views: ["概览", "运行记录", "预览"] },
+  { label: "编排", views: ["游戏", "任务", "脚本"] },
+  { label: "系统", views: ["进程", "设置", "日志"] },
+];
+const VIEW_HINTS: Record<View, string> = {
+  概览: "看每个游戏能不能跑、上次跑得怎么样，点一下就运行",
+  运行记录: "每次运行的结果、用时和读到的数据",
+  预览: "看游戏的实时画面和日志",
+  游戏: "告诉 GameSight 管哪个程序，以及脚本认路用的画面和素材",
+  任务: "把几个脚本排好顺序，一次跑完",
+  脚本: "一串步骤，做完一件事；可以单独跑，也可以放进任务",
+  进程: "选择要捕获的窗口，手动启动或关闭游戏",
+  设置: "安静模式、虚拟屏、快捷键和更新",
+  日志: "最细的过程记录，排查问题时看",
+};
 
 const api = async <T,>(url: string, init?: RequestInit) => {
   const r = await fetch(url, init);
@@ -808,6 +837,20 @@ const stepTemplates = [
 
   // 高级与扩展
   {
+    id: "report",
+    category: "高级与扩展",
+    hint: "📊 记一条数据到运行记录",
+    fields: [
+      ["key", "数据代号", "英文，例如 rounds；重复记会覆盖"],
+      ["label", "显示名称", "例如 通关次数"],
+      ["value", "数值(可选)", "直接写值；留空就从画面上读"],
+      ["unit", "单位(可选)", "例如 次"],
+      ["text_region", "读取区域(比例)", "x y 宽 高，例如 0.8 0 0.2 0.1"],
+      ["pattern", "取数规则(可选)", "正则，例如 [0-9]+"],
+      ["group", "分组(可选)", "同组的数据显示在一起"],
+    ],
+  },
+  {
     id: "smart_clear_stamina",
     category: "高级与扩展",
     hint: "⚡ 智能清体力（OCR校准 + 去向选择 + 零浪费分批）",
@@ -920,7 +963,6 @@ const noArgStepKinds = new Set(["foreground_window", "capture_and_verify", "prev
 const encodeStep = (step: Step): string => {
   if (step.kind === "custom") return step.params.expression || "";
   const tpl = stepTemplate(step.kind);
-  if (!tpl.fields.length) return step.kind;
   const args = tpl.fields
     .map(([key]) => {
       const val = step.params[key];
@@ -929,6 +971,11 @@ const encodeStep = (step: Step): string => {
       return `${key}=${isNum ? val : `"${val}"`}`;
     })
     .filter(Boolean);
+  // 表单里没列出来的参数原样留着，否则打开再保存就丢了
+  const listed = new Set(tpl.fields.map(([key]) => key));
+  for (const [key, val] of Object.entries(step.params)) {
+    if (!listed.has(key) && val !== "") args.push(`${key}="${val}"`);
+  }
   if (!args.length && noArgStepKinds.has(step.kind)) {
     return step.kind;
   }
@@ -936,8 +983,6 @@ const encodeStep = (step: Step): string => {
 };
 const fromApiScript = (script: ApiScript): Script => ({ ...script, scope: script.scope || "game", steps: (script.steps || []).map(decodeStep) });
 const toApiScript = (script: Script): ApiScript => ({ ...script, params: script.params ?? [], steps: script.steps.map(encodeStep) });
-const paramChoices = (choices: ScriptParam["choices"]): [string, string][] =>
-  Array.isArray(choices) ? choices.map((c) => [c, c]) : Object.entries(choices ?? {});
 
 const formatKeyboardChord = (e: React.KeyboardEvent): string | null | "clear" => {
   if ((e.key === "Backspace" || e.key === "Delete") && !e.ctrlKey && !e.altKey && !e.shiftKey && !e.metaKey) {
@@ -1007,7 +1052,7 @@ const formatDuration = (milliseconds: number) => {
 const getSavedView = (): View => {
   try {
     const saved = localStorage.getItem("gamesight_active_view");
-    if (saved && ["概览", "预览", "游戏", "脚本", "任务", "进程", "设置", "日志"].includes(saved)) {
+    if (saved && NAV_GROUPS.some((group) => group.views.some((item) => item === saved))) {
       return saved as View;
     }
   } catch {}
@@ -1024,7 +1069,7 @@ export interface ExecutionStatus {
   current_step_index: number;
   current_step_hint: string;
   current_step_expr: string;
-  status: "idle" | "running" | "paused" | "completed" | "failed" | "stopped";
+  status: "idle" | "running" | "needs_help" | "paused" | "completed" | "failed" | "stopped";
   error_message: string | null;
   stuck_at?: { screen: string; seen_text: string[] } | null;
   failed_step_index: number | null;
@@ -1036,6 +1081,9 @@ export interface ExecutionStatus {
   error_screenshot?: string | null;
   snap_back?: boolean;
   virtual_display?: boolean;
+  /** 旧后端没有这两项，undefined 就是不支持 */
+  assist?: AssistStatus | null;
+  quiet?: QuietStatus | null;
 }
 
 const emptyExecStatus: ExecutionStatus = {
@@ -2065,7 +2113,7 @@ export default function App() {
       const res = await api<{ processes: GameProcessEntry[] }>("/api/games/processes");
       const next = Array.isArray(res.processes) ? res.processes : [];
       const sig = next
-        .map((p) => `${p.game_id}:${p.running}:${p.pids.length}:${p.pids[0] || ""}:${Math.round(p.memory_mb)}:${p.on_virtual_display}`)
+        .map((p) => `${p.game_id}:${p.running}:${p.installed}:${p.pids.length}:${p.pids[0] || ""}:${Math.round(p.memory_mb)}:${p.on_virtual_display}`)
         .join("|");
       if (sig === gameProcsSigRef.current) return;
       gameProcsSigRef.current = sig;
@@ -2115,6 +2163,7 @@ export default function App() {
       setSources(ps.processes);
     } catch (error) {
       setNote(error instanceof Error ? error.message : `启动「${label}」失败。`);
+      showToast(`启动「${label}」失败`, "error", error instanceof Error ? error.message : undefined);
     } finally {
       setGameProcBusyId("");
     }
@@ -2474,13 +2523,19 @@ export default function App() {
   const [logSearch, setLogSearch] = useState<string>("");
   const [autoScrollLogs, setAutoScrollLogs] = useState<boolean>(true);
   const [cropModalOpen, setCropModalOpen] = useState<boolean>(false);
-  const [runRequest, setRunRequest] = useState<{
-    kind: "scripts" | "tasks";
-    id: string;
-    name: string;
-    params: ScriptParam[];
-    values: Record<string, string>;
-  } | null>(null);
+  const [runRequest, setRunRequest] = useState<RunRequest | null>(null);
+  const [runsFocus, setRunsFocus] = useState<RunsFocus>({ gameId: "", runId: "" });
+  const [loadState, setLoadState] = useState<"loading" | "ready" | "failed">("loading");
+  const [refreshCount, setRefreshCount] = useState(0);
+  const [focusedAsset, setFocusedAsset] = useState("");
+  const gameIds = useMemo(() => games.map((item) => item.id), [games]);
+  const screens = useScreens(gameIds, refreshCount);
+  const links = useMemo(() => {
+    const rules: Record<string, ScreenRule[]> = {};
+    for (const [id, loaded] of Object.entries(screens)) if (loaded.state === "ready") rules[id] = loaded.data;
+    return buildLinks(games, scripts, tasks, staminaGames, rules);
+  }, [games, scripts, tasks, staminaGames, screens]);
+  const scriptNames = useMemo(() => new Map(scripts.map((item) => [item.id, item.name || item.id])), [scripts]);
   const [cropImageUrl, setCropImageUrl] = useState<string>("");
   const [cropTargetGameId, setCropTargetGameId] = useState<string>("");
   const [cropStepIndex, setCropStepIndex] = useState<number | null>(null);
@@ -2884,6 +2939,8 @@ export default function App() {
           api<MacroStatus>("/api/macro/status"),
         ]);
       setHealth(h);
+      setLoadState("ready");
+      setRefreshCount((old) => old + 1);
       setGames(gs.games);
       const parsedScripts = ss.scripts.map(fromApiScript);
       setScripts(parsedScripts);
@@ -2914,7 +2971,10 @@ export default function App() {
       }
 
       const savedScriptId = localStorage.getItem("gamesight_active_script_id");
-      const matchedScript = (savedScriptId && parsedScripts.find((s) => s.id === savedScriptId)) || parsedScripts[0];
+      const matchedScript = (savedScriptId && parsedScripts.find((s) => s.id === savedScriptId))
+        // 第一次打开先给任务里的脚本，别让人一上来就看到助手脚本
+        || parsedScripts.find((s) => ts.tasks.some((t) => t.scripts.some((item) => normalizePipelineItem(item).script_id === s.id)))
+        || parsedScripts[0];
       if (matchedScript) setScript(matchedScript);
 
       const savedTaskId = localStorage.getItem("gamesight_active_task_id");
@@ -2930,6 +2990,7 @@ export default function App() {
 
       setNote("已同步本地配置与可见窗口。");
     } catch {
+      setLoadState("failed");
       setNote("本地服务不可用。");
     }
   };
@@ -2996,7 +3057,7 @@ export default function App() {
         const res = await api<{ status: ExecutionStatus; pending_prompts?: AgentPrompt[] }>("/api/execution/status");
         if (!active) return;
         const s = res.status;
-        const eSig = `${s.is_running}|${s.is_paused}|${s.status}|${s.target_id}|${s.current_step_index}|${s.current_step_expr}|${s.current_step_hint || ""}|${s.error_message || ""}|${s.captured_hwnd || ""}|${s.virtual_display}`;
+        const eSig = `${s.is_running}|${s.is_paused}|${s.status}|${s.target_id}|${s.current_step_index}|${s.current_step_expr}|${s.current_step_hint || ""}|${s.error_message || ""}|${s.captured_hwnd || ""}|${s.virtual_display}|${JSON.stringify(s.assist)}|${s.quiet ? `${s.quiet.enabled}:${s.quiet.waiting}:${s.quiet.reason}:${Math.floor(s.quiet.waited_seconds ?? 0)}` : s.quiet}`;
         if (eSig !== execSigRef.current) {
           execSigRef.current = eSig;
           setExecStatus(s);
@@ -3026,7 +3087,7 @@ export default function App() {
             setPromptError("");
             setPromptModalMinimized(false);
           }
-          document.title = defaultTitleRef.current;
+          document.title = s.assist ? `【脚本卡住了】${s.target_name} - GameSight` : defaultTitleRef.current;
         }
         if (s.captured_hwnd && (!selected || selected.hwnd !== s.captured_hwnd)) {
           void api<CaptureStatus>("/api/capture/status").then((cStatus) => {
@@ -3036,7 +3097,7 @@ export default function App() {
             }
           });
         }
-        if (s.status === "failed" && s.error_message && prevExecStatusRef.current.status === "running") {
+        if (s.status === "failed" && s.error_message && ["running", "needs_help", "paused"].includes(prevExecStatusRef.current.status)) {
           setShowErrorModal(true);
         }
         prevExecStatusRef.current = s;
@@ -3790,29 +3851,58 @@ export default function App() {
     }
   };
 
-  const startRunnable = async (kind: "scripts" | "tasks", id: string, name: string, values: Record<string, string> = {}) => {
+  const jumpToTask = (taskId: string) => {
+    const found = tasks.find((item) => item.id === taskId);
+    if (found) {
+      selectTask(found);
+      switchView("任务");
+    }
+  };
+
+  const openGame = (gameId: string, tab: "basic" | "stamina" | "assets") => {
+    const found = games.find((item) => item.id === gameId);
+    if (!found) return;
+    selectGame(found);
+    setGameSubTab(tab);
+    switchView("游戏");
+  };
+
+  const openAsset = (gameId: string, path: string) => {
+    setAssetCategoryFilter("all");
+    setFocusedAsset(path);
+    openGame(gameId, "assets");
+  };
+
+  const startRunnable = async (
+    kind: "scripts" | "tasks",
+    id: string,
+    name: string,
+    values: Record<string, string> = {},
+    options: RunOptions = { assist: false, skipQuiet: false }
+  ) => {
     const label = kind === "scripts" ? "脚本" : "任务";
     const params = Object.fromEntries(Object.entries(values).filter(([, value]) => value.trim() !== ""));
     try {
-      const res = await api<{ name: string }>(`/api/${kind}/${encodeURIComponent(id)}/run`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ params }),
+      const res = await sendJson<{ name: string }>(`/api/${kind}/${encodeURIComponent(id)}/run`, "POST", {
+        params,
+        ...(options.assist ? { assist: true } : {}),
+        ...(options.skipQuiet ? { quiet: false } : {}),
       });
       setRunRequest(null);
       setNote(`${label}「${res.name}」已开始执行，进度看日志。`);
+      showToast(`${label}「${res.name}」开始运行`, "success");
     } catch (err: any) {
       setNote(`启动${label}「${name}」失败: ${err?.message || "请检查服务状态"}`);
       showToast(`启动${label}失败`, "error", err?.message);
     }
   };
 
-  // 有可调参数的先弹窗问这次的值，没有的直接跑
-  const askAndRun = async (kind: "scripts" | "tasks", id: string, name: string) => {
+  // 有可调参数的先弹窗问这次的值，没有的直接跑；要改运行选项时总是弹窗
+  const askAndRun = async (kind: "scripts" | "tasks", id: string, name: string, askOptions = false) => {
     try {
       const { params } = await api<{ params: ScriptParam[] }>(`/api/${kind}/${encodeURIComponent(id)}/params`);
-      if (params.length) {
-        setRunRequest({ kind, id, name, params, values: {} });
+      if (params.length || askOptions) {
+        setRunRequest({ kind, id, name, params });
         return;
       }
     } catch (err: any) {
@@ -3856,8 +3946,6 @@ export default function App() {
   const isCreatingScript = !scripts.some((s) => s.id === script.id);
   const isCreatingTask = !tasks.some((t) => t.id === task.id);
 
-  const nav: View[] = ["概览", "预览", "游戏", "脚本", "任务", "进程", "设置", "日志"];
-
   return (
     <main className="app">
       <aside>
@@ -3868,14 +3956,21 @@ export default function App() {
           </span>
         </div>
         <nav>
-          {nav.map((item) => (
-            <button
-              className={view === item ? "active" : ""}
-              onClick={() => switchView(item)}
-              key={item}
-            >
-              {item}
-            </button>
+          {NAV_GROUPS.map((group) => (
+            <div key={group.label}>
+              <small>{group.label}</small>
+              {group.views.map((item) => (
+                <button
+                  type="button"
+                  className={view === item ? "active" : ""}
+                  aria-current={view === item ? "page" : undefined}
+                  onClick={() => switchView(item)}
+                  key={item}
+                >
+                  {item}
+                </button>
+              ))}
+            </div>
           ))}
         </nav>
         <div className="service">
@@ -3889,6 +3984,11 @@ export default function App() {
                 : "服务未连接"}
             </span>
           </div>
+          {execStatus.quiet && (
+            <button type="button" className="service-quiet" title="安静模式：你用电脑时脚本先等着" onClick={() => switchView("设置")}>
+              {execStatus.quiet.waiting ? "正在等你停手" : `安静模式：${execStatus.quiet.enabled ? "开" : "关"}`}
+            </button>
+          )}
           {systemStatus && (systemStatus.has_any_update || systemStatus.needs_restart) && (
             <button
               type="button"
@@ -3930,8 +4030,8 @@ export default function App() {
       <section className="content">
         <header>
           <div className="page-heading">
-            <small>工作区</small>
             <h1>{view}</h1>
+            <p>{VIEW_HINTS[view]}</p>
           </div>
           <div className="header-actions">
             <button className="secondary" onClick={() => void refresh()}>
@@ -3997,7 +4097,7 @@ export default function App() {
               <span className="exec-spinner" aria-hidden="true" />
               <div className="exec-banner-info">
                 <strong>
-                  {execStatus.runner_type === "task" ? "任务流水线执行中" : "脚本正在执行"}: {execStatus.target_name}
+                  {execStatus.assist ? "卡住了，等人处理" : execStatus.runner_type === "task" ? "正在跑任务" : "正在跑脚本"}: {execStatus.target_name}
                 </strong>
                 <span>
                   步骤 [{execStatus.current_step_index}/{execStatus.total_steps || 1}] · {execStatus.current_step_hint}
@@ -4036,171 +4136,36 @@ export default function App() {
           </div>
         )}
 
+        {execStatus.is_running && execStatus.quiet?.waiting && <QuietWaiting quiet={execStatus.quiet} />}
+
         {view === "概览" && (
           <div className="overview">
-            <section className="stat-grid">
-              <article>
-                <small>游戏档案</small>
-                <b>{games.length}</b>
-                <span>已配置的运行目标</span>
-              </article>
-              <article>
-                <small>功能脚本库</small>
-                <b>{scripts.length}</b>
-                <span>可复用的原子动作流</span>
-              </article>
-              <article>
-                <small>自动化任务</small>
-                <b>
-                  {tasks.filter((item) => item.enabled).length}
-                  <em> / {tasks.length}</em>
-                </b>
-                <span>启用 / 全部</span>
-              </article>
-              <article>
-                <small>运行中游戏</small>
-                <b>
-                  {gameProcesses.filter((item) => item.running).length}
-                  <em> / {gameProcesses.length || games.length}</em>
-                </b>
-                <span>后台进程可于进程页一键关闭</span>
-              </article>
-            </section>
-            {gameProcesses.some((item) => item.running) && (
-              <section className="running-games-strip">
-                <div className="running-games-strip-head">
-                  <strong>🟢 后台运行中的游戏进程</strong>
-                  <button type="button" className="link" onClick={() => switchView("进程")}>
-                    进入进程管理 →
-                  </button>
-                </div>
-                <div className="running-games-chips">
-                  {gameProcesses
-                    .filter((item) => item.running)
-                    .map((item) => (
-                      <div className="running-game-chip" key={item.game_id}>
-                        <div className="running-game-chip-info">
-                          <b>{item.name}</b>
-                          <small title={item.pids.join(", ")}>
-                            {item.process_name} ·{" "}
-                            {item.pids.length > 3
-                              ? `PID ${item.pids.slice(0, 3).join(", ")} 等 ${item.pids.length} 个`
-                              : `PID ${item.pids.join(", ") || "窗口活跃"}`}{" "}
-                            · {item.memory_mb} MB
-                            {item.on_virtual_display ? " · 🖥️ 虚拟屏中" : ""}
-                          </small>
-                        </div>
-                        <button
-                          type="button"
-                          className="secondary remove-btn"
-                          disabled={gameProcBusyId === item.game_id}
-                          onClick={() => void terminateGameProcess(item.game_id, item.name)}
-                        >
-                          {gameProcBusyId === item.game_id ? "关闭中..." : "🛑 关闭游戏"}
-                        </button>
-                      </div>
-                    ))}
-                </div>
-              </section>
-            )}
-            {staminaGames.length > 0 && (
-              <section className="stamina-overview-strip">
-                <div className="stamina-overview-head">
-                  <div>
-                    <strong>⚡ 智能体力监控与去向调度</strong>
-                    <small>
-                      {staminaSchedulerRunning ? " 🟢 后台定时器巡检中" : " ⚪ 后台定时待命"}
-                    </small>
-                  </div>
-                  <button
-                    type="button"
-                    className="link"
-                    onClick={() => {
-                      setGameSubTab("stamina");
-                      switchView("游戏");
-                    }}
-                  >
-                    在游戏配置中设定去向与回复定时 →
-                  </button>
-                </div>
-                <div className="stamina-overview-cards">
-                  {staminaGames.map((sg) => {
-                    const gameMeta = games.find((g) => g.id === sg.game_id);
-                    const pct = Math.min(100, Math.round((sg.estimated_stamina / Math.max(1, sg.max_stamina)) * 100));
-                    const tone = pct >= 90 ? "danger" : pct >= 75 ? "warn" : "ok";
-                    const curTarget = sg.target_options.find((t) => t.id === sg.selected_target_id) || sg.target_options[0];
-                    return (
-                      <article className="stamina-mini-card" key={sg.game_id}>
-                        <div className="stamina-mini-top">
-                          <div>
-                            <b>{gameMeta?.name || sg.game_id}</b>
-                            <span className="stamina-mini-name">{sg.stamina_name}</span>
-                          </div>
-                          <strong className={`stamina-ratio tone-${tone}`}>
-                            {sg.estimated_stamina} / {sg.max_stamina}
-                          </strong>
-                        </div>
-                        <div className="stamina-progress-track">
-                          <div className={`stamina-progress-fill tone-${tone}`} style={{ width: `${pct}%` }} />
-                        </div>
-                        <div className="stamina-mini-meta">
-                          <span>回满：{formatCountdownSeconds(sg.seconds_to_full)}{sg.seconds_to_full > 0 ? ` (${formatClockTimestamp(sg.full_at)})` : ""}</span>
-                          <span>
-                            {sg.schedule_enabled
-                              ? `定时已开 · ${
-                                  sg.schedule_mode === "daily_time"
-                                    ? `每日 ${sg.daily_time}`
-                                    : sg.schedule_mode === "stamina_threshold"
-                                      ? `满 ${sg.trigger_stamina} 触发 (${formatCountdownSeconds(sg.seconds_to_trigger)})`
-                                      : `满${sg.trigger_stamina}或${sg.daily_time} (${formatCountdownSeconds(sg.seconds_to_next_run)})`
-                                }`
-                              : "定时未启用"}
-                          </span>
-                        </div>
-                        <div className="stamina-mini-actions">
-                          <select
-                            aria-label="选择体力去向"
-                            value={curTarget?.id || ""}
-                            onChange={(e) =>
-                              void updateGameStamina(sg.game_id, { selected_target_id: e.target.value }, "已切换清体力去向")
-                            }
-                          >
-                            {sg.target_options.map((opt) => (
-                              <option key={opt.id} value={opt.id}>
-                                {opt.label}
-                              </option>
-                            ))}
-                          </select>
-                          <button
-                            type="button"
-                            className="secondary"
-                            disabled={staminaBusy}
-                            onClick={() => void runStaminaNow(sg.game_id)}
-                          >
-                            ⚡ 清体力
-                          </button>
-                          <button
-                            type="button"
-                            className="secondary"
-                            onClick={() => {
-                              const matched = games.find((g) => g.id === sg.game_id);
-                              if (matched) selectGame(matched);
-                              setStaminaSelectedGameId(sg.game_id);
-                              setGameSubTab("stamina");
-                              switchView("游戏");
-                            }}
-                          >
-                            去向/定时
-                          </button>
-                        </div>
-                      </article>
-                    );
-                  })}
-                </div>
-              </section>
-            )}
+            <Overview
+              loadState={loadState}
+              games={games}
+              tasks={tasks}
+              scripts={scripts}
+              links={links}
+              processes={gameProcesses}
+              stamina={staminaGames}
+              execStatus={execStatus}
+              busyGameId={gameProcBusyId}
+              staminaBusy={staminaBusy}
+              onReload={() => void refresh()}
+              onOpen={switchView}
+              onOpenGame={openGame}
+              onOpenRuns={(gameId, runId = "") => {
+                setRunsFocus({ gameId, runId });
+                switchView("运行记录");
+              }}
+              onRun={(kind, id, name, askOptions) => void askAndRun(kind, id, name, askOptions)}
+              onLaunch={(gameId, name) => void launchGameById(gameId, name)}
+              onTerminate={(gameId, name) => void terminateGameProcess(gameId, name)}
+              onStaminaTarget={(gameId, targetId) => void updateGameStamina(gameId, { selected_target_id: targetId }, "已切换清体力去向")}
+              onClearStamina={(gameId) => void runStaminaNow(gameId)}
+            />
             <section className="quick quick-row">
-              <h2>快速操作</h2>
+              <h2>画面工具</h2>
               <button onClick={() => switchView("预览")}>看实时画面</button>
               <button className="secondary" onClick={() => switchView("进程")}>
                 选择捕获窗口
@@ -4225,6 +4190,17 @@ export default function App() {
               <p>{note}</p>
             </section>
           </div>
+        )}
+
+        {view === "运行记录" && (
+          <RunsView
+            games={games}
+            execStatus={execStatus}
+            focus={runsFocus}
+            onFocus={setRunsFocus}
+            onOpenScript={jumpToScript}
+            onOpenLogs={() => switchView("日志")}
+          />
         )}
 
         {view === "预览" && (
@@ -4317,7 +4293,7 @@ export default function App() {
                     if (game.id) void loadAssets(game.id);
                   }}
                 >
-                  🖼️ 素材与人物识别
+                  🖼️ 画面与素材（给脚本认路）
                   {assetGameId === game.id && <span className="subtab-count">{assets.length}</span>}
                 </button>
               </div>
@@ -5885,15 +5861,22 @@ export default function App() {
               </section>
             )}
             {game.id && !isCreatingGame && gameSubTab === "assets" && (
+              <>
+              <ScreenRules
+                gameName={game.name || game.id}
+                screens={screens[game.id]}
+                links={links}
+                scriptNames={scriptNames}
+                onOpenScript={jumpToScript}
+              />
               <section className="tool-card asset-library">
                 <div className="asset-library-heading">
                   <div>
-                    <small>MATERIAL LIBRARY &amp; CHARACTER ASSETS</small>
-                    <h2>🖼️ {game.name || game.id} · 图像素材与人物识别库</h2>
+                    <h2>🖼️ {game.name || game.id} · 图片素材</h2>
                   </div>
                   <span>{assets.length} 个素材 · {characters.length} 位人物</span>
                 </div>
-                <p>从当前游戏工作区读取素材。支持归类整理为界面图标（ui）、人物识别图（character / avatar / portrait）与 HUD 状态图标（hud），脚本与配队通过 asset:// 引用。</p>
+                <p>脚本拿这些小图在画面里找位置，找到了才点。每张图下面写着谁在用，删除前先看一眼。</p>
                 <div className="asset-category-tabs">
                   {[
                     { id: "all", label: `全部 (${assets.length})` },
@@ -6054,6 +6037,15 @@ export default function App() {
                             </span>
                             {asset.character_name && <span className="asset-char-pill">{asset.character_name}</span>}
                           </div>
+                          <AssetUsage
+                            asset={asset}
+                            links={links}
+                            combatUsers={combatProfiles
+                              .filter((profile) => JSON.stringify(profile).includes(asset.path) || profile.squad.some((slot) => slot.asset_id && slot.asset_id === asset.id))
+                              .map((profile) => profile.name)}
+                            focused={focusedAsset === asset.path}
+                            onOpenScript={jumpToScript}
+                          />
                         </div>
                         <div className="asset-card-btns">
                           <button type="button" className="secondary asset-org-btn" onClick={() => setEditingAsset({ ...asset })}>归类</button>
@@ -6064,6 +6056,7 @@ export default function App() {
                   })()}
                 </div>
               </section>
+              </>
             )}
             </div>
           </div>
@@ -6086,42 +6079,18 @@ export default function App() {
                   </small>
                 </button>
               )}
-              {scripts.map((item) => (
-                <div
-                  key={item.id}
-                  className={`list-item-wrapper ${script.id === item.id && !isCreatingScript ? "selected" : ""}`}
-                >
-                  <button
-                    type="button"
-                    className="list-item-main"
-                    onClick={() => selectScript(item)}
-                  >
-                    <b>
-                      {item.enabled ? "● " : "○ "}
-                      {item.name}
-                    </b>
-                    <small>
-                      {item.scope === "global" ? "通用脚本" : games.find((g) => g.id === item.game_id)?.name || item.game_id} · {item.steps.length} 个动作
-                    </small>
-                  </button>
-                  <button
-                    type="button"
-                    className="list-item-copy-btn"
-                    title="复制此脚本为草稿"
-                    onClick={(e) => {
-                      e.stopPropagation();
-                      copyScriptAsDraft(item);
-                    }}
-                  >
-                    📋
-                  </button>
-                </div>
-              ))}
+              <ScriptList
+                games={games}
+                scripts={scripts}
+                links={links}
+                selectedId={isCreatingScript ? "" : script.id}
+                onSelect={selectScript}
+                onCopy={copyScriptAsDraft}
+              />
             </section>
             <form className="editor" onSubmit={saveScript}>
               <div className="editor-title">
                 <div>
-                  <small>SCRIPT FLOW</small>
                   <h2>{script.name || "新建脚本"}</h2>
                 </div>
                 <div className="editor-title-actions">
@@ -6134,6 +6103,15 @@ export default function App() {
                           onClick={() => void runSingleScript(script.id, script.name || script.id)}
                         >
                           ▶ 执行此脚本
+                        </button>
+                      )}
+                      {script.steps.length > 0 && (
+                        <button
+                          type="button"
+                          className="secondary"
+                          onClick={() => void askAndRun("scripts", script.id, script.name || script.id, true)}
+                        >
+                          运行选项…
                         </button>
                       )}
                       <button
@@ -6206,9 +6184,21 @@ export default function App() {
                   onChange={(e) =>
                     setScript({ ...script, description: e.target.value })
                   }
-                  placeholder="描述此脚本负责的独立自动化原子行为..."
+                  placeholder="这个脚本做什么，从哪个画面开始、到哪个画面结束"
                 />
               </label>
+              {!isCreatingScript && (
+                <ScriptRelations
+                  scriptId={script.id}
+                  gameId={script.game_id}
+                  links={links}
+                  assets={assets}
+                  screens={screens}
+                  onOpenTask={jumpToTask}
+                  onOpenScript={jumpToScript}
+                  onOpenAsset={(path) => openAsset(script.game_id || games[0]?.id || "", path)}
+                />
+              )}
               <div className="script-params">
                 <div className="script-params-head">
                   <div>
@@ -6286,7 +6276,6 @@ export default function App() {
               <div className="steps">
                 <div className="steps-toolbar">
                   <div className="steps-heading">
-                    <small>FLOW BUILDER</small>
                     <div>
                       <h3>执行步骤</h3>
                       <span>{script.steps.length} 个动作</span>
@@ -6822,12 +6811,14 @@ export default function App() {
                                           <option value="continue">⏩ 正常继续 (执行分支或继续下一步)</option>
                                           <option value="skip_script">⏭️ 跳过本脚本 (提前结束本脚本，继续后续脚本)</option>
                                           <option value="abort">🛑 中断任务并报错</option>
+                                          <option value="ask_agent">🙋 先求助 (停在原地等人处理，超时后中断)</option>
                                         </>
                                       ) : (
                                         <>
                                           <option value="abort">🛑 中断任务并报错 (默认)</option>
                                           <option value="skip">⏭️ 跳过此动作 (继续执行下一步)</option>
                                           <option value="skip_script">⏩ 跳过本脚本 (提前结束本脚本，继续后续脚本)</option>
+                                          <option value="ask_agent">🙋 先求助 (停在原地等人处理，超时后中断)</option>
                                         </>
                                       )}
                                     </select>
@@ -7281,42 +7272,17 @@ export default function App() {
                   </small>
                 </button>
               )}
-              {tasks.map((item) => (
-                <div
-                  key={item.id}
-                  className={`list-item-wrapper ${task.id === item.id && !isCreatingTask ? "selected" : ""}`}
-                >
-                  <button
-                    type="button"
-                    className="list-item-main"
-                    onClick={() => selectTask(item)}
-                  >
-                    <b>
-                      {item.enabled ? "● " : "○ "}
-                      {item.name}
-                    </b>
-                    <small>
-                      {item.scope === "global" ? "通用任务" : games.find((g) => g.id === item.game_id)?.name || item.game_id} · {item.scripts.length} 个脚本
-                    </small>
-                  </button>
-                  <button
-                    type="button"
-                    className="list-item-copy-btn"
-                    title="复制此任务为草稿"
-                    onClick={(e) => {
-                      e.stopPropagation();
-                      copyTaskAsDraft(item);
-                    }}
-                  >
-                    📋
-                  </button>
-                </div>
-              ))}
+              <TaskList
+                games={games}
+                tasks={tasks}
+                selectedId={isCreatingTask ? "" : task.id}
+                onSelect={selectTask}
+                onCopy={copyTaskAsDraft}
+              />
             </section>
             <form className="editor" onSubmit={saveTask}>
               <div className="editor-title">
                 <div>
-                  <small>TASK PIPELINE</small>
                   <h2>{task.name || "新建任务"}</h2>
                 </div>
                 <div className="editor-title-actions">
@@ -7392,18 +7358,17 @@ export default function App() {
                   onChange={(e) =>
                     setTask({ ...task, description: e.target.value })
                   }
-                  placeholder="描述此任务聚合的业务流程与执行目标..."
+                  placeholder="这个任务从头到尾做什么"
                 />
               </label>
 
               <div className="pipeline-builder">
                 <div className="pipeline-toolbar">
                   <div className="pipeline-heading">
-                    <small>PIPELINE COMPOSITION</small>
                     <div>
-                      <h3>脚本流水线</h3>
+                      <h3>按顺序跑这些脚本</h3>
                       <span>
-                        已启用 {enabledPipelineCount} / {task.scripts.length} 个脚本 · 共 {totalTaskActions} 个原子动作
+                        已启用 {enabledPipelineCount} / {task.scripts.length} 个脚本 · 共 {totalTaskActions} 个步骤
                       </span>
                     </div>
                   </div>
@@ -7414,30 +7379,48 @@ export default function App() {
                         className="pipeline-run-all-btn"
                         onClick={() => void runTaskPipeline(task.id, task.name || task.id)}
                       >
-                        ▶ 运行整条流水线
+                        ▶ 运行任务
+                      </button>
+                    )}
+                    {task.id && task.scripts.length > 0 && (
+                      <button
+                        type="button"
+                        className="secondary"
+                        onClick={() => void askAndRun("tasks", task.id, task.name || task.id, true)}
+                      >
+                        运行选项…
                       </button>
                     )}
                     <div className="pipeline-add">
                       <select
-                        aria-label="选择要加入流水线的脚本"
+                        aria-label="选择要加入任务的脚本"
                         value={pipelineScriptToAdd}
                         onChange={(e) => setPipelineScriptToAdd(e.target.value)}
                       >
                         <option value="">选择要追加的脚本…</option>
-                        {scripts
-                          .filter((s) => task.scope === "global" || s.scope === "global" || s.game_id === task.game_id)
-                          .map((s) => (
-                            <option key={s.id} value={s.id}>
-                              {s.name} ({s.steps.length} 动作)
-                            </option>
-                          ))}
+                        {SCRIPT_GROUPS.map((group) => {
+                          const options = scripts.filter(
+                            (s) =>
+                              (task.scope === "global" || s.scope === "global" || s.game_id === task.game_id) &&
+                              scriptGroup(links.scripts.get(s.id)) === group.id
+                          );
+                          return options.length ? (
+                            <optgroup label={`${group.label}（${group.hint}）`} key={group.id}>
+                              {options.map((s) => (
+                                <option key={s.id} value={s.id}>
+                                  {s.name}（{s.steps.length} 步）
+                                </option>
+                              ))}
+                            </optgroup>
+                          ) : null;
+                        })}
                       </select>
                       <button
                         type="button"
                         disabled={!pipelineScriptToAdd}
                         onClick={() => addScriptToPipeline(pipelineScriptToAdd)}
                       >
-                        + 加入流水线
+                        + 加入任务
                       </button>
                     </div>
                   </div>
@@ -7451,7 +7434,7 @@ export default function App() {
                       return (
                         <div className={`pipeline-step-card ${!item.enabled ? "disabled" : ""}`} key={`${item.script_id}-${index}`}>
                           <div className="pipeline-step-order">
-                            <span>STEP</span>
+                            <span>顺序</span>
                             <b>{String(index + 1).padStart(2, "0")}</b>
                           </div>
                           <div className="pipeline-step-body">
@@ -7469,7 +7452,7 @@ export default function App() {
                             </div>
                             <p>{matched?.description || "暂无描述"}</p>
                             <div className="pipeline-step-meta">
-                              <span>包含 <b>{matched?.steps.length ?? 0}</b> 个原子动作</span>
+                              <span>包含 <b>{matched?.steps.length ?? 0}</b> 个步骤</span>
                               {matched && (
                                 <button
                                   type="button"
@@ -7482,7 +7465,7 @@ export default function App() {
                             </div>
                           </div>
                           <div className="pipeline-step-ctrls">
-                            <label className="pipeline-step-toggle" title={item.enabled ? "点击在流水线中跳过此脚本" : "点击在流水线中启用此脚本"}>
+                            <label className="pipeline-step-toggle" title={item.enabled ? "运行任务时跳过这个脚本" : "运行任务时带上这个脚本"}>
                               <input
                                 type="checkbox"
                                 checked={item.enabled}
@@ -7520,7 +7503,7 @@ export default function App() {
                             <button
                               type="button"
                               className="step-delete"
-                              title="从流水线中移除"
+                              title="从任务里移除"
                               onClick={() => removePipelineScript(index)}
                             >
                               移除
@@ -7531,8 +7514,8 @@ export default function App() {
                     })
                   ) : (
                     <div className="pipeline-empty">
-                      <b>当前任务流水线尚未添加脚本</b>
-                      <span>从上方选择已创建的功能脚本（如「启动程序」、「识图签到」、「关闭程序」），点击“加入流水线”进行顺序编排。</span>
+                      <b>这个任务里还没有脚本</b>
+                      <span>从上面选一个脚本加进来，会从上到下依次运行。</span>
                     </div>
                   )}
                 </div>
@@ -7540,7 +7523,7 @@ export default function App() {
 
               <footer>
                 <span>{note}</span>
-                <button type="submit">保存任务流水线</button>
+                <button type="submit">保存任务</button>
               </footer>
             </form>
           </div>
@@ -7714,6 +7697,11 @@ export default function App() {
 
         {view === "设置" && (
           <div className="tools">
+            <QuietSettingsCard
+              onSaved={(settings) =>
+                setExecStatus((old) => ({ ...old, quiet: { ...(old.quiet ?? { waiting: false }), enabled: settings.enabled } }))
+              }
+            />
             <section className="tool-card system-update-card">
               <div className="asset-library-heading">
                 <div>
@@ -8602,63 +8590,15 @@ export default function App() {
           </div>
         )}
         {runRequest && (
-        <div className="test-modal-backdrop" role="presentation" onMouseDown={(e) => { if (e.target === e.currentTarget) setRunRequest(null); }}>
-          <section className="test-modal run-params-modal" role="dialog" aria-modal="true" aria-label={`运行 ${runRequest.name}`}>
-            <header className="test-modal-header">
-              <div>
-                <small>只对这一次运行有效</small>
-                <h2>运行「{runRequest.name}」</h2>
-              </div>
-            </header>
-            <form
-              onSubmit={(e) => {
-                e.preventDefault();
-                void startRunnable(runRequest.kind, runRequest.id, runRequest.name, runRequest.values);
-              }}
-            >
-              <div className="run-params-fields">
-                {runRequest.params.map((param) => {
-                  const options: [string, string][] =
-                    param.type === "boolean" ? [["true", "是"], ["false", "否"]] : paramChoices(param.choices);
-                  const value = runRequest.values[param.name] ?? "";
-                  const fallback = param.default === undefined ? "不指定" : `默认 ${param.default}`;
-                  const change = (next: string) =>
-                    setRunRequest({ ...runRequest, values: { ...runRequest.values, [param.name]: next } });
-                  return (
-                    <label key={param.name}>
-                      {param.description || param.name}
-                      {options.length ? (
-                        <select value={value} onChange={(e) => change(e.target.value)}>
-                          <option value="">{fallback}</option>
-                          {options.map(([id, text]) => (
-                            <option key={id} value={id}>
-                              {text}
-                            </option>
-                          ))}
-                        </select>
-                      ) : (
-                        <input
-                          type={param.type === "text" ? "text" : "number"}
-                          step={param.type === "number" ? "any" : undefined}
-                          min={param.min}
-                          max={param.max}
-                          value={value}
-                          onChange={(e) => change(e.target.value)}
-                          placeholder={fallback}
-                        />
-                      )}
-                    </label>
-                  );
-                })}
-              </div>
-              <footer className="test-modal-footer">
-                <button type="button" className="secondary" onClick={() => setRunRequest(null)}>取消</button>
-                <button type="submit" className="primary">开始运行</button>
-              </footer>
-            </form>
-          </section>
-        </div>
-      )}
+          <RunDialog
+            key={`${runRequest.kind}-${runRequest.id}`}
+            request={runRequest}
+            assistReady={execStatus.assist !== undefined}
+            quietEnabled={execStatus.quiet ? execStatus.quiet.enabled : null}
+            onStart={(values, options) => void startRunnable(runRequest.kind, runRequest.id, runRequest.name, values, options)}
+            onCancel={() => setRunRequest(null)}
+          />
+        )}
       {showErrorModal && (
           <div className="error-modal-backdrop" role="presentation" onMouseDown={(e) => { if (e.target === e.currentTarget) setShowErrorModal(false); }}>
             <section className="error-modal" role="dialog" aria-modal="true">
@@ -9101,6 +9041,15 @@ export default function App() {
             </div>
           )}
         </aside>
+      )}
+      {execStatus.assist && (
+        <AssistCard
+          key={execStatus.assist.id}
+          assist={execStatus.assist}
+          runName={execStatus.target_name}
+          onEnlarge={setPreviewingImage}
+          onWatch={() => switchView("预览")}
+        />
       )}
       {/* 全局浮动轻量 Toast 通知气泡 */}
       <div className="toast-container" aria-live="polite" aria-atomic="true">

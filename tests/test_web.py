@@ -463,6 +463,14 @@ def test_list_game_processes_and_terminate(tmp_path, monkeypatch) -> None:
         assert starrail_item["captured"] is True
         assert starrail_item["on_virtual_display"] is True
         assert starrail_item["virtual_device"] == "\\\\.\\DISPLAY16"
+        assert starrail_item["installed"] is None
+
+        exe = tmp_path / "StarRail.exe"
+        registry.upsert_game(GameProfile("starrail", "星铁", process_name="starrail.exe", launch_path=str(exe), launcher_process="Launcher.exe"))
+        installed = lambda: next(i for i in client.get("/api/games/processes").json()["processes"] if i["game_id"] == "starrail")["installed"]
+        assert installed() is False
+        exe.write_bytes(b"")
+        assert installed() is True
 
         term_res = client.post("/api/games/starrail/terminate", json={"force": True, "tree": True})
         assert term_res.status_code == 200
@@ -623,5 +631,28 @@ def test_launch_button_runs_the_launch_script_and_old_pages_do_not_clear_it(tmp_
         assert saved.json()["game"]["launch_script"] == "open_demo"
         cleared = client.put("/api/games", json={"id": "demo", "name": "Demo 2", "process_name": "demo.exe", "launch_script": ""})
         assert cleared.json()["game"]["launch_script"] == ""
+    finally:
+        web_app.profile_registry = original
+
+
+def test_game_screens_lists_rules_and_reports_a_broken_file(tmp_path) -> None:
+    original = web_app.profile_registry
+    registry = ProfileRegistry(tmp_path / "games.json", tmp_path / "tasks.json", tmp_path / "scripts.json")
+    web_app.profile_registry = registry
+    try:
+        registry.ensure_defaults()
+        game_id = registry.games()[0].id
+        url = f"/api/games/{game_id}/screens"
+        assert client.get(url).json() == {"screens": []}
+
+        path = registry.paths.workspace_dir / "games" / game_id / "screens.json"
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text('{"screens": [{"id": "menu", "name": "主菜单", "all": [["通行证", "0 0 1 1"], "寻访"], "leave": ["sleep"]}]}', encoding="utf-8")
+        rule = client.get(url).json()["screens"][0]
+        assert (rule["name"], rule["kind"], rule["texts"], rule["leave"]) == ("主菜单", "page", ["通行证", "寻访"], ["sleep"])
+
+        path.write_text('{"screens": [{"id": "menu"}]}', encoding="utf-8")
+        assert client.get(url).status_code == 422
+        assert client.get("/api/games/nope/screens").status_code == 404
     finally:
         web_app.profile_registry = original
