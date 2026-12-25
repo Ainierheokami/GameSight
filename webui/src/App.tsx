@@ -21,8 +21,8 @@ import { AssetUsage, ScreenRules, ScriptList, ScriptRelations, TaskList } from "
 import RunDialog, { type RunOptions, type RunRequest } from "./RunDialog";
 import RunsView, { type RunsFocus } from "./RunsView";
 import { HttpError, request, sendJson } from "./http";
-import { SCRIPT_GROUPS, buildLinks, scriptGroup, type ScreenRule } from "./relations";
-import { parseQuietInfo, type QuietStatus } from "./quiet";
+import { SCRIPT_GROUPS, buildLinks, scriptGroup, type ScreenRule } from "./relationGraph";
+import { parseQuietInfo, type QuietStatus } from "./quietState";
 import { useScreens } from "./useScreens";
 
 type Health = { status: string; version: string };

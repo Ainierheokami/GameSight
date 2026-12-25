@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { buildLinks, commonRunnables, groupByGame, scriptGroup } from "../src/relations.ts";
+import { buildLinks, commonRunnables, groupByGame, scriptGroup } from "../src/relationGraph.ts";
 
 const games = [{ id: "g", name: "游戏", launch_script: "launch" }];
 const script = (id, steps = [], extra = {}) => ({ id, name: id, game_id: "g", scope: "game", steps, ...extra });

@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
 import { loadFailure, request, type Loaded } from "./http";
-import type { ScreenRule } from "./relations";
+import type { ScreenRule } from "./relationGraph";
 
 export type ScreensByGame = Record<string, Loaded<ScreenRule[]>>;
 

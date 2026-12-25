@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import type { Loaded } from "./http";
-import { SCRIPT_GROUPS, groupByGame, scriptGroup, type LinkedGame, type Links, type ScreenRule } from "./relations";
+import { SCRIPT_GROUPS, groupByGame, scriptGroup, type LinkedGame, type Links, type ScreenRule } from "./relationGraph";
 import type { ScreensByGame } from "./useScreens";
 import "./Relations.css";
 
