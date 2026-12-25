@@ -335,7 +335,7 @@ def _trigger_stamina_execution(
     profile_registry.ensure_defaults()
     game = next((g for g in profile_registry.games() if g.id == cfg.game_id), None)
     target = cfg.current_target(target_id)
-    if problem := script_runner.quiet_problem(options.quiet if options else None):
+    if problem := script_runner.quiet_problem(options.quiet if options else None, wake=True):
         log_service.warn("SYSTEM", problem)
         return False, problem
     if cfg.use_virtual_display:
@@ -1329,7 +1329,7 @@ class RunRequest(RunStartOptions):
 
 
 def _require_quiet_display(quiet: bool | None = None) -> None:
-    if problem := script_runner.quiet_problem(quiet):
+    if problem := script_runner.quiet_problem(quiet, wake=True):
         raise HTTPException(409, problem)
 
 

@@ -22,6 +22,7 @@ _CONFIRM_SECONDS = 5.0  # 先给 Windows 自己拉起来的时间
 _DELAYS = (0.0, 20.0, 60.0)  # 第几次重启前，离上一次至少隔多久；次数用完就不再试
 _WINDOW_SECONDS = 1800.0
 _HEALTHY_LOOKS = 3
+_WAKE_SECONDS = 10.0
 NO_RIGHTS = "驱动崩溃后要管理员权限才能重启它，GameSight 现在没有这个权限；可以在网页上点「重启虚拟屏驱动」"
 
 
@@ -124,6 +125,19 @@ class DeviceReset:
         except (OSError, subprocess.SubprocessError) as error:
             return f"重启虚拟屏驱动没成功：{error}"
         return "正在重启虚拟屏驱动"
+
+    def wake(self, ready: Callable[[], bool], *, sleep: Callable[[float], None] = time.sleep) -> str:
+        """要用虚拟屏了，驱动却早就崩在那里：重启它，等它能用。能用返回空，否则返回原因。"""
+
+        if not any(device.problem == CRASHED for device in self._find()):
+            return "虚拟屏驱动没有在运行"
+        reason = self.step(_CONFIRM_SECONDS)
+        until = self._clock() + _WAKE_SECONDS
+        while self._clock() < until:
+            if ready():
+                return ""
+            sleep(0.5)
+        return reason
 
     def healthy(self) -> bool:
         """连着几次看都正常才算恢复：刚重启完可能马上又崩。"""

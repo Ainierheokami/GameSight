@@ -792,7 +792,7 @@ def test_api_settings_and_refusal(tmp_path, monkeypatch) -> None:
     script = ScriptProfile("s", "", "S", steps=("sleep(seconds=0)",))
     monkeypatch.setattr(web_app, "profile_registry", SimpleNamespace(ensure_defaults=lambda: None, scripts=lambda: [script]))
     monkeypatch.setattr(web_app, "_checked_params", lambda _ids, given: given)
-    monkeypatch.setattr(web_app.script_runner, "quiet_problem", lambda quiet=None: "" if quiet is False else "没有虚拟屏")
+    monkeypatch.setattr(web_app.script_runner, "quiet_problem", lambda quiet=None, **_: "" if quiet is False else "没有虚拟屏")
     monkeypatch.setattr(web_app.script_runner, "run_script", lambda _script, **options: ran.append(options))
     refused = client.post("/api/scripts/s/run")
     assert refused.status_code == 409 and refused.json()["detail"] == "没有虚拟屏"

@@ -946,9 +946,9 @@ class ScriptRunner(RecoverMixin, ScreenNavMixin, RunSupportMixin):
         """现在是不是安静模式：只在发键鼠时借一下焦点，窗口只放虚拟屏。"""
         return self._quiet_mode is not None and self._quiet_mode.active
 
-    def quiet_problem(self, quiet: bool | None = None) -> str:
+    def quiet_problem(self, quiet: bool | None = None, *, wake: bool = False) -> str:
         """安静模式下没有虚拟屏可用时的说明；能启动就返回空。启动前先问，好马上告诉调用方。"""
-        return self._quiet_mode.problem(quiet) if self._quiet_mode is not None else ""
+        return self._quiet_mode.problem(quiet, wake=wake) if self._quiet_mode is not None else ""
 
     def quiet_waited_seconds(self) -> float:
         """这次运行为了等用户停手，累计等了多少秒。"""
@@ -1161,7 +1161,7 @@ class ScriptRunner(RecoverMixin, ScreenNavMixin, RunSupportMixin):
         """开始一次运行；返回不能启动的原因。"""
         if self._quiet_mode is None:
             return ""
-        problem = self._quiet_mode.problem(quiet)
+        problem = self._quiet_mode.problem(quiet, wake=True)
         if not problem:
             self._quiet_mode.begin(quiet)
         return problem

@@ -346,6 +346,24 @@ def test_only_a_confirmed_crash_restarts_the_device_and_only_a_few_times() -> No
     assert [reset.healthy() for _ in range(3)] == [False, False, True]
 
 
+def test_a_driver_found_crashed_at_start_is_restarted_first() -> None:
+    clock, device, restarts = [0.0], [VddDevice("X", CRASHED)], []
+
+    def restart(item) -> None:
+        restarts.append(item.instance_id)
+        device[0] = VddDevice("X", 0)
+
+    def later(seconds: float) -> None:
+        clock[0] += seconds
+
+    reset = DeviceReset(find=lambda: device, restart=restart, elevated=lambda: True, clock=lambda: clock[0])
+    assert reset.wake(lambda: not device[0].problem, sleep=later) == "" and restarts == ["X"]
+    assert reset.wake(lambda: False, sleep=later) and restarts == ["X"]  # 没崩溃就不重启
+    device[0] = VddDevice("X", CRASHED)
+    denied = DeviceReset(find=lambda: device, restart=restarts.append, elevated=lambda: False, clock=lambda: clock[0])
+    assert denied.wake(lambda: False, sleep=later) == NO_RIGHTS and restarts == ["X"]
+
+
 def test_no_rights_or_no_certainty_means_no_restart() -> None:
     restarts = []
     find = [[VddDevice("X", CRASHED)], [VddDevice("X", CRASHED), VddDevice("Y", CRASHED)], []]

@@ -23,7 +23,7 @@ from gamesight.input.quiet import (
 
 NO_DISPLAY = (
     "安静模式要把游戏放在虚拟屏上，但现在没有可用的虚拟屏，所以没有启动。"
-    "请在 WebUI 安装虚拟显示器驱动；要直接在主屏上跑，就在这次启动时关掉安静模式。"
+    "请让用户在 WebUI 检查或安装虚拟显示器驱动；要不要改成在主屏上跑只能由用户决定，不要自己关掉安静模式。"
 )
 # 游戏刚开时窗口会重建、自己跳回主屏，这段时间盯得紧一些
 _STARTUP_SECONDS = 60.0
@@ -43,6 +43,16 @@ def display_problem() -> str:
     if game_monitors() or find_parsec_vdd_device_paths():
         return ""
     return NO_DISPLAY
+
+
+def wake_display() -> str:
+    """要启动了：没有虚拟屏时，如果是驱动崩在那里就先重启它。能用返回空。"""
+    from gamesight.vdd import find_parsec_vdd_device_paths, parsec_vdd_manager
+
+    if not display_problem():
+        return ""
+    reason = parsec_vdd_manager.device_reset.wake(lambda: bool(find_parsec_vdd_device_paths()))
+    return f"{NO_DISPLAY}（{reason}）" if reason else ""
 
 
 def game_monitors() -> list[Any]:
@@ -218,9 +228,11 @@ class QuietMode:
     def choose(self, quiet: bool | None) -> bool:
         return self.settings.enabled if quiet is None else bool(quiet)
 
-    def problem(self, quiet: bool | None = None) -> str:
-        """这次启动会不会因为没有虚拟屏被拒绝；不会就返回空。"""
-        return display_problem() if self.choose(quiet) else ""
+    def problem(self, quiet: bool | None = None, *, wake: bool = False) -> str:
+        """这次启动会不会因为没有虚拟屏被拒绝；不会就返回空。wake：真的要启动，驱动崩了先救。"""
+        if not self.choose(quiet) or not (problem := display_problem()):
+            return ""
+        return wake_display() if wake else problem
 
     def serve(self, game: Any | None) -> None:
         if name := str(getattr(game, "id", "") or ""):
