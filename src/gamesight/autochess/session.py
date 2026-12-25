@@ -39,6 +39,7 @@ _MAX_VISITS = 4
 _MAX_FAILURES = 4
 _MAX_RELOOKS = 12
 _MAX_ORBS = 14
+_MAX_DIFFICULTY_STEPS = 60
 _AREA_NAMES = {"front": "前台", "back": "后台", "bench": "备战席"}
 
 
@@ -78,8 +79,8 @@ class Options:
     runs: int = 1
     max_rounds: int = 0
     max_minutes: float = 0.0
-    difficulty: str = ""
-    mode: str = ""
+    difficulty: int = 0  # 敌人难度最高多少；0 表示打已解锁的最高难度
+    mode: str = ""  # standard 才打会影响职级的标准模式，其余都只打超频
     choices: str = "auto"  # auto 本地规则；agent 先问 agent
     skip_if_full: bool = True
 
@@ -203,6 +204,7 @@ class ChessSession:
         unknown_since: float | None = None
         came_from = ""
         self._stage, self._last_hp, self._lost = None, None, False
+        self._chose_difficulty = False
         self._board.clear()
         while True:
             self._pause(0.0)
@@ -270,7 +272,9 @@ class ChessSession:
         elif screen == "lobby":
             if self._lobby(look):
                 return False
-        elif screen == "lobby_mode":
+        elif screen == "modes":
+            self._pick_mode(look)
+        elif screen == "difficulty":
             self._start_game(look)
         elif rule.leave:
             self.device.steps(rule.leave)
@@ -718,37 +722,96 @@ class ChessSession:
 
     # ---- 局外 ----
 
-    def _lobby(self, look: Look) -> bool:
-        """选模式或接着打；本周期积分已满、不用再打时返回 True。"""
+    @property
+    def _standard(self) -> bool:
+        """标准模式会升降职级，只有用户明确要求才打。"""
 
-        if self._press("resume", look, "接着上次没打完的对局"):
+        return self.options.mode == "standard"
+
+    def _resume(self, look: Look) -> bool:
+        """接着没打完的对局。看不出是哪个模式时不替用户接，免得动到职级。"""
+
+        if self.see.find_button(look, "resume") is None:
+            return False
+        if not self._standard and not any("超频" in line.text for line in look.lines):
+            raise ChessStuck(
+                "有一局没打完，看不出是不是超频博弈，没有接着打（标准博弈会影响职级）。"
+                "请自己点进对局再启动，或用 mode=standard 明确允许",
+                expected=True,
+            )
+        return self._press("resume", look, "接着上次没打完的对局")
+
+    def _lobby(self, look: Look) -> bool:
+        """主界面：接着打或去选模式；本周期积分已满、不用再打时返回 True。"""
+
+        if self._resume(look):
             return False
         if self.see.item("regions", "points").get("calibrated"):
-            points = self.see.read_region(look.frame, "points").value
+            points = self._number("points", look.frame)
             if isinstance(points, tuple) and len(points) == 2:
                 self.summary.points = points[0]
                 if self.options.skip_if_full and points[0] >= points[1]:
                     self.summary.note = f"本周期积分已满（{points[0]}/{points[1]}），不用再打"
                     log_service.info("SCRIPT", f"♟️ {self.summary.note}")
                     return True
-        # 快速模式没解锁时点了没反应，下一次换标准模式
-        order = {"standard": ["standard"], "overclock": ["overclock"]}.get(self.options.mode, ["overclock", "standard"])
-        tried = min(max(0, self._visits["lobby"] - 1), len(order) - 1)
-        if not self._press(order[tried], look, "选择模式"):
-            raise ValueError("没找到模式入口")
+        if not self._press("begin", look, "去选模式"):
+            raise ValueError("没找到开始的按钮")
         return False
 
-    def _start_game(self, look: Look) -> None:
-        if self._press("resume", look, "接着上次没打完的对局"):
+    def _pick_mode(self, look: Look) -> None:
+        """只进要打的那个模式；进不去就停下，绝不换成另一个。"""
+
+        if self._resume(look):
             return
-        if self.options.difficulty and not self._chose_difficulty:
-            hits = find_in_lines(look.lines, self.options.difficulty)
-            if not hits:
-                raise ValueError(f"画面上没有要选的难度「{self.options.difficulty}」")
-            self.device.click(*hits[0].center, f"选难度 {self.options.difficulty}")
+        mode, name = ("standard", "标准博弈") if self._standard else ("overclock", "超频博弈")
+        if self._press(f"enter_{mode}", look, f"进入{name}"):
+            return
+        if self._visits["modes"] > 2 or not self._press(f"pick_{mode}", look, f"选{name}"):
+            raise ChessStuck(f"进不了{name}，没有开始，也没有改打别的模式", expected=True)
+
+    def _start_game(self, look: Look) -> None:
+        if not self._standard and "超频" not in self._badge(look.frame):
+            raise ChessStuck("开始前没有看到「超频博弈」的标记，没有开始（标准博弈会影响职级）", expected=True)
+        if not self._chose_difficulty:
+            self._set_difficulty(look)
             self._chose_difficulty = True
-        elif not self._press("start", look, "开始对局"):
+            look = self._look()
+            if look.screen_id != "difficulty":
+                raise LookAgain("选难度时换了画面")
+        if not self._press("start", look, "开始对局"):
             raise ValueError("没找到开始对局的按钮")
+
+    def _badge(self, frame: np.ndarray) -> str:
+        self.see.require("regions", "mode_badge")
+        return self.see.read_region(frame, "mode_badge").text
+
+    def _set_difficulty(self, look: Look) -> None:
+        """超频默认打已解锁的最高难度；写了 difficulty 就往下选到不超过它。标准模式的难度由职级定，不动。"""
+
+        if self._standard:
+            return
+        if self._press("highest", look, "选最高难度"):
+            self._pause(float(self.timing["settle_seconds"]))
+        level = self._number("enemy_difficulty", self.device.frame())
+        wanted = self.options.difficulty
+        for _ in range(_MAX_DIFFICULTY_STEPS):
+            if not wanted or level <= wanted:
+                break
+            lower = self._lower_difficulty(level)
+            if lower is None:
+                break
+            level = lower
+        if wanted and level > wanted:
+            raise ChessStuck(f"敌人难度降不到 {wanted}，现在是 {level}，没有开始", expected=True)
+        log_service.info("SCRIPT", f"♟️ 敌人难度 {level}")
+        self.device.metric("chess_difficulty", "敌人难度", level)
+
+    def _lower_difficulty(self, level: int) -> int | None:
+        x, y = (float(value) for value in self.see.require("points", "easier")["at"].split())
+        height, width = self.device.frame().shape[:2]
+        self.device.click(round(x * width), round(y * height), "降一档难度")
+        frame = self._until(lambda image: self.see.read_region(image, "enemy_difficulty").value not in {None, level})
+        return None if frame is None else self._number("enemy_difficulty", frame)
 
     def _finish_game(self, look: Look) -> None:
         text, words = clean_name("".join(look.seen)), self.profile.ui["result_words"]

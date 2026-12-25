@@ -60,6 +60,9 @@ class FakeGame:
         self.actions = 0
         self.keys: list[str] = []
         self.forbidden_name = ""
+        self.points, self.unfinished = "0/18000", ""
+        self.mode, self.overclock_locked = "标准", False
+        self.level = 40
         self.sim.state.plane, self.sim.state.node = 1, 1
         self.see = Perception(profile, reader=self)
 
@@ -103,6 +106,24 @@ class FakeGame:
         elif self.screen == "result":
             self._write("对局胜利", "0.40 0.20 0.20 0.10")
             self._write("返回", "0.60 0.85 0.10 0.06")
+        elif self.screen == "lobby":
+            self._write("开始「货币战争」", buttons["begin"]["region"])
+            self._write("数据银行", "0.75 0.50 0.08 0.06")
+            self._write(self.points, regions["points"]["box"])
+            if self.unfinished:
+                self._write(self.unfinished, "0.75 0.80 0.10 0.04")
+        elif self.screen == "modes":
+            self._write("标准博弈", buttons["pick_standard"]["region"])
+            self._write("超频博弈", buttons["pick_overclock"]["region"])
+            self._write("触发晋升赛", "0.80 0.80 0.10 0.04")
+            self._write(f"进入{self.mode}博弈", buttons["enter_standard"]["region"])
+        elif self.screen == "difficulty":
+            self._write("开始对局", buttons["start"]["region"])
+            self._write("当前职级难度效果", "0.40 0.28 0.10 0.03")
+            self._write(f"{self.mode}博弈", regions["mode_badge"]["box"])
+            self._write(str(self.level), regions["enemy_difficulty"]["box"])
+            if self.level < 40:
+                self._write("返回最高职级", buttons["highest"]["region"])
         elif self.screen == "nowhere":
             self._write("没见过的界面", "0.40 0.40 0.20 0.10")
         elif self.screen == "payment":
@@ -213,6 +234,20 @@ class FakeGame:
             self.sim.apply(Action("buy_exp"))
         elif hit == "出战":
             self.screen, self.battle_frames = "battle", 3
+        elif self.screen == "lobby":
+            assert hit.startswith("开始")
+            self.screen = "modes"
+        elif self.screen == "modes":
+            assert "晋升赛" not in hit
+            if hit.startswith("进入"):
+                self.screen = "difficulty"
+            elif hit == "标准博弈" or (hit == "超频博弈" and not self.overclock_locked):
+                self.mode = hit[:2]
+        elif self.screen == "difficulty":
+            if hit == "开始对局":
+                self.screen = "environment"
+            else:
+                self.level = 40 if hit == "返回最高职级" else max(6, self.level - 1)
         elif self.screen == "environment":
             assert "6 金币" in hit
             self.sim.state.gold += 6
@@ -364,6 +399,58 @@ def test_unknown_screen_waits_then_asks_and_goes_on_after_help() -> None:
     game.ask = ask
     assert _session(game).run().games == 1
     assert len(game.asked) == 1 and "没见过的界面" in game.asked[0]
+
+
+def test_from_the_lobby_only_overclock_is_played_at_the_highest_difficulty() -> None:
+    game = FakeGame(_profile(), nodes=1)
+    game.screen, game.level = "lobby", 33
+    assert _session(game).run().games == 1
+    assert game.mode == "超频" and game.level == 40 and game.asked == []
+
+
+def test_difficulty_can_be_capped() -> None:
+    game = FakeGame(_profile(), nodes=1)
+    game.screen = "lobby"
+    _session(game, difficulty=30).run()
+    assert game.level == 30
+    game = FakeGame(_profile())
+    game.screen, game.mode = "difficulty", "超频"
+    with pytest.raises(ChessStuck, match="降不到"):
+        _session(game, difficulty=3).run()
+
+
+def test_locked_overclock_stops_instead_of_playing_ranked() -> None:
+    game = FakeGame(_profile())
+    game.screen, game.overclock_locked = "lobby", True
+    with pytest.raises(ChessStuck, match="没有改打别的模式") as stopped:
+        _session(game).run()
+    assert stopped.value.expected and game.screen == "modes" and game.step == 0
+
+
+def test_ranked_needs_an_explicit_mode_and_the_badge_is_checked_before_starting() -> None:
+    game = FakeGame(_profile(), nodes=1)
+    game.screen = "difficulty"
+    with pytest.raises(ChessStuck, match="职级"):
+        _session(game).run()
+    assert game.screen == "difficulty" and game.actions == 0
+    game.screen = "lobby"
+    assert _session(game, mode="standard").run().games == 1
+    assert game.mode == "标准" and game.level == 40
+
+
+def test_an_unfinished_game_of_unknown_mode_is_left_alone() -> None:
+    game = FakeGame(_profile())
+    game.screen, game.unfinished = "lobby", "继续对局"
+    with pytest.raises(ChessStuck, match="没打完"):
+        _session(game).run()
+    assert game.actions == 0
+
+
+def test_full_points_end_the_run_before_starting() -> None:
+    game = FakeGame(_profile())
+    game.screen, game.points = "lobby", "18000/18000"
+    summary = _session(game).run()
+    assert summary.games == 0 and "已满" in summary.note and game.actions == 0
 
 
 def test_paid_and_forbidden_screens_stop_without_asking() -> None:
@@ -525,9 +612,10 @@ def test_step_rejects_bad_parameters(tmp_path: Path) -> None:
 # ---- 校准 ----
 
 
-def test_shipped_ui_data_is_marked_uncalibrated_and_well_formed() -> None:
+def test_shipped_ui_data_is_well_formed_and_only_real_screenshots_count_as_calibrated() -> None:
     profile = load_profile(FOLDER)
-    assert not [key for key, item in calibrate.entries(profile.ui).items() if item.get("calibrated")]
+    for key, item in calibrate.entries(profile.ui).items():
+        assert not item.get("calibrated") or "真机截图" in item["source"], key
     assert parse_rules({"screens": profile.ui["screens"]})
     assert (FOLDER / "ui.json").read_text(encoding="utf-8") == calibrate.dump_ui(profile.ui)
 

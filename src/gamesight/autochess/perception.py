@@ -90,6 +90,20 @@ class Perception:
         height, width = frame.shape[:2]
         return self.reader.read(frame, region=parse_region(region, (width, height)), lang=self.lang)
 
+    def _read_tight(self, frame: np.ndarray, region: str) -> list[TextLine]:
+        """框太贴着字时 OCR 可能什么都找不到；这时带上周围一圈再认，只留框里的字。"""
+
+        lines = self.read_lines(frame, region)
+        height, width = frame.shape[:2]
+        box = parse_region(region, (width, height))
+        if lines or box is None:
+            return lines
+        pad = box.height
+        x, y = max(0, box.x - pad), max(0, box.y - pad)
+        right, bottom = min(width, box.x + box.width + pad), min(height, box.y + box.height + pad)
+        around = self.read_lines(frame, f"{x} {y} {right - x} {bottom - y}")
+        return [line for line in around if _center_in(line.box, box)]
+
     def look(self, frame: np.ndarray) -> Look:
         lines = self.read_lines(frame)
         height, width = frame.shape[:2]
@@ -98,7 +112,7 @@ class Perception:
 
     def read_region(self, frame: np.ndarray, name: str) -> Reading:
         entry = self.item("regions", name)
-        lines = self.read_lines(frame, entry["box"])
+        lines = self._read_tight(frame, entry["box"])
         text = " ".join(line.text for line in lines).strip()
         if not text:
             return Reading()
@@ -118,9 +132,12 @@ class Perception:
     def find_button(self, look: Look, name: str) -> Rect | None:
         entry = self.require("buttons", name, by_text=True)
         area = parse_region(entry["region"], look.size)
-        lines = look.lines
-        if area is not None:
-            lines = [line for line in lines if _center_in(line.box, area)]
+        lines = [line for line in look.lines if _center_in(line.box, area)]
+        return self._match_button(entry, lines) or self._match_button(entry, self._read_tight(look.frame, entry["region"]))
+
+    def _match_button(self, entry: dict[str, Any], lines: list[TextLine]) -> Rect | None:
+        banned = [clean_name(word) for word in self.ui.get("never_click", [])]
+        lines = [line for line in lines if not any(word in clean_name(line.text) for word in banned)]
         for text in str(entry["text"]).split("|"):  # 前面的候选优先
             hits = find_in_lines(lines, text, min_score=float(self.ui["min_text_score"]))
             if hits:

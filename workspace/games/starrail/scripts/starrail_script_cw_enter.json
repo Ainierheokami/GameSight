@@ -3,10 +3,10 @@
   "id": "starrail_script_cw_enter",
   "game_id": "starrail",
   "name": "进入货币战争",
-  "description": "从大世界打开星际和平指南，进到货币战争主界面；已经在货币战争里（包括对局打到一半）就什么也不做。入口文字还没在真机上核对，找不到会停下求助",
+  "description": "从大世界打开星际和平指南，进到货币战争主界面；已经在货币战争里（包括对局打到一半）就什么也不做",
   "enabled": true,
   "steps": [
-    "if_not_text(text=\"标准博弈|超频博弈|出战|本场对局首领|我方行动中|敌方行动中\", timeout=2, then_script=\"starrail_helper_cw_open\", on_failure=\"continue\")"
+    "if_not_text(text=\"羁绊链路|进入超频博弈|进入标准博弈|开始对局|出战|收起|本场对局首领|我方行动中|敌方行动中\", timeout=2, then_script=\"starrail_helper_cw_open\", on_failure=\"continue\")"
   ],
   "scope": "game"
 }

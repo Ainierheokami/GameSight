@@ -145,7 +145,7 @@ def _options(params: dict[str, str]) -> Options:
         runs=max(1, int(number("runs", 1))),
         max_rounds=int(number("max_rounds", 0)),
         max_minutes=number("max_minutes", 0),
-        difficulty=params.get("difficulty", "").strip(),
+        difficulty=int(number("difficulty", 0)),
         mode=params.get("mode", "").strip().lower(),
         choices=params.get("choices", "").strip().lower() or "auto",
         skip_if_full=_flag(params, "skip_if_full", True),

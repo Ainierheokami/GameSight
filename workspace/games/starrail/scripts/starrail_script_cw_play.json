@@ -3,7 +3,7 @@
   "id": "starrail_script_cw_play",
   "game_id": "starrail",
   "name": "打货币战争",
-  "description": "自动打货币战争：买卖、升级、站位、选投资、出战都自己做，战斗中只看不动。要先在货币战争界面里（先跑「进入货币战争」），对局打到一半也能接着打。优先超频博弈，本周期积分满了就不打；只花对局里的金币，不碰星琼。界面位置要先用真机截图校准，没校准会直接停下说明缺什么",
+  "description": "自动打货币战争：买卖、升级、站位、选投资、出战都自己做，战斗中只看不动。要先在货币战争界面里（先跑「进入货币战争」），对局打到一半也能接着打。默认只打不影响职级的超频博弈，进不去就停下，不会改打标准；本周期积分满了就不打；只花对局里的金币，不碰星琼。界面位置没校准会直接停下说明缺什么",
   "enabled": true,
   "steps": [
     "foreground_window",
@@ -37,7 +37,7 @@
     {
       "name": "mode",
       "type": "text",
-      "description": "standard 标准博弈，overclock 超频博弈；不填先试超频，没解锁再用标准",
+      "description": "不填只打超频博弈；standard 会打标准博弈，输赢影响职级，用户明确要求才填",
       "choices": [
         "standard",
         "overclock"
@@ -45,8 +45,10 @@
     },
     {
       "name": "difficulty",
-      "type": "text",
-      "description": "要选的难度，写画面上的文字；不填用游戏里当前选中的"
+      "type": "integer",
+      "description": "敌人难度最高多少；不填打已解锁的最高难度；难度低一样能拿满积分，只是晋升点少",
+      "min": 1,
+      "max": 200
     },
     {
       "name": "choices",
