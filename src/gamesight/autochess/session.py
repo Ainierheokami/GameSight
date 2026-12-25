@@ -144,10 +144,17 @@ def _inside(box: Rect, area: Rect | None) -> bool:
 
 
 def _new_text(look: Look, before: set[str], name: str) -> str:
-    """点开后才出现的文字，按行接起来；太短的多半是图标或数字，不算。"""
+    """点开后才出现的文字，按行接起来；太短的多半是图标，不算；和说明同一行的数字是效果的数值，要留着。"""
 
     fresh = [line for line in look.lines if clean_name(line.text) not in before and clean_name(line.text) != clean_name(name)]
-    fresh = [line for line in fresh if re.search(r"[\u4e00-\u9fff]{2}", line.text) and "空白" not in line.text]
+    words = [line for line in fresh if re.search(r"[\u4e00-\u9fff]{2}", line.text) and not re.search("空白|确认选择", line.text)]
+    rows = [line.box.y + line.box.height / 2 for line in words]
+    fresh = words + [
+        line
+        for line in fresh
+        if re.fullmatch(r"\s*[+-]?\d+(\.\d+)?\s*%?\s*", line.text)
+        and any(abs(line.box.y + line.box.height / 2 - row) < line.box.height * 0.6 for row in rows)
+    ]
     text = " ".join(line.text.strip() for line in sorted(fresh, key=lambda item: (item.box.y // 12, item.box.x)))
     return text[:240] if len(re.findall(r"[\u4e00-\u9fff]", text)) >= 6 else ""
 
@@ -207,6 +214,7 @@ class ChessSession:
         self._effects = load_effects(self._effects_path, self.memory.season)
         self._item_open = False  # 详情还开着（读到一半被打断）
         self._unread: Counter[str] = Counter()  # 点过但没读出来的，别反复点
+        self._won: bool | None = None  # 上一场结算页写的输赢；没看到是 None
         self._just_fought = False  # 打完了、还没回到备战：节点和金币还是打之前的
         self._lost = False
         self._watch: _Watch | None = None
@@ -400,7 +408,7 @@ class ChessSession:
 
         unknown_since: float | None = None
         came_from, waiting = "", 0.0
-        self._stage, self._last_hp, self._hp, self._lost = None, None, None, False
+        self._stage, self._last_hp, self._hp, self._lost, self._won = None, None, None, False, None
         self._attached = self._touched = False
         self._outside, self._counted_at = 0, self.device.clock()
         self._chose_difficulty = self._guide_checked = False
@@ -670,7 +678,9 @@ class ChessSession:
         if self._stage != (state.plane, state.node):
             self._stage = (state.plane, state.node)
             self.summary.reached = max(self.summary.reached, self._stage)
-            self._lost = self._last_hp is not None and state.hp < self._last_hp
+            # 赢了但打得慢也会扣一点生命，不能只看生命掉没掉
+            self._lost = not self._won if self._won is not None else self._last_hp is not None and state.hp < self._last_hp
+            self._won = None
             self._last_hp = state.hp
             self._failures = self._relooks = 0
             self._equip_failed, self._equip_misses = False, 0
@@ -1182,6 +1192,8 @@ class ChessSession:
         hp, streak = re.search(r"小队生命值\D{0,3}(\d{1,3})(?!\d)", text), re.search(r"火热连胜\s*[×xX]\s*(\d{1,2})(?!\d)", text)
         if hp:
             self.summary.hp = self._hp = int(hp[1])
+        if verdict := re.search(r"挑战(成功|失败|结束)", text):
+            self._won = verdict[1] == "成功"
         if self._seen is not None:
             self._just_fought = True
             if streak:

@@ -1500,10 +1500,38 @@ def test_the_offer_after_a_fight_uses_the_numbers_of_the_result_page(seen, hp, s
     session._hp, asked = None, []
     game.ask_choice = lambda reason, *_a: asked.append(reason) or ("continue", 1, "agent", "")
     session._note_result(SimpleNamespace(seen=seen))
-    assert session._hp == hp and session._seen.streak == streak
+    assert session._hp == hp and session._seen.streak == streak and session._won is ("挑战成功" in seen)
     session._ask_choice("encounter", "选择遭遇难度", ["遭遇其一", "遭遇其三"], session._stakes(session._seen), "", session._hp)
     assert "3-4 刚打完" in asked[0] and f"小队生命 {hp if hp is not None else '没读到'}" in asked[0]
     assert ("现在没有连胜" in asked[0]) == (streak == 0)
+
+
+@pytest.mark.parametrize(("won", "hp", "lost"), [(True, 84, False), (False, 84, True), (None, 84, True), (None, 90, False)])
+def test_a_win_that_costs_some_hp_is_not_a_loss(won, hp, lost) -> None:
+    game = FakeGame(_profile())
+    game.screen, game.sim.state.hp = "prep", hp
+    session = _session(game)
+    session._last_hp, session._won, session._attached = 88, won, True
+    seen = []
+    session._sync_board = lambda state: seen.append(state.last_fight_lost) or (_ for _ in ()).throw(KeyboardInterrupt)
+    with pytest.raises(KeyboardInterrupt):
+        session._prepare(session._look())
+    assert seen == [lost] and session._won is None
+
+
+def test_item_numbers_are_kept_and_the_confirm_button_is_not() -> None:
+    from types import SimpleNamespace
+
+    from gamesight.autochess.session import _new_text
+
+    def line(text, x, y):
+        return TextLine(text, 0.99, Rect(x, y, 60, 24), ())
+
+    look = SimpleNamespace(lines=[
+        line("轮滑鞋", 700, 200), line("简易装备", 700, 240), line("速度增幅", 700, 300), line("5%", 900, 302), line("3", 40, 500),
+        line("可合成列表", 700, 360), line("反重力皮靴", 700, 400), line("确认选择", 900, 700),
+    ])  # fmt: skip
+    assert _new_text(look, set(), "轮滑鞋") == "简易装备 速度增幅 5% 可合成列表 反重力皮靴"
 
 
 @pytest.mark.parametrize("alone", [False, True])

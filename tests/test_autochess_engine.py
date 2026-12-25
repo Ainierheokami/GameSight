@@ -291,3 +291,10 @@ def test_a_unit_bought_this_phase_is_not_sold_right_away(profile) -> None:
             break
         assert state.at(action.source).name != kept
         state.put(action.source, None)
+
+
+def test_options_that_hand_out_units_are_understood(profile) -> None:
+    given = ["扩充团队 获得2个1费角色，2个2费角色 和1个3费角色。", "招聘资金 获得2张3费聘用书"]
+    assert all("直接给角色" in item.reasons for item in score_options(profile, GameState(), given))
+    (boost,) = score_options(profile, GameState(), ["我方1费角色的前/后台强度提高8%"])
+    assert "直接给角色" not in boost.reasons
