@@ -147,6 +147,13 @@ class Perception:
             plain = self._interpret(entry, self.read_lines(frame, entry["box"]))  # 放大补边偶尔反而认坏（Lv.3 → E^7）
             if plain.value is not None:
                 return plain
+            for margin in entry.get("margins", ()):  # 字离边太近或太远都可能整行认不出，换几种边距
+                x, y, w, h = (float(value) for value in entry["box"].split())
+                pad = margin * h * frame.shape[0]
+                dx, dy = pad / frame.shape[1], pad / frame.shape[0]
+                wider = self._interpret(entry, self._read_tight(frame, f"{x - dx:.4f} {y - dy:.4f} {w + 2 * dx:.4f} {h + 2 * dy:.4f}"))
+                if wider.value is not None:
+                    return wider
         return reading
 
     def lines_in(self, look: Look, name: str) -> list[TextLine]:

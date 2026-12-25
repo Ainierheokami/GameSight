@@ -76,6 +76,18 @@ class ChessProfile:
     def interest(self, gold: int) -> int:
         return min(self.interest_cap, max(0, gold) // self.interest_step)
 
+    def streak_bonus(self, streak: int) -> int:
+        """连胜到这么多场时，这一场多拿多少金币。"""
+
+        steps = self.rules["income"].get("streak", {})
+        return max((int(gold) for least, gold in steps.items() if streak >= int(least)), default=0)
+
+    def streak_at_stake(self, streak: int, fights: int = 5) -> int:
+        """这一场输了会断掉连胜：和一直赢下去比，算上这一场的几场里一共少拿多少金币。"""
+
+        kept = sum(self.streak_bonus(streak + n) for n in range(1, fights + 1))
+        return kept - sum(self.streak_bonus(n) for n in range(fights))
+
     def sell_price(self, cost: int, star: int) -> int:
         value = cost * 3 ** (star - 1)
         if star >= 2 and cost >= 2:

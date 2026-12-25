@@ -22,6 +22,7 @@ from gamesight.vision.screens import forbidden_screen, parse_rules, recognize
 
 _STALE_SECONDS = 1.0  # 等用户让出键鼠超过这么久，之前认出的位置就不算数了
 _DRAG_SECONDS = 0.5
+_SAME_PLACE = 8.0  # 点的地方前后平均差这么多以内算没变（0~255）
 
 
 class RunnerDevice:
@@ -76,13 +77,24 @@ class RunnerDevice:
             reason, options, seconds=seconds, step="auto_chess", game=self._game, stop_event=self._stop
         )
 
+    def _around(self, points: Iterable[tuple[int, int]]) -> list[np.ndarray]:
+        """这几个点附近的画面，用来看等了一阵之后要点的东西还在不在。"""
+
+        frame = self.frame()
+        half = max(8, frame.shape[0] // 24)
+        return [frame[max(0, y - half) : y + half, max(0, x - half) : x + half, :3].astype(np.float32) for x, y in points]
+
     @contextmanager
-    def _input(self, reason: str) -> Iterator[Any]:
-        """用户动了键鼠就作废这一步，由流程重新看画面再决定，不原样重发。"""
+    def _input(self, reason: str, *points: tuple[int, int]) -> Iterator[Any]:
+        """用户动了键鼠就作废这一步，由流程重新看画面再决定，不原样重发。
+
+        只是等用户停手等久了、要点的地方和等之前一样，就照点：不然用户一直在用电脑时永远轮不到。
+        """
 
         try:
+            before = self._around(points)
             with self._runner.input_session(kind="tap", reason=reason or "自走棋", stop_event=self._stop) as session:
-                if session.waited > _STALE_SECONDS:
+                if session.waited > _STALE_SECONDS and not (points and _unchanged(before, self._around(points))):
                     raise LookAgain("等用户停手期间画面可能变了")
                 yield self._runner._get_controller()
         except (InputInterrupted, InputAbandoned) as error:
@@ -95,7 +107,7 @@ class RunnerDevice:
             raise ChessStuck(str(error) or "一直等不到用户停手", expected=True) from error
 
     def click(self, x: int, y: int, reason: str) -> None:
-        with self._input(reason) as controller:
+        with self._input(reason, (x, y)) as controller:
             controller.move_to(*self._runner._resolve_screen_point(x, y, self._game))
             time.sleep(0.06)
             self._runner._track_mouse_down("left", controller)
@@ -105,7 +117,7 @@ class RunnerDevice:
                 self._runner._track_mouse_up("left", controller)
 
     def drag(self, start: tuple[int, int], end: tuple[int, int], reason: str) -> None:
-        with self._input(reason) as controller:
+        with self._input(reason, start, end) as controller:
             self._runner._drag([*start, *end], _DRAG_SECONDS, controller, self._game, self._stop)
 
     def key(self, name: str, reason: str) -> None:
@@ -119,6 +131,13 @@ class RunnerDevice:
             )
             if not done:
                 raise Stopped
+
+
+def _unchanged(before: list[np.ndarray], after: list[np.ndarray]) -> bool:
+    return all(
+        old.shape == new.shape and old.size > 0 and float(np.abs(old - new).mean()) <= _SAME_PLACE
+        for old, new in zip(before, after, strict=True)
+    )
 
 
 def chess_place(workspace_dir: Path, game_id: str, lines: list[Any], size: tuple[int, int], name: str = "") -> str:

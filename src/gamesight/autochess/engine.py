@@ -266,6 +266,8 @@ class Planner:
         limit = int(self.settings["danger_reserve"]) if self.in_danger(state) else int(
             self.settings["reserve_by_plane"].get(str(state.plane), step * self.profile.interest_cap)
         )  # fmt: skip
+        if state.last_fight_lost:  # 刚输：先把战力补回来，再断一次连胜比少拿利息更亏
+            limit = min(limit, int(self.settings["lost_reserve"]))
         if state.last_node_of_plane:  # 首领战前舍得花，输了比少拿利息亏
             limit = min(limit, int(self.settings["boss_reserve"]))
         return min(limit, state.gold // step * step)

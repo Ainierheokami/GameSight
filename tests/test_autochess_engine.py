@@ -208,3 +208,16 @@ def test_combined_units_are_kept_while_anything_else_can_be_sold(profile) -> Non
     state.bench[1] = None
     planner.target = Target("", {names[0].name: ""}, {}, frozenset())
     assert planner._sell_worst(state) is None
+
+
+def test_streak_income_matches_the_settlement_page(profile) -> None:
+    assert [profile.streak_bonus(n) for n in (0, 1, 2, 4, 5, 8)] == [0, 1, 2, 2, 3, 3]
+    assert profile.streak_at_stake(0) < profile.streak_at_stake(6) == 8
+
+
+def test_after_a_loss_the_savings_are_spent(profile) -> None:
+    planner = Planner(profile)
+    state = GameState(plane=2, node=3, gold=41, hp=90)
+    assert planner.reserve(state) == 20
+    state.last_fight_lost = True
+    assert planner.reserve(state) == 0

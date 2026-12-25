@@ -186,7 +186,7 @@ class Simulation:
         else:
             state.streak += 1
         # 利息按战斗结束时手里的钱算
-        state.gold += int(self.profile.rules["income"]["base"]) + self.profile.interest(state.gold) + min(3, state.streak // 2)
+        state.gold += int(self.profile.rules["income"]["base"]) + self.profile.interest(state.gold) + self.profile.streak_bonus(state.streak)
         self._add_exp(int(self.profile.rules["exp"]["per_battle"]))
         if step % 3 == 1:
             state.spare_items += 1

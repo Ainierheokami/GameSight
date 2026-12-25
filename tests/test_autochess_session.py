@@ -999,6 +999,7 @@ class FakeRunner:
         self.sessions: list[str] = []
         self.failures: list[tuple] = []
         self.timeout = False
+        self.shots, self.flicker = 0, 60  # flicker：每抓一帧画面变多少
 
     @contextmanager
     def input_session(self, kind="tap", reason="", **_options):
@@ -1009,6 +1010,10 @@ class FakeRunner:
 
     def _get_controller(self):
         return self.controller
+
+    def _latest_match_frame(self):
+        self.shots += 1
+        return (np.full((720, 1280, 3), self.shots * self.flicker % 256, np.uint8),)
 
     def _resolve_screen_point(self, x, y, game):
         return x, y
@@ -1066,6 +1071,16 @@ def test_waiting_for_the_user_makes_the_old_position_stale(tmp_path: Path) -> No
     assert stopped.value.expected
 
 
+def test_a_long_wait_goes_on_when_the_target_has_not_changed(tmp_path: Path) -> None:
+    runner = FakeRunner(tmp_path)
+    runner.waited, runner.flicker = 5.0, 0
+    _device(runner).click(10, 10, "买")
+    assert [item[0] for item in runner.controller.sent][-1] == "up"
+    with pytest.raises(LookAgain):  # 按键不知道对着什么，等久了就重新看
+        with _device(runner)._input("按键"):
+            pass
+
+
 def test_step_with_uncalibrated_data_stops_and_says_what_is_missing(tmp_path: Path) -> None:
     _uncalibrated_copy(tmp_path / "games" / "starrail" / "autochess")
     runner = FakeRunner(tmp_path)
@@ -1097,6 +1112,57 @@ def test_small_regions_are_enlarged_and_boxes_map_back() -> None:
     (line,) = see._read_tight(np.zeros((720, 1280, 3), np.uint8), "0.5 0.5 0.1 0.05")
     assert sizes == [(36 * 2 + 40, 128 * 2 + 40)]
     assert (line.box.x, line.box.y, line.box.width, line.box.height) == (645, 362, 4, 6)
+
+
+def test_an_interrupted_prep_goes_on_instead_of_starting_over(monkeypatch) -> None:
+    def closings(interrupt: bool) -> tuple[int, int]:
+        game = FakeGame(_profile(), nodes=6)
+        session = _session(game, max_rounds=1)
+        closed, looked, real, inspect, state = [], [], session._toggle_shop, session._inspect, {"done": False}
+        buy = session._do_buy
+
+        def toggle(look, *, want_open):
+            closed.append(want_open)
+            return real(look, want_open=want_open)
+
+        def do_buy(action, game_state):
+            if interrupt and not state["done"]:
+                state["done"], game.interrupt_next = True, 1
+            return buy(action, game_state)
+
+        monkeypatch.setattr(session, "_toggle_shop", toggle)
+        monkeypatch.setattr(session, "_do_buy", do_buy)
+        monkeypatch.setattr(session, "_inspect", lambda slot, frame: looked.append(slot) or inspect(slot, frame))
+        with pytest.raises(ChessStuck):
+            session.run()
+        assert state["done"] or not interrupt
+        return len(closed), len(looked)
+
+    assert closings(True) == closings(False)
+
+
+def test_a_unit_that_is_where_we_expect_it_is_not_opened_again(monkeypatch) -> None:
+    game = FakeGame(_profile())
+    session = _session(game)
+    game.screen = "prep"
+    monkeypatch.setattr(session, "_inspect", lambda *_a: pytest.fail("不该点开"))
+    monkeypatch.setattr(session.see, "slot_stars", lambda _frame, area, index: game.sim.state.at(Slot(area, index)).star)
+    session._sync_board(game.sim.state.clone())
+    # 星数和推算的对不上就要点开看
+    monkeypatch.setattr(session, "_inspect", lambda *_a: (_ for _ in ()).throw(LookAgain("点开了")))
+    monkeypatch.setattr(session.see, "slot_stars", lambda *_a: 3)
+    session._board.clear()
+    with pytest.raises(LookAgain):
+        session._sync_board(game.sim.state.clone())
+
+
+def test_choices_say_what_a_streak_is_worth() -> None:
+    game = FakeGame(_profile())
+    state = GameState(gold=41, streak=6)
+    text = _session(game)._stakes(state)
+    assert "利息 +4" in text and "连胜 6" in text and "多拿 3 金币" in text and "少拿约 8 金币" in text
+    state.streak = 0
+    assert "没有连胜" in _session(game)._stakes(state)
 
 
 def test_a_number_the_enlarged_crop_misreads_is_read_again_as_shown() -> None:

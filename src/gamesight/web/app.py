@@ -2630,9 +2630,10 @@ def run() -> None:
 
     _patch_windows_proactor()
     enable_per_monitor_dpi_awareness()
-    from gamesight import enable_windows_ansi_support
+    from gamesight import enable_windows_ansi_support, keep_console_running
 
     enable_windows_ansi_support()
+    keep_console_running()
     _open_browser_when_ready()
 
     config = uvicorn.Config(

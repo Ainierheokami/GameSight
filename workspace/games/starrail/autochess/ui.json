@@ -62,7 +62,7 @@
     "stage_shop": {"box": "0.1289 0.0806 0.0414 0.0417", "screens": ["shop"], "read": "text", "calibrated": true, "source": "4.7 真机截图", "pattern": "([1-9])\\s*[-—–]\\s*(\\d{1,2})"},
     "hp": {"box": "0.7436 0.0561 0.0414 0.0337", "screens": ["prep"], "read": "number", "calibrated": true, "source": "4.7 真机截图"},
     "team": {"box": "0.4398 0.2069 0.1085 0.0561", "screens": ["prep"], "read": "text", "calibrated": true, "source": "4.7 真机截图", "pattern": "(\\d{1,2})\\s*/\\s*(\\d{1,2})", "note": "上场人数/上限；开着商店会被挡住"},
-    "level": {"box": "0.1250 0.8139 0.0625 0.0528", "screens": ["prep", "shop"], "read": "text", "calibrated": true, "source": "4.7 真机截图", "pattern": "(?:[LlvV]|等级)\\s*\\.?\\s*(\\d{1,2})"},
+    "level": {"box": "0.1250 0.8139 0.0625 0.0528", "margins": [0.18, 0.35, 0.08], "screens": ["prep", "shop"], "read": "text", "calibrated": true, "source": "4.7 真机截图", "pattern": "(?:[LlvV]|等级)\\s*\\.?\\s*(\\d{1,2})"},
     "exp": {"box": "0.1328 0.8611 0.0469 0.0347", "screens": ["prep", "shop"], "read": "text", "calibrated": true, "source": "4.7 真机截图", "pattern": "(\\d{1,3})\\s*/\\s*(\\d{1,3})"},
     "gold": {"box": "0.8540 0.8380 0.0327 0.0442", "screens": ["prep", "shop"], "read": "number", "calibrated": true, "source": "4.7 真机截图"},
     "streak": {"box": "0.7836 0.8056 0.0195 0.0347", "screens": ["prep", "shop"], "read": "number", "calibrated": true, "source": "4.7 真机截图"},

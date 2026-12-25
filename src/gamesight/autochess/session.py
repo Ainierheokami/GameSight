@@ -175,6 +175,8 @@ class ChessSession:
         self.memory.interrupted = False
         # 已经点开看过的格子；缩略图没变就不用再点一次
         self._board: dict[Slot, _Known] = {}
+        # 备战做到一半被打断时的局面：回来对得上就接着做，不用收起商店从头读一遍
+        self._halfway: GameState | None = None
         self._stage: tuple[int, int] | None = None
         self._last_hp: int | None = None
         self._hp: int | None = None  # 刚读到的生命；一出战就作废
@@ -376,6 +378,7 @@ class ChessSession:
         self._guide_tries, self._seen = 0, None
         self.planner.followed = None
         self._board.clear()
+        self._halfway = None
         while True:
             self._pause(0.0)
             look = self._look()
@@ -396,6 +399,8 @@ class ChessSession:
                 self._pause(1.5)
                 continue
             unknown_since, came_from, self._outside = None, screen, 0
+            if screen not in {"prep", "shop", "detail"}:
+                self._halfway = None
             self._touched = self._touched or screen not in _NOT_A_SIGN
             if screen in _OUTSIDE and self._attached:
                 self._broke(f"「{rule.name}」")
@@ -432,6 +437,7 @@ class ChessSession:
                 self._pause(0.5)
                 continue
             except (Uncalibrated, ValueError) as error:
+                self._halfway = None
                 self._help(str(error))
                 continue
             if finished is not None:
@@ -606,6 +612,12 @@ class ChessSession:
             look = self._look()
             if look.screen_id not in {"prep", "shop"}:
                 raise LookAgain("进节点时弹出了别的画面")
+        halfway, self._halfway = self._halfway, None
+        if halfway is not None and self._same_state(halfway, look):
+            if look.screen_id == "prep":
+                self._sync_board(halfway)
+            self._act(halfway, look, opened=look.screen_id == "shop")
+            return
         if look.screen_id == "shop":
             look = self._toggle_shop(look, want_open=False)
         state = self._read_state(look.frame)
@@ -630,7 +642,26 @@ class ChessSession:
         self._remember()
         if not self._guide_checked:
             self._follow_guide(state)
-        opened = False
+        self._act(state, look, opened=False)
+
+    def _same_state(self, state: GameState, look: Look) -> bool:
+        """打断前后局面是不是一样：钱、等级、连胜这些对得上，就没有哪一步是做了却没记上的。"""
+
+        names = {"gold": state.gold, "level": state.level}
+        if look.screen_id == "prep":
+            names |= {"stage": (state.plane, state.node), "team": (state.fielded, state.capacity)}
+        return all(self.see.read_region(look.frame, name).value == value for name, value in names.items())
+
+    def _act(self, state: GameState, look: Look, *, opened: bool) -> None:
+        """买、升级、摆人，直到出战。被打断时记下做到哪，回来接着做。"""
+
+        if opened:
+            state.shop = self._read_shop(look.frame)
+        self._halfway = state
+        self._take_actions(state, look, opened)
+        self._halfway = None
+
+    def _take_actions(self, state: GameState, look: Look, opened: bool) -> None:
         for _ in range(3 * int(self.profile.strategy["max_actions_per_phase"])):
             if not opened and not state.shop:
                 look = self._toggle_shop(self._look(), want_open=True)
@@ -701,6 +732,9 @@ class ChessSession:
                 return look
             if look.screen_id == "detail":
                 self._close_detail()
+            elif not look.screen_id and self._until(lambda image: self.see.look(image).screen_id in {"prep", "shop"}, 3.0) is not None:
+                look = self._look()  # 收放到一半的样子认不出来，等它动完
+                continue
             elif look.screen_id not in {"prep", "shop"}:
                 raise LookAgain("不在备战画面了")
             elif not self._press("open_shop" if want_open else "close_shop", look, words):
@@ -760,9 +794,16 @@ class ChessSession:
             state.exp, state.exp_need = exp
 
     def _sync_board(self, state: GameState) -> None:
-        """把每个格子和记住的对一遍；没见过的点开看名字、费用、羁绊、站位和星级。"""
+        """把每个格子和记住的对一遍；没见过的点开看名字、费用、羁绊、站位和星级。
+
+        位置只会因为自己的操作变：哪些格子有人和推算的完全一样时，推算出来的（刚买的、刚合成的）直接算数。
+        """
 
         frame = self.device.frame()
+        expected = dict(state.slots())
+        areas = ("front", "back", "bench")
+        there = {Slot(area, i) for area in areas for i in range(len(state.area(area))) if self.see.occupied(frame, area, i)}
+        as_expected = there == set(expected)
         for area in ("front", "back", "bench"):
             self.see.require("slots", area)
             for index in range(len(state.area(area))):
@@ -772,6 +813,8 @@ class ChessSession:
                     self._board.pop(slot, None)
                     continue
                 unit, seen = self._recall(frame, slot), frame
+                if unit is None and as_expected and self.see.slot_stars(frame, area, index) == expected[slot].star:
+                    unit = expected[slot]
                 if unit is None:
                     unit = self._inspect(slot, seen)
                     frame = self.device.frame()
@@ -1147,7 +1190,7 @@ class ChessSession:
         if self.options.choices == "agent" or (self.options.choices == "hybrid" and doubt):
             if not _same_text(mark, self._asked_choice):  # 同一批选项只问一次，画面变动后接着用问来的答案
                 began = time.monotonic()
-                self._answer = self._ask_choice(name, texts, scores, doubt, hp)
+                self._answer = self._ask_choice(screen, name, texts, scores, doubt, hp)
                 self._asked_choice, seconds = mark, time.monotonic() - began
             answer, number, who, note = self._answer
             if number and is_deadly(texts[number - 1], hp):
@@ -1203,7 +1246,7 @@ class ChessSession:
             picked = pick_encounter(texts)
             if picked is None:
                 return 0, "难度读不出来，选最左边的（一般左边最低）", "看不出哪个难度最低", ""
-            return picked, "难度最低", "", ""
+            return picked, "难度最低", "", self._stakes(self._seen)
         state = self._seen or GameState(bench=[item.unit for item in self._board.values()])
         ranked = score_options(self.profile, state, texts, self.planner.followed or self.planner.closest(state), hp)
         if not ranked:
@@ -1224,19 +1267,35 @@ class ChessSession:
         why = "、".join(ranked[0].reasons[:4]) or "没有更好的，选最左边的"
         return ranked[0].index, why, unsure_why(ranked, float(self.profile.strategy["choices"]["unsure_gap"])), scores
 
-    def _ask_choice(self, name: str, texts: list[str], scores: str, doubt: str, hp: int | None) -> tuple[str, int, str, str]:
+    def _stakes(self, state: GameState | None) -> str:
+        """手里的钱和连胜值多少：选难度、选要不要冒险时用得上。"""
+
+        if state is None:
+            return ""
+        profile, streak = self.profile, max(0, state.streak)
+        interest = profile.interest(state.gold)
+        text = f"收入：每场打完利息 +{interest}（每 {profile.interest_step} 金币 1，最多 {profile.interest_cap}）"
+        if streak:
+            text += f"；现在连胜 {streak}，再赢一场多拿 {profile.streak_bonus(streak + 1)} 金币，输了连胜清零，之后几场一共少拿约 {profile.streak_at_stake(streak)} 金币，还扣小队生命"
+        else:
+            text += f"；现在没有连胜，连着赢能多拿（2 场起每场 {profile.streak_bonus(2)}，5 场起每场 {profile.streak_bonus(5)}）"
+        return text + "。通关时小队生命越多，职级加得越多。"
+
+    def _ask_choice(self, screen: str, name: str, texts: list[str], scores: str, doubt: str, hp: int | None) -> tuple[str, int, str, str]:
         if self._unanswered >= _MAX_UNANSWERED:
             return "unavailable", 0, "", ""
         state, target = self._seen, self.planner.followed
         lines = [f"{name}，请选一个。" + (f"本地规则拿不准：{doubt}。" if doubt else "")]
         lines += [f"选项 {index + 1}：{text}" for index, text in enumerate(texts)]
         if scores:
-            lines.append(f"本地打分（仅供参考）：\n{scores}")
+            lines.append(scores if screen == "encounter" else f"本地打分（仅供参考）：\n{scores}")
         if state is not None:
             lines.append(f"现在 {state.plane}-{state.node}，小队生命 {hp if hp is not None else '没读到'}，金币 {state.gold}，等级 {state.level}。")
             for area, label in _AREA_NAMES.items():
                 units = [f"{unit.name}{unit.star}星" for unit in state.area(area) if unit]
                 lines.append(f"{label}：{'、'.join(units) or '空'}")
+            if screen != "encounter":  # 选难度时已经写在打分里了
+                lines.append(self._stakes(state))
             fielded = {unit.name: unit for area in ("front", "back") for unit in state.area(area) if unit}
             bonds = Counter(bond for unit in fielded.values() for bond in unit.info.bonds)
             if bonds:
