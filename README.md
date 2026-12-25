@@ -128,22 +128,51 @@ GameSight 只操作在 WebUI 游戏设置里添加过的游戏（含档案里的
 - `update_script` / `create_script`：校验通过后改写或新建脚本，改写前自动备份。
 - `update_task`：整体替换任务里按顺序执行的脚本（可保留但禁用），改前备份。
 - `list_script_revisions` / `rollback_script`：列出和恢复 agent 留下的备份。
-- `start_run` / `stop_run`：按 id 启动或停止脚本、任务；已有执行在跑时拒绝重复启动。
+- `start_run` / `stop_run`：按 id 启动或停止脚本、任务；已有执行在跑时拒绝重复启动。默认 `assist=true`，步骤失败会先求助，见「步骤失败时求助」。
 - `launch_game` / `close_game`：启动游戏并绑定窗口；关闭游戏和为它打开的启动器，同时撤掉虚拟屏。
-- `get_run_result`：查询运行进度或结果，最多等 40 秒。结束后 `outcome` 区分 succeeded / partial（有脚本中途跳过）/ failed / cancelled，`scripts[]` 是每个脚本的结局和原因，`issues[]` 是警告和错误原文，失败现场截图作为 MCP 图片附上。
+- `get_run_result`：查询运行进度或结果，最多等 40 秒。结束后 `outcome` 区分 succeeded / partial（有脚本中途跳过）/ failed / cancelled，`scripts[]` 是每个脚本的结局和原因，`issues[]` 是警告和错误原文，失败现场截图作为 MCP 图片附上；`report` 是运行报告的精简版。
+- `assist_act` / `assist_finish`：脚本求助时操作一下游戏，再告诉它重试、继续、跳过还是中断。
+- `list_runs`：以前的运行报告，可附最近几天的合计。
 - `get_logs` / `list_log_archives`：按日期、等级、分类、关键词查结构化日志；内嵌截图会省略，长文本截断。
 - `list_capture_sources` / `get_capture_status` / `auto_bind_capture`：查看和绑定游戏窗口捕获源。
 - `capture_snapshot`：返回当前画面（原始分辨率帧，叠加原始像素坐标网格）；可传区域只看并放大一块。
 - `test_template`：用当前画面测试模板匹配（只识别不点击），返回相似度、命中框、结论和标注图。
 - `list_assets` / `get_asset_image` / `crop_asset` / `capture_crop_asset`：查看模板，从模板或当前原始帧裁出新素材。
 
-agent 修脚本的循环：`get_run_result` 找到跳过/失败的步骤和最高相似度 → `capture_snapshot` 看画面 → `capture_crop_asset` 重裁模板 → `test_template` 验证 → `update_script` 写回 → `start_run` 单跑这个脚本验证。键鼠只通过脚本执行，MCP 不提供直接点击/按键的工具。
+agent 修脚本的循环：`get_run_result` 找到跳过/失败的步骤和最高相似度 → `capture_snapshot` 看画面 → `capture_crop_asset` 重裁模板 → `test_template` 验证 → `update_script` 写回 → `start_run` 单跑这个脚本验证。键鼠平时只通过脚本执行；只有脚本停下来求助时，`assist_act` 才能直接操作。
 
 启动/停止动作会写入 `var/logs/mcp-input.jsonl` 审计日志。结果产物保存在 `var/runs/<run_id>/`，由 MCP 进程内嵌的 HTTP 服务对外提供，该服务**只绑定本机回环地址 `127.0.0.1` 并使用随机端口**，且仅允许访问白名单文件名，无法遍历其他路径，也不会暴露到局域网或公网。
 
 WebUI 的「预览」页左边放游戏画面，右边滚动实时日志，下面列出所有游戏，点一下就切换。看画面用单独的抓图会话，不会改动脚本正在用的捕获源；没人看时约 10 秒后自动停止抓图。
 
 WebUI 的“启动游戏”接口会在启动进程后按游戏档案中的进程名等待主窗口，并自动选择捕获源、聚焦窗口和附着 HUD。要先过启动器的游戏，在游戏档案选「启动脚本」（写进 `game.json`），WebUI 启动和 MCP `launch_game` 都改跑这个脚本；档案里填了「启动器进程」，关闭游戏时会一起关掉；脚本里用 `launch_process(skip_if_running=true, then_script="点开始游戏的脚本")`，游戏已在运行时不会碰启动器。用虚拟屏的游戏，脚本跑完、失败或停止后会解除锁鼠并把焦点还给主屏；串流重连或游戏卡死时也会。游戏还在启动时，等窗口用 `wait_window(..., foreground=false)`，只绑定画面、不抢焦点；游戏窗口连续 90 秒未响应，找字找图的步骤会直接报卡死。脚本中的 `launch_process(...)` 也会默认等待目标窗口并完成同样的绑定，可使用 `auto_bind=false` 关闭这一步。启动脚本（和它依次调用的脚本）也就是“启动阶段”：任务或启动脚本跑到这里时游戏窗口 90 秒没有响应，会自动关掉游戏、从打开游戏那一步重来一次；再卡死，或者进了游戏以后才卡死，就停下报告，结果里写明怎么关、怎么接着跑。
+
+## 运行报告
+
+每次运行（WebUI、MCP、定时启动都算）在 `var/runs/<run_id>/report.json` 留一份报告：结局和原因、用时、每个脚本的结果、数据、体力、等待时间、求助记录和一句总结。停止、出错、GameSight 重启也会收尾；进程被直接杀掉的，下次读列表时补记为失败。旧版本留下的运行没有报告，列表里不显示。
+
+- 接口：`GET /api/runs?game_id=&limit=&before=`、`GET /api/runs/{run_id}`、`GET /api/runs/stats?game_id=&days=7`；MCP 用 `list_runs` 和 `get_run_result`。
+- 脚本用 `report` 步骤记数据：直接写 `value`，或让它读画面。读不到只记一条警告，不影响脚本；`pattern` 里不能有逗号。
+
+  ```text
+  report(key="score", label="积分", text_region="0.6 0.1 0.3 0.1", pattern="积分(\d+)", unit="分")
+  ```
+
+- 体力的 `before` / `after` 只填画面上真的读到的数。`spent` 按打完的场次算（脚本用 `stamina_batch_done` 逐场记，或内置流程看到结算画面），不用前后相减，因为中途会自然恢复、也可能吃药；说不准时是 `null`。
+- `waits` 分开记：`user_seconds` 是给用户让位，`assist_seconds` 是等协助，`paused_seconds` 是手动暂停。
+
+## 步骤失败时求助
+
+开了 `assist` 的运行（MCP 启动默认开，WebUI 启动默认关），原本会中断或跳过脚本的步骤失败时，脚本先停在原地等人处理，状态是 `needs_help`。也可以只给某一步写 `on_failure="ask_agent"`；`ask_agent|skip_script` 表示没人处理就跳过脚本。
+
+- 每次最多等 180 秒（启动时可改），超时按步骤原来的失败策略继续；一次运行最多求助 5 次，一次求助最多 20 个动作。
+- 处理完选一个：`retry` 重做这一步，`continue` 当这一步做完了往下走，`skip_script` 跳过任务里的当前脚本，`abort` 中断。用户也能在网页上选（`POST /api/execution/assist/{id}/finish`）。
+- 子脚本和循环里失败时，由真正失败的那一步求助，外层不会重来。`retry_until`、`ensure_screen` 这类自己会反复尝试的步骤，整步失败才求助。
+- 条件不成立、`on_failure="skip"`、体力不够、游戏卡死、步骤写错都不求助。
+- 等待时随时能停止；停止会立刻松开按住的键。
+- 付费、抽卡、账号设置这类画面，在游戏的 `screens.json` 里给对应条目加 `"forbidden": true`，求助时在这些画面上点击和按键一律拒绝；画面文字认不出来时也拒绝。
+
+运行期间 MCP 返回的 `async_continuation` 带 `attention`：`false` 表示随时可能求助，查询别隔太久；`true` 表示正在等处理，`attention_id` 是这次求助的 id。没开求助的运行平时不带这个字段。
 
 ## 自动化工作区
 

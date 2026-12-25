@@ -20,6 +20,8 @@ from gamesight.core.logging_service import log_service
 from gamesight.core.overlay import LogOverlay
 from gamesight.input.contracts import InputController
 from gamesight.core.managed import ManagedPrograms, game_process_name
+from gamesight.core.run_reports import RunOptions
+from gamesight.core.run_support import RunSupportMixin
 from gamesight.input.guarded import GuardedInputController
 from gamesight.input.sendinput import SendInputController
 from gamesight.profiles import ScriptProfile, TaskProfile
@@ -120,6 +122,7 @@ class SkipScriptException(Exception):
     def __init__(self, reason: str = "") -> None:
         super().__init__(reason)
         self.reason = reason
+        self.expected = False
 
 
 class GameHungError(RuntimeError):
@@ -144,7 +147,7 @@ class ExecutionStatus:
     current_step_index: int = 0
     current_step_hint: str = ""
     current_step_expr: str = ""
-    status: str = "idle"  # "idle" | "running" | "completed" | "failed" | "stopped"
+    status: str = "idle"  # "idle" | "running" | "needs_help" | "completed" | "failed" | "stopped"
     error_message: str | None = None
     failed_step_index: int | None = None
     failed_step_expr: str | None = None
@@ -167,6 +170,12 @@ class ExecutionStatus:
     relaunches: int = 0
     # 启动时传的参数，只对这一次运行有效
     params: dict[str, Any] = field(default_factory=dict)
+    # 这次运行的报告编号（var/runs/<run_id>/report.json）
+    run_id: str = ""
+    # 正在求助时的现场；不在求助时为 None
+    assist: dict[str, Any] | None = None
+    # 步骤失败时会不会先求助
+    assist_enabled: bool = False
 
     def json(self) -> dict[str, Any]:
         return {
@@ -195,6 +204,9 @@ class ExecutionStatus:
             "stuck_at": self.stuck_at,
             "game_hung": self.game_hung,
             "relaunches": self.relaunches,
+            "run_id": self.run_id,
+            "assist": self.assist,
+            "assist_enabled": self.assist_enabled,
         }
 
 
@@ -260,6 +272,7 @@ def _get_step_hint(step_expr: str) -> str:
         "ensure_screen": "🧭 认清画面并退回",
         "if_stamina_batch": "🔀 按体力安排分支",
         "stamina_batch_done": "⚡ 记一场已领奖",
+        "report": "📊 记一项数据",
         "sleep": "⏱ 延时等待",
         "attach_hud": "🪟 附着 HUD 叠加层",
         "detach_hud": "🚫 关闭 HUD 叠加层",
@@ -817,7 +830,7 @@ def _resolve_game_for_script(
     return None
 
 
-class ScriptRunner:
+class ScriptRunner(RunSupportMixin):
     def __init__(
         self,
         overlay: LogOverlay | None = None,
@@ -856,7 +869,10 @@ class ScriptRunner:
         self._last_work_hwnd: int | None = None
         self._last_work_pos: tuple[int, int] | None = None
 
+        self._init_run_support()
+
         def _forward_to_overlay(entry: Any) -> None:
+            self._report_log(entry)
             lvl = str(getattr(entry, "level", "INFO")).upper()
             if lvl == "DEBUG":
                 return
@@ -872,6 +888,7 @@ class ScriptRunner:
                 self._current_status.elapsed_seconds = round(time.time() - self._current_status.started_at, 1)
             self._current_status.snap_back = self._snap_back
             self._current_status.virtual_display = self._virtual_display
+            self._current_status.assist = self._assist_desk.snapshot()
             return self._current_status
 
     def get_virtual_display(self) -> bool:
@@ -1081,6 +1098,7 @@ class ScriptRunner:
             if not self._current_status.is_running or self._current_status.is_paused:
                 return False
             self._pause_event.clear()
+            self._pause_clock(True)
             self._current_status.is_paused = True
             self._current_status.status = "paused"
         log_service.warn("SCRIPT", "⏸️ 脚本执行已暂停 (可按热键或点击继续恢复)")
@@ -1092,9 +1110,10 @@ class ScriptRunner:
         with self._lock:
             if not self._current_status.is_running or not self._current_status.is_paused:
                 return False
+            self._pause_clock(False)
             self._pause_event.set()
             self._current_status.is_paused = False
-            self._current_status.status = "running"
+            self._current_status.status = "needs_help" if self._assist_desk.snapshot() else "running"
         log_service.info("SCRIPT", "▶️ 脚本执行已恢复继续")
         if self._overlay:
             self._overlay.write("▶️ 任务恢复执行")
@@ -1104,10 +1123,8 @@ class ScriptRunner:
         with self._lock:
             if not self._current_status.is_running:
                 return False
-            if self._current_status.is_paused:
-                return self.resume()
-            else:
-                return self.pause()
+            paused = self._current_status.is_paused
+        return self.resume() if paused else self.pause()
 
     def _wait_if_paused(self, stop_event: Event | None = None) -> bool:
         """如果处于暂停状态则在此挂起等待。返回 False 表示已收到终止信号。"""
@@ -1122,6 +1139,7 @@ class ScriptRunner:
         stopped = False
         with self._lock:
             self._stop_event.set()
+            self._pause_clock(False)
             self._pause_event.set()  # 唤醒挂起的暂停
             if self._current_status.is_running:
                 self._current_status.is_running = False
@@ -1130,8 +1148,11 @@ class ScriptRunner:
                 self._current_status.error_message = "执行已被用户手动中止。"
                 self._current_status.elapsed_seconds = round(time.time() - self._current_status.started_at, 1)
                 stopped = True
+        self._assist_desk.wake()
         if stopped:
             self._release_held_inputs()
+            if (recorder := self._recorder()) is not None:
+                recorder.finish("cancelled", "运行被手动停止。")
             log_service.warn("SCRIPT", "自动化执行流程已被用户手动中止。")
             if self._overlay:
                 self._overlay.write("已中止执行")
@@ -1483,20 +1504,28 @@ class ScriptRunner:
         *,
         timed_out: bool = False,
         log_prefix: str = "",
+        expected: bool = False,
     ) -> bool:
-        """统一处理视觉与重试步骤的失败策略（skip_script / skip / abort）。"""
+        """统一处理视觉与重试步骤的失败策略（skip_script / skip / abort）。
+
+        expected：这是正常情况（例如体力不够），走失败策略但不用求助。
+        """
         policy = (on_failure or "abort").strip().lower()
         prefix = f"{log_prefix}；" if log_prefix else ""
         if policy in {"skip_script", "exit_script", "abort_script"}:
             log_service.warn("SCRIPT", f"⚠️ {reason}，{prefix}按失败策略【跳过本脚本】。", warn_detail)
-            raise SkipScriptException(reason)
+            skip = SkipScriptException(reason)
+            skip.expected = expected
+            raise skip
         if policy in {"skip", "continue", "ignore"}:
             log_service.warn("SCRIPT", f"⚠️ {reason}，{prefix}按失败策略【跳过本动作】继续。", warn_detail)
             self._record_step_skip(reason)
             return True
         if log_prefix:
             log_service.warn("SCRIPT", f"⚠️ {reason}，{log_prefix}", warn_detail)
-        raise TimeoutError(reason) if timed_out else RuntimeError(reason)
+        failure = TimeoutError(reason) if timed_out else RuntimeError(reason)
+        failure.expected = expected  # type: ignore[attr-defined]
+        raise failure
 
     def _resolve_template_candidates(
         self,
@@ -2285,6 +2314,7 @@ class ScriptRunner:
                         else ""
                     )
                     phase_info = " [相位锁定]" if synced_cfg.phase_locked else ""
+                    self._report_stamina(reading=observed_cur, limit=observed_cap or cfg.max_stamina, name=cfg.stamina_name)
                     log_service.info("SCRIPT", f"⚡ OCR 校准{cfg.stamina_name}: {observed_cur}/{observed_cap}{phase_info}{err_info}")
 
         if sync_only:
@@ -2316,17 +2346,39 @@ class ScriptRunner:
 
         if not plan.should_run:
             manager.record_run_result(game_id, status="skipped", summary=plan.reason)
+            self._report_stamina(spent=0, name=cfg.stamina_name)
             return self._handle_step_failure(
                 on_failure,
                 plan.reason,
                 {"game_id": game_id, "target": target.id, "stamina": plan.current_stamina},
+                expected=True,
             )
 
         if dry_run:
             manager.record_run_result(game_id, status="dry_run", summary=plan.reason)
             return True
 
-        def _clear_batches(run_once: Any, runs: int) -> bool:
+        def _read_stamina_after() -> None:
+            """刷完后画面上正好有体力数字就记进报告；看不到就不记，不拿推算的数充数。"""
+            if observed_cur is None:
+                return
+            try:
+                frame, _, _ = self._latest_match_frame()
+                reading = read_stamina_from_frame(
+                    frame,
+                    region=cfg.ocr_region,
+                    expected_max=cfg.max_stamina,
+                    lang=str(getattr(game, "ocr_lang", "") or ""),
+                )
+            except GameHungError:
+                raise
+            except Exception as error:
+                log_service.debug("SCRIPT", f"刷完后没读到{cfg.stamina_name}: {error}")
+                return
+            if reading is not None:
+                self._report_stamina(reading=reading[0])
+
+        def _clear_batches(run_once: Any, runs: int, script_id: str) -> bool:
             """跑刷本流程，按实际领到奖励的场次记账；中途失败先退出副本，再按失败策略处理。"""
             progress: dict[str, Any] = {"batches": list(plan.batches), "done": 0}
             self._stamina_run = progress
@@ -2346,7 +2398,12 @@ class ScriptRunner:
                 spent = sum(plan.batches[:claimed]) * target.cost_per_unit
                 if spent:
                     manager.record_consumption(game_id, spent)
+                # 报告里的消耗只认脚本逐场记下的领奖（stamina_batch_done）；脚本不逐场记时说不准，报 null
+                counted = self._scripts_mention(script_id, "stamina_batch_done") and progress["done"] <= len(plan.batches)
+                claimed_spent = sum(plan.batches[: progress["done"]]) * target.cost_per_unit
+                self._report_stamina(spent=claimed_spent, spent_unknown=not counted, name=cfg.stamina_name)
             if not failure:
+                _read_stamina_after()
                 manager.record_run_result(game_id, status="succeeded", summary=f"消耗 {spent} {cfg.stamina_name}（{claimed} 场）")
                 return True
             self._release_held_inputs()
@@ -2356,14 +2413,15 @@ class ScriptRunner:
             exit_script = str(getattr(game, "stamina_exit_script", "") or "")
             if exit_script and self._has_script(exit_script):
                 try:
-                    _run_named_script(exit_script)
+                    with self._mute_assist():
+                        _run_named_script(exit_script)
                 except (SkipScriptException, RuntimeError, TimeoutError) as error:
                     log_service.warn("SCRIPT", f"没能退出副本：{getattr(error, 'reason', '') or error}")
             return self._handle_step_failure(on_failure, summary, detail)
 
         if target.script_id:
             return _clear_batches(
-                lambda: _run_named_script(target.script_id), len(plan.batches) if repeat_batches else 1
+                lambda: _run_named_script(target.script_id), len(plan.batches) if repeat_batches else 1, target.script_id
             )
 
         if game_id == "starrail":
@@ -2372,6 +2430,21 @@ class ScriptRunner:
             )
             is_cultivation_target = target.category == "培养目标" or target.id.startswith("cultivate_")
             entry_kw = target.entry_text or target.category or "拟造花萼（金）"
+            self._report_stamina(spent=0, name=cfg.stamina_name)
+
+            def _finish_fight(units: int) -> bool:
+                """等到结算画面才算打完一场、记一次消耗；开打了却没看到结算，就说不清这场扣没扣。"""
+                settled = False
+                try:
+                    settled = _exec_sub('find_text(text="退出关卡", region="0.28 0.84 0.18 0.12", action="click", timeout_seconds=300)')
+                finally:
+                    if not settled:
+                        self._report_stamina(spent_unknown=True)
+                if settled:
+                    manager.record_consumption(game_id, units * target.cost_per_unit)
+                    self._report_stamina(spent=units * target.cost_per_unit)
+                return settled
+
             for batch_idx, batch_units in enumerate(plan.batches, 1):
                 if stop_event.is_set():
                     return False
@@ -2397,7 +2470,9 @@ class ScriptRunner:
                             if hit_done is not None:
                                 done_reason = "当前培养目标已完成等级、行迹的提升，暂无未完成材料需求"
                                 manager.record_run_result(game_id, status="skipped", summary=done_reason)
-                                return self._handle_step_failure(on_failure, done_reason, {"game_id": game_id, "target": target.id})
+                                return self._handle_step_failure(
+                                    on_failure, done_reason, {"game_id": game_id, "target": target.id}, expected=True
+                                )
 
                         _exec_sub(f'find_text(text="前往", region="0.72 0.24 0.22 0.14", action="click", timeout_seconds=5, on_failure="{on_failure}")')
                         _exec_sub("sleep(seconds=1.5)")
@@ -2414,7 +2489,8 @@ class ScriptRunner:
                         _exec_sub('find_text(text="挑战", region="0.62 0.85 0.36 0.14", action="click", timeout_seconds=10)')
                         _exec_sub("sleep(seconds=2.0)")
                         _exec_sub('find_text(text="开始挑战", region="0.75 0.85 0.25 0.15", action="click", timeout_seconds=10)')
-                        _exec_sub('find_text(text="退出关卡", region="0.28 0.84 0.18 0.12", action="click", timeout_seconds=300)')
+                        if not _finish_fight(batch_units):
+                            return False
                         _exec_sub("sleep(seconds=3.5)")
                         _exec_sub("click(x=1858, y=64)")
                         _exec_sub("sleep(seconds=1.5)")
@@ -2430,7 +2506,8 @@ class ScriptRunner:
                                 if not _exec_sub("click(x=1846, y=824)") or not _exec_sub("sleep(seconds=0.08)"):
                                     return False
                         _exec_sub('find_text(text="开始挑战", region="0.72 0.85 0.26 0.14", action="click", timeout_seconds=10)')
-                        _exec_sub('find_text(text="退出关卡", region="0.28 0.84 0.18 0.12", action="click", timeout_seconds=300)')
+                        if not _finish_fight(batch_units):
+                            return False
                         _exec_sub("sleep(seconds=3.5)")
                         _exec_sub("click(x=1858, y=64)")
                         _exec_sub("sleep(seconds=1.5)")
@@ -2463,12 +2540,15 @@ class ScriptRunner:
                 _exec_sub('find_text(text="挑战", region="0.62 0.85 0.36 0.14", action="click", timeout_seconds=10)')
                 _exec_sub("sleep(seconds=2.0)")
                 _exec_sub('find_text(text="开始挑战", region="0.75 0.85 0.25 0.15", action="click", timeout_seconds=10)')
-                _exec_sub('find_text(text="退出关卡", region="0.28 0.84 0.18 0.12", action="click", timeout_seconds=300)')
+                if not _finish_fight(batch_units):
+                    return False
                 _exec_sub("sleep(seconds=3.5)")
                 _exec_sub("click(x=1858, y=64)")
                 _exec_sub("sleep(seconds=1.5)")
 
-            manager.record_consumption(game_id, plan.total_units * target.cost_per_unit)
+            if stop_event.is_set():
+                return False
+            _read_stamina_after()
             manager.record_run_result(game_id, status="succeeded", summary=plan.reason)
             return True
 
@@ -2496,7 +2576,7 @@ class ScriptRunner:
                 elif has_squad_enter:
                     _run_named_script("endfield_helper_stage_squad_and_enter")
 
-            return _clear_batches(_run_native, 1)
+            return _clear_batches(_run_native, 1, "endfield_helper_stage_squad_and_enter")
 
         reason = f"去向「{target.label}」未绑定 script_id 且无内置适配流程"
         manager.record_run_result(game_id, status="failed", summary=reason)
@@ -2525,6 +2605,18 @@ class ScriptRunner:
         depth: int = 0,
         max_depth: int = 10,
     ) -> bool:
+        """执行一步。开着协助时，失败会先停下来求助（见 run_support），再按失败策略处理。"""
+        return self._step_with_help(step_expr, game, stop_event, depth, max_depth)
+
+    def _perform_step(
+        self,
+        step_expr: str,
+        game: Any | None,
+        stop_event: Event | None,
+        depth: int,
+        max_depth: int,
+        on_failure: str = "",
+    ) -> bool:
         if depth > max_depth:
             raise RecursionError(f"脚本嵌套执行超过最大深度限制 ({max_depth})，可能存在循环引用。")
         evt = stop_event or self._stop_event
@@ -2533,6 +2625,8 @@ class ScriptRunner:
 
         kind, params = _parse_step_expression(step_expr)
         params = fill_params(params, self._run_params)
+        if on_failure:
+            params["on_failure"] = on_failure
         if self._programs is not None:
             check_step_programs(self._programs, kind, params)
         if game is not None:
@@ -3288,6 +3382,9 @@ class ScriptRunner:
         elif kind == "walk_to_glow":
             return self._execute_walk_to_glow(params, game=game, stop_event=evt, depth=depth, max_depth=max_depth)
 
+        elif kind == "report":
+            return self._execute_report(params, game)
+
         elif kind == "stamina_batch_done":
             if self._stamina_run is not None:
                 self._stamina_run["done"] += 1
@@ -3442,11 +3539,11 @@ class ScriptRunner:
                 tmpl_detail,
             )
 
-            start_t = time.monotonic()
+            start_t = self._active_clock()
             for iter_i in range(max_iter):
                 if evt.is_set():
                     return False
-                if max_duration > 0.0 and (time.monotonic() - start_t) >= max_duration:
+                if max_duration > 0.0 and (self._active_clock() - start_t) >= max_duration:
                     if on_failure in {"skip_script", "exit_script", "abort_script"}:
                         log_service.warn("SCRIPT", f"🔄 循环超时 ({max_duration:.1f}秒)，按失败策略【跳过本脚本】，提前结束当前脚本。")
                         raise SkipScriptException(f"循环超时 ({max_duration:.1f}s)")
@@ -3573,6 +3670,7 @@ class ScriptRunner:
             entry["skipped_reasons"] = list(skipped_reasons[:10])
         with self._lock:
             self._current_status.script_outcomes.append(entry)
+        self._report_outcome(entry)
 
     def run_script(
         self,
@@ -3583,8 +3681,27 @@ class ScriptRunner:
         *,
         snap_back: bool | None = None,
         params: dict[str, Any] | None = None,
+        options: RunOptions | None = None,
     ) -> bool:
-        """params：脚本声明过的参数这次取什么值，只对这次运行有效。"""
+        """params：脚本声明过的参数这次取什么值，只对这次运行有效。options：从哪启动、失败时要不要求助。"""
+
+        def body() -> bool:
+            return self._run_script(script, game, stop_event, parent_task, snap_back=snap_back, params=params)
+
+        if parent_task is not None:
+            return body()
+        return self._tracked_run("script", script, _resolve_game_for_script(script, game, self._profile_registry), options, body)
+
+    def _run_script(
+        self,
+        script: ScriptProfile,
+        game: Any | None,
+        stop_event: Event | None,
+        parent_task: TaskProfile | None,
+        *,
+        snap_back: bool | None,
+        params: dict[str, Any] | None,
+    ) -> bool:
         if parent_task is None:
             self._run_params = self._start_params([script.id], params)
         resolved_game = _resolve_game_for_script(script, game, self._profile_registry)
@@ -3614,8 +3731,11 @@ class ScriptRunner:
                     started_at=time.time(),
                     snap_back=use_snap_back,
                     params=dict(params or {}),
+                    run_id=self.current_run_id(),
+                    assist_enabled=bool(self._active_run and self._active_run.options.assist),
                 )
 
+        self._track_script(script)
         skipped: tuple[int, str, str] | None = None
         log_service.info("SCRIPT", f"====== 开始执行脚本「{script.name}」{game_desc}({len(script.steps)} 个动作) ======")
         if resolved_game is not None and getattr(resolved_game, "window_size", "") and sys.platform == "win32":
@@ -3638,17 +3758,7 @@ class ScriptRunner:
                 position += 1
                 idx = position
                 if not self._wait_if_paused(evt):
-                    break
-                if evt.is_set():
-                    with self._lock:
-                        self._current_status.is_running = False
-                        self._current_status.status = "stopped"
-                        self._current_status.error_message = "执行已被用户手动中止。"
-                        self._current_status.elapsed_seconds = round(time.time() - self._current_status.started_at, 1)
-                    self._release_held_inputs()
-                    log_service.warn("SCRIPT", f"脚本「{script.name}」已由用户中止。")
-                    self._record_outcome(script, "stopped", step_index=idx, step=step_expr)
-                    return False
+                    return self._stopped_at(script, idx, step_expr)
 
                 with self._lock:
                     if parent_task is None:
@@ -3662,6 +3772,8 @@ class ScriptRunner:
 
                 log_service.debug("SCRIPT", f"[{idx:02d}/{len(script.steps):02d}] {step_expr}")
                 step_kind, _ = _parse_step_expression(step_expr)
+                if (recorder := self._recorder()) is not None:
+                    recorder.heartbeat()
                 try:
                     self.execute_step(step_expr, game=resolved_game, stop_event=evt)
                 except SkipScriptException as sse:
@@ -3673,6 +3785,9 @@ class ScriptRunner:
                     break
                 except Exception as e:
                     self._release_held_inputs()
+                    if evt.is_set() or self._stop_event.is_set():
+                        # 停下来的过程中步骤报错不算失败
+                        return self._stopped_at(script, idx, step_expr)
                     if isinstance(e, GameHungError) and self._may_relaunch():
                         if parent_task is not None:
                             if self._relaunch_position(parent_task, script.id, resolved_game) is not None:
@@ -3710,6 +3825,8 @@ class ScriptRunner:
                     if self._overlay:
                         self._overlay.write(f"执行中断: {script.name}")
                     return False
+                if evt.is_set() or self._stop_event.is_set():
+                    return self._stopped_at(script, idx, step_expr)
                 if use_snap_back and step_kind in _INPUT_STEP_KINDS:
                     with self._lock:
                         holding = bool(self._held_scan_codes or self._held_mouse_buttons)
@@ -3755,6 +3872,19 @@ class ScriptRunner:
                 if self._skip_stack:
                     self._skip_stack.pop()
 
+    def _stopped_at(self, script: ScriptProfile, step_index: int, step: str) -> bool:
+        """运行被停止：记下停在哪一步。停止不是做完，也不是失败。"""
+        with self._lock:
+            self._current_status.is_running = False
+            self._current_status.is_paused = False
+            self._current_status.status = "stopped"
+            self._current_status.error_message = "执行已被用户手动中止。"
+            self._current_status.elapsed_seconds = round(time.time() - self._current_status.started_at, 1)
+        self._release_held_inputs()
+        log_service.info("SCRIPT", f"脚本「{script.name}」停在步骤 [{step_index}]，已由用户中止。")
+        self._record_outcome(script, "stopped", step_index=step_index, step=step)
+        return False
+
     def _relaunch_position(self, task: TaskProfile, script_id: str, game: Any | None) -> int | None:
         """任务在这个脚本卡死时该从第几个脚本重来；不在启动阶段、或任务里没有打开游戏的那一步，返回 None。"""
         phase = launch_phase(self._profile_registry, game)
@@ -3776,11 +3906,28 @@ class ScriptRunner:
         snap_back: bool | None = None,
         params: dict[str, Any] | None = None,
         from_script: str = "",
+        options: RunOptions | None = None,
     ) -> bool:
         """from_script：从任务里的这个脚本开始跑，前面的不再执行（中断处理好后接着跑用）。
 
         params：任务里的脚本声明过的参数这次取什么值，只对这次运行有效。
+        options：从哪启动、失败时要不要求助。
         """
+        def body() -> bool:
+            return self._run_task(task, scripts_map, stop_event, snap_back=snap_back, params=params, from_script=from_script)
+
+        return self._tracked_run("task", task, self._game_by_id(task.game_id), options, body)
+
+    def _run_task(
+        self,
+        task: TaskProfile,
+        scripts_map: dict[str, ScriptProfile],
+        stop_event: Event | None,
+        *,
+        snap_back: bool | None,
+        params: dict[str, Any] | None,
+        from_script: str,
+    ) -> bool:
         self._run_params = self._start_params(task_script_ids(task, from_script), params)
         evt = stop_event or self._stop_event
         evt.clear()
@@ -3805,6 +3952,8 @@ class ScriptRunner:
                 started_at=time.time(),
                 snap_back=use_snap_back,
                 params=dict(params or {}),
+                run_id=self.current_run_id(),
+                assist_enabled=bool(self._active_run and self._active_run.options.assist),
             )
 
         log_service.info("TASK", f"====== 开始执行任务流水线「{task.name}」({len(items) - start} 个步骤{'，从中断处接着跑' if from_script else ''}) ======")
@@ -3883,7 +4032,12 @@ class ScriptRunner:
                         with self._lock:
                             self._current_status.total_steps = enabled_from(position)
                             self._current_status.script_outcomes.clear()
+                        if (recorder := self._recorder()) is not None:
+                            recorder.restart_scripts()
                         continue
+                if not success and evt.is_set():
+                    log_service.info("TASK", f"任务「{task.name}」已中止。")
+                    return False
                 if not success:
                     log_service.error("TASK", f"任务流水线「{task.name}」在步骤 [{idx}] 失败并终止。")
                     return False

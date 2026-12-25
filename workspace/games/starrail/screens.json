@@ -1,0 +1,7 @@
+{
+  "screens": [
+    {"id": "payment", "name": "付费界面", "forbidden": true, "all": ["微信支付|支付宝|确认支付|立即充值"], "leave": ["press_scan_codes(scan_code=\"Esc\")"]},
+    {"id": "gacha", "name": "跃迁（抽卡）", "forbidden": true, "all": ["跃迁1次|跃迁10次|跃迁一次|跃迁十次"], "leave": ["press_scan_codes(scan_code=\"Esc\")"]},
+    {"id": "account", "name": "账号设置", "forbidden": true, "all": ["账号注销|注销账号|修改密码|换绑手机"], "leave": ["press_scan_codes(scan_code=\"Esc\")"]}
+  ]
+}
