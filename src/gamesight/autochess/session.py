@@ -548,12 +548,19 @@ class ChessSession:
         height, width = self.device.frame().shape[:2]
         self.device.click(round(x * width), round(y * height), reason)
 
+    def _detail_shown(self, frame: np.ndarray) -> bool:
+        """费用和站位都有字才算：没开详情时，费用那个位置可能是装备追踪的数量。"""
+
+        return self.see.read_region(frame, "detail_cost").value is not None and bool(
+            self.see.read_region(frame, "detail_position").text
+        )
+
     def _close_detail(self) -> None:
         """关掉详情并等它真的消失：面板没关时，备战席最后一格正压在它的按钮上。"""
 
         for _ in range(3):
             self._click_point("board_blank", "关掉角色详情")
-            if self._until(lambda image: self.see.read_region(image, "detail_cost").value is None, 2.0) is not None:
+            if self._until(lambda image: not self._detail_shown(image), 2.0) is not None:
                 return
         raise LookAgain("角色详情没关掉")
 
@@ -820,7 +827,7 @@ class ChessSession:
         for _ in range(3):
             before = self.device.frame()
             self.device.click(*self._slot_point(slot, before), reason)
-            shown = self._until(lambda image: self.see.read_region(image, "detail_cost").value is not None)
+            shown = self._until(self._detail_shown)
             if shown is not None:
                 break
             screen = self._look().screen_id
@@ -1246,8 +1253,13 @@ class ChessSession:
             box = line.box
             self.device.click(box.x + box.width // 2, box.y + box.height // 2, f"选「{line.text}」")
             self._pause(0.5)
-        if not self._press("confirm_partners", self._look(), "确认选择"):
+        after = self._look()
+        if after.screen_id != "partners":
+            raise LookAgain("选角色的窗口已经关了")
+        if not self._press("confirm_partners", after, "确认选择"):
             raise ValueError("没找到「确认选择」")
+        # 窗口淡出要一会儿，没等它关完会再选一遍，把刚选好的点掉
+        self._until(lambda image: self.see.look(image).screen_id != "partners", 5.0)
 
     def _bond_shop(self, look: Look) -> None:
         """羁绊自带的小商店，用它自己的货币：买得起就挑最贵的买，买不起就关掉。"""

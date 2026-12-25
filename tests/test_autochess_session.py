@@ -192,6 +192,7 @@ class FakeGame:
             if self.card:
                 self._board_card(state.at(Slot(*self.card)))
             self._write("商店", buttons["open_shop"]["region"])
+            self._write("2", regions["detail_cost"]["box"])  # 装备追踪的数量，正好在详情里费用的位置
             self._write("选择主角", buttons["protagonist"]["region"])
         elif self.screen == "nowhere":
             self._write("没见过的界面", "0.40 0.40 0.20 0.10")
@@ -1312,3 +1313,23 @@ def test_place_is_told_from_the_chess_screens() -> None:
         game.frame()
         assert chess_place(workspace, "starrail", game.lines, (WIDTH, HEIGHT)) == place, screen
     assert chess_place(workspace, "nobody", game.lines, (WIDTH, HEIGHT)) == ""
+
+
+def test_the_partner_window_is_given_time_to_close(monkeypatch) -> None:
+    """确认后窗口淡出要一会儿，不能当成新的一次又选一遍。"""
+
+    game = FakeGame(_profile())
+    session = _session(game)
+    clicks, looks = [], iter(["partners", "partners", "partners", "prep"])
+    look = SimpleNamespace(screen_id="partners", frame=None, lines=[])
+    line = TextLine("黄泉", 0.99, Rect(10, 10, 20, 10), ())
+    monkeypatch.setattr(game, "click", lambda *_: None)
+    monkeypatch.setattr(session, "_number", lambda *_: 1)
+    monkeypatch.setattr(session.see, "lines_in", lambda *_: [line])
+    monkeypatch.setattr(session.see, "look", lambda _frame: SimpleNamespace(screen_id=next(looks)))
+    monkeypatch.setattr(session, "_press", lambda name, *_: clicks.append(name) or True)
+    session._pick_partners(look)
+    assert clicks == ["confirm_partners"] and next(looks, None) is None
+    monkeypatch.setattr(session.see, "look", lambda _frame: SimpleNamespace(screen_id="prep"))
+    with pytest.raises(LookAgain):
+        session._pick_partners(look)
