@@ -17,7 +17,7 @@ from gamesight.autochess.choices import hp_loss, score_options, unsure_why
 from gamesight.autochess.guides import UNKNOWN_UNIT, GuideStore
 from gamesight.autochess.memory import MatchMemory
 from gamesight.autochess.models import Action, GameState, Slot, Unit
-from gamesight.autochess.perception import Perception
+from gamesight.autochess.perception import Perception, Reading
 from gamesight.autochess.profile import load_profile
 from gamesight.autochess.session import ChessSession, ChessStuck, LookAgain, Options, Stopped, split_exp
 from gamesight.autochess.simulator import ASSUMED, Simulation
@@ -1105,6 +1105,23 @@ def test_a_number_the_enlarged_crop_misreads_is_read_again_as_shown() -> None:
 
     see = Perception(load_profile(FOLDER), reader=Reader())
     assert see.read_region(np.zeros((1080, 1920, 3), np.uint8), "level").value == 3
+
+
+@pytest.mark.parametrize(("label", "opened"), [("打开商店", True), ("奇兽花园", False)])
+def test_only_the_real_bond_shop_is_opened(monkeypatch, label, opened) -> None:
+    game = FakeGame(_profile())
+    session, clicks = _session(game), []
+    monkeypatch.setattr(session.see, "read_region", lambda *_a, **_k: Reading("214", 1.0, 214))
+    monkeypatch.setattr(session.see, "look", lambda _frame: None)
+    monkeypatch.setattr(session.see, "lines_in", lambda *_a: [TextLine(label, 1.0, Rect(0, 0, 1, 1), ())])
+    monkeypatch.setattr(session, "_click_point", lambda name, _reason: clicks.append(name))
+    monkeypatch.setattr(session, "_until_left", lambda _screen: None)
+    if opened:
+        with pytest.raises(LookAgain):
+            session._open_bond_shop(game.frame())
+    else:
+        session._open_bond_shop(game.frame())
+    assert clicks == (["bond_shop_open"] if opened else [])
 
 
 def test_chimera_cards_are_read_as_a_choice_without_the_detail_buttons() -> None:

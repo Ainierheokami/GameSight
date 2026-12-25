@@ -1306,6 +1306,9 @@ class ChessSession:
         saved = self.see.item("regions", "bond_shop_saved")
         value = self.see.read_region(frame, "bond_shop_saved").value if saved.get("calibrated") else None
         if isinstance(value, int) and value >= int(self.profile.strategy["bond_shop_from"]):
+            # 同一个位置，别的羁绊放的是别的东西：奇兽花园的能量「2/4」会读成 214
+            if not any("商店" in line.text for line in self.see.lines_in(self.see.look(frame), "bond_shop_label")):
+                return
             self._click_point("bond_shop_open", f"羁绊商店的货币攒到 {value}，打开看看")
             # 商店从旁边滑出来，没盖住棋盘前看着还是备战；这时去点角色会点到商店里的牌
             self._until_left("prep")
