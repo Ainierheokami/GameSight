@@ -12,6 +12,9 @@ type ApiScreen = {
   forbidden?: boolean;
   texts?: string[];
   leave?: string[];
+  go?: string[];
+  destination?: boolean;
+  calibrated?: boolean;
 };
 
 /** 每个游戏的画面规则。规则只在工作区文件里改，进页面读一次、重新扫描时再读。 */

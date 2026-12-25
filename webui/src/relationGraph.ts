@@ -26,7 +26,17 @@ export type ScreenRule = {
   forbidden?: boolean;
   texts: string[];
   leave: string[];
+  /** 从这里能直接去的画面 id */
+  go?: string[];
+  /** 能不能当「回到……」的目标；旧后端没有这个字段 */
+  destination?: boolean;
+  /** false：文字还没在真机上核对过 */
+  calibrated?: boolean;
 };
+
+/** 能选来当目标的画面；旧后端没说哪些能去时只给大世界。 */
+export const destinationsOf = (rules: ScreenRule[]): ScreenRule[] =>
+  rules.some((rule) => rule.destination !== undefined) ? rules.filter((rule) => rule.destination) : rules.filter((rule) => rule.id === "world");
 
 export type ScriptLinks = {
   tasks: { id: string; name: string; enabled: boolean }[];

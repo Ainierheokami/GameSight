@@ -22,6 +22,7 @@ from gamesight.input.contracts import InputController
 from gamesight.core.managed import ManagedPrograms, NotManagedError, game_process_name
 from gamesight.core.run_reports import RunOptions
 from gamesight.core.run_support import RunSupportMixin
+from gamesight.core.screen_nav import ScreenNavMixin
 from gamesight.input.guarded import GuardedInputController
 from gamesight.input.quiet import InputCancelled, InputInterrupted, InputSession, QuietSettingsStore, QuietUnavailable
 from gamesight.input.sendinput import OWN_INPUT_TAG, SendInputController
@@ -854,7 +855,7 @@ def _resolve_game_for_script(
     return None
 
 
-class ScriptRunner(RunSupportMixin):
+class ScriptRunner(ScreenNavMixin, RunSupportMixin):
     def __init__(
         self,
         overlay: LogOverlay | None = None,
@@ -2150,129 +2151,6 @@ class ScriptRunner(RunSupportMixin):
 
         return wanted, look
 
-    def _screen_rules(self, game: Any | None) -> list[Any]:
-        from gamesight.vision.screens import load_rules
-
-        game_id = str(getattr(game, "id", "") or "")
-        paths = getattr(self._profile_registry, "paths", None)
-        workspace = getattr(paths, "workspace_dir", None)
-        if not game_id or not workspace:
-            return []
-        return load_rules(Path(workspace), game_id)
-
-    def _recognize_screen(self, rules: list[Any], game: Any | None) -> tuple[Any | None, list[str]]:
-        """看一眼整个画面，返回（认出的画面, 画面上的文字）。"""
-        from gamesight.vision.ocr import text_reader
-        from gamesight.vision.screens import recognize
-
-        frame, _, _ = self._latest_match_frame()
-        lines = text_reader.read(frame, lang=str(getattr(game, "ocr_lang", "") or ""))
-        height, width = frame.shape[:2]
-        return recognize(rules, lines, (width, height)), [line.text for line in lines]
-
-    def _clear_popup(self, game: Any | None, stop_event: Event, depth: int, max_depth: int) -> bool:
-        """要找的东西没出现时，看看是不是被弹窗挡住了；关掉了弹窗返回 True。"""
-        if self._handling_screen or not (rules := self._screen_rules(game)):
-            return False
-        rule, _seen = self._recognize_screen(rules, game)
-        if rule is None:
-            return False
-        if rule.kind == "stop":
-            raise RuntimeError(f"停在「{rule.name}」：{rule.reason or '需要人来处理'}")
-        if rule.kind != "popup":
-            return False
-        log_service.info("SCRIPT", f"🪟 被弹窗「{rule.name}」挡住了，先关掉再继续。")
-        return self._leave_screen(rule, game, stop_event, depth, max_depth)
-
-    def _leave_screen(self, rule: Any, game: Any | None, stop_event: Event, depth: int, max_depth: int) -> bool:
-        previous, self._handling_screen = self._handling_screen, True
-        try:
-            for step in rule.leave:
-                if not self.execute_step(step, game=game, stop_event=stop_event, depth=depth + 1, max_depth=max_depth):
-                    return False
-            return True
-        except (SkipScriptException, TimeoutError) as error:
-            # 画面可能已经自己变了，交给下一轮重新认
-            log_service.debug("SCRIPT", f"离开「{rule.name}」时没按预期完成: {getattr(error, 'reason', '') or error}")
-            return True
-        finally:
-            self._handling_screen = previous
-
-    def _execute_ensure_screen(
-        self, params: dict[str, str], *, game: Any | None, stop_event: Event, depth: int, max_depth: int
-    ) -> bool:
-        """先认清现在停在哪个画面，再按规则一步步退回目标画面。"""
-        rules = self._screen_rules(game)
-        wanted = params.get("screen", "world").strip() or "world"
-        target = next((rule for rule in rules if rule.id == wanted), None)
-        if target is None:
-            raise ValueError(f"screens.json 里没有画面「{wanted}」，可选: {', '.join(r.id for r in rules) or '（这个游戏还没有画面规则）'}")
-        deadline = self._active_clock() + max(5.0, float(params.get("timeout_seconds", "90")))
-        attempts: dict[str, int] = {}
-        # 不认识的画面先等动画过去，再依次试这几种通用退法
-        fallback = [None, None, 'press_scan_codes(scan_code="Esc")', None, 'press_scan_codes(scan_code="Esc")', None]
-        unknown = 0
-        blank = 0
-        confirmed = 0
-        last_name = ""
-        seen: list[str] = []
-        reason = ""
-        while self._active_clock() < deadline:
-            if stop_event.is_set():
-                return False
-            rule, seen = self._recognize_screen(rules, game)
-            name = rule.name if rule else "不认识的画面"
-            if name != last_name:
-                log_service.info("SCRIPT", f"🧭 现在停在：{name}", {"seen_text": seen[:40]})
-                last_name = name
-            if rule is target:
-                confirmed += 1
-                if confirmed >= 2:  # 过场中途可能闪过一下，连着两次都是才算到了
-                    return True
-                time.sleep(0.4)
-                continue
-            confirmed = 0
-            if not seen and blank < 8:  # 黑屏或过场，一个字都没有，等它过去
-                blank += 1
-                time.sleep(1.5)
-                continue
-            if rule is None:
-                if unknown >= len(fallback):
-                    reason = "停在不认识的画面，试过等待和 Esc 都退不出来"
-                    break
-                step = fallback[unknown]
-                unknown += 1
-                if step:
-                    self.execute_step(step, game=game, stop_event=stop_event, depth=depth + 1, max_depth=max_depth)
-                time.sleep(1.5)
-                continue
-            unknown = blank = 0
-            if rule.kind == "stop":
-                reason = f"停在「{rule.name}」：{rule.reason or '需要人来处理'}"
-                break
-            if rule.kind == "wait":
-                time.sleep(1.5)
-                continue
-            attempts[rule.id] = attempts.get(rule.id, 0) + 1
-            if attempts[rule.id] > 4:
-                reason = f"反复退不出「{rule.name}」"
-                break
-            if not self._leave_screen(rule, game, stop_event, depth, max_depth):
-                return False
-            time.sleep(1.0)
-        reason = reason or f"没能回到「{target.name}」，最后停在「{last_name}」"
-        detail = {"screen": last_name, "seen_text": seen[:40], "error_screenshot": self._capture_error_snapshot()}
-        return self._handle_step_failure(params.get("on_failure", "abort"), reason, detail)
-
-    def _describe_stuck_screen(self, game: Any | None) -> dict[str, Any] | None:
-        try:
-            rules = self._screen_rules(game)
-            rule, seen = self._recognize_screen(rules, game)
-            return {"screen": rule.name if rule else "不认识的画面", "seen_text": seen[:40]}
-        except Exception as error:
-            log_service.debug("SCRIPT", f"中断时没能看清画面: {error}")
-            return None
-
     def _has_script(self, script_id: str) -> bool:
         return bool(self._profile_registry and any(s.id == script_id for s in self._profile_registry.scripts()))
 
@@ -3230,6 +3108,10 @@ class ScriptRunner(RunSupportMixin):
         elif kind in {"click", "input_click"}:
             x = int(params.get("x", "0"))
             y = int(params.get("y", "0"))
+            if at := params.get("at", "").strip():  # 相对坐标，窗口多大都点同一处
+                left, top = (float(item) for item in at.split())
+                height, width = self._latest_match_frame()[0].shape[:2]
+                x, y = round(left * width), round(top * height)
             btn = params.get("button", "left")
             sx, sy = self._resolve_screen_point(x, y, game)
             if (sx, sy) != (x, y):
@@ -4054,7 +3936,7 @@ class ScriptRunner(RunSupportMixin):
                     runner_type="script",
                     target_id=script.id,
                     target_name=script.name,
-                    total_steps=len(script.steps),
+                    total_steps=len(script.steps) + bool(getattr(script, "finish_at", "")),
                     current_step_index=0,
                     status="running",
                     started_at=time.time(),
@@ -4070,6 +3952,9 @@ class ScriptRunner(RunSupportMixin):
             self._record_outcome(script, "failed", reason=quiet_problem)
             return False
 
+        steps = list(script.steps)
+        if parent_task is None and getattr(script, "finish_at", ""):
+            steps.append(self._finish_step(script.finish_at))
         skipped: tuple[int, str, str] | None = None
         log_service.info("SCRIPT", f"====== 开始执行脚本「{script.name}」{game_desc}({len(script.steps)} 个动作) ======")
         if resolved_game is not None and getattr(resolved_game, "window_size", "") and sys.platform == "win32":
@@ -4087,8 +3972,8 @@ class ScriptRunner(RunSupportMixin):
             self._skip_stack.append([])
         try:
             position = 0
-            while position < len(script.steps):
-                step_expr = script.steps[position]
+            while position < len(steps):
+                step_expr = steps[position]
                 position += 1
                 idx = position
                 if not self._wait_if_paused(evt):
@@ -4207,6 +4092,23 @@ class ScriptRunner(RunSupportMixin):
             with self._lock:
                 if self._skip_stack:
                     self._skip_stack.pop()
+
+    @staticmethod
+    def _finish_step(screen: str) -> str:
+        """「跑完回到」：没回去只提醒，不把做完的事算成失败。"""
+        return f'ensure_screen(screen="{screen}", on_failure="skip")'
+
+    def _finish_task_at(self, screen: str, game: Any | None, stop_event: Event) -> None:
+        with self._lock:
+            self._current_status.current_step_hint = "跑完了，正在回到指定画面"
+        try:
+            with self._mute_assist():
+                self.execute_step(self._finish_step(screen), game=game, stop_event=stop_event)
+        except Exception as error:
+            if not stop_event.is_set():
+                log_service.warn("TASK", f"任务跑完了，但没能回到指定画面: {error}")
+        finally:
+            self._release_held_inputs()
 
     def _stopped_at(self, script: ScriptProfile, step_index: int, step: str) -> bool:
         """运行被停止：记下停在哪一步。停止不是做完，也不是失败。"""
@@ -4384,6 +4286,11 @@ class ScriptRunner(RunSupportMixin):
                     log_service.error("TASK", f"任务流水线「{task.name}」在步骤 [{idx}] 失败并终止。")
                     return False
 
+            if getattr(task, "finish_at", ""):
+                self._finish_task_at(task.finish_at, game, evt)
+                if evt.is_set():
+                    log_service.info("TASK", f"任务「{task.name}」已中止。")
+                    return False
             with self._lock:
                 self._current_status.is_running = False
                 self._current_status.status = "completed"

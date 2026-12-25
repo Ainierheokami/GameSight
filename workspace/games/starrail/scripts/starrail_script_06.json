@@ -8,7 +8,7 @@
   "steps": [
     "foreground_window",
     "sleep(seconds=0.8)",
-    "retry_until(scan_code=\"Esc\", until_text=\"委托\", max_attempts=3, interval_seconds=1.8, on_failure=\"skip_script\")",
+    "ensure_screen(screen=\"menu\", on_failure=\"skip_script\")",
     "find_text(text=\"委托\", region=\"0.68 0.30 0.25 0.20\", action=\"click\", timeout_seconds=5, on_failure=\"skip_script\")",
     "sleep(seconds=1.5)",
     "find_text(text=\"领取奖励\", region=\"0.62 0.85 0.36 0.14\", action=\"click\", timeout_seconds=4, on_failure=\"skip\")",

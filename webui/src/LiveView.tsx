@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import type { ExecutionStatus, GameProcessEntry, LogItem, Source } from "./App";
+import type { ScreenRule } from "./relationGraph";
 import "./LiveView.css";
 
 type Channel = {
@@ -267,6 +268,8 @@ export default function LiveView({
   onLaunch,
   onTerminate,
   onEnlarge,
+  screensOf,
+  onGoto,
 }: {
   processes: GameProcessEntry[];
   selected: Source | null;
@@ -277,7 +280,10 @@ export default function LiveView({
   onLaunch: (gameId: string, name: string) => void;
   onTerminate: (gameId: string, name: string) => void;
   onEnlarge: (url: string) => void;
+  screensOf: (gameId: string) => ScreenRule[];
+  onGoto: (gameId: string, name: string, screen: string) => void;
 }) {
+  const [goal, setGoal] = useState("world");
   const [picked, setPicked] = useState<string | null>(null);
   const [rate, setRate] = useState(() => {
     const saved = Number(readPref("gamesight_live_rate", "120"));
@@ -306,6 +312,8 @@ export default function LiveView({
     return <div className="live-empty">还没有游戏。先到「游戏」页建一个档案，或到「进程」页选一个窗口。</div>;
   }
 
+  const goals = current.gameId ? screensOf(current.gameId) : [];
+  const chosen = goals.find((item) => item.id === goal) ?? goals.find((item) => item.id === "world") ?? goals[0];
   const busy = busyGameId !== null && busyGameId === current.gameId;
   const badge = !current.running
     ? { tone: "off", text: "未运行" }
@@ -374,6 +382,25 @@ export default function LiveView({
                   </button>
                 ))}
               </div>
+              {current.running && chosen && (
+                <div className="live-goto">
+                  <select aria-label="要回到的画面" value={chosen.id} onChange={(e) => setGoal(e.target.value)}>
+                    {goals.map((item) => (
+                      <option key={item.id} value={item.id}>
+                        {item.name}{item.calibrated === false ? "（没在真机核对过）" : ""}
+                      </option>
+                    ))}
+                  </select>
+                  <button
+                    type="button"
+                    disabled={execStatus.is_running}
+                    title={execStatus.is_running ? "有脚本在跑，等它结束或先停止" : "让游戏自己走到选好的画面"}
+                    onClick={() => onGoto(current.gameId, current.name, chosen.id)}
+                  >
+                    回到这里
+                  </button>
+                </div>
+              )}
               <button
                 type="button"
                 disabled={!selected}

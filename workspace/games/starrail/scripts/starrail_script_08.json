@@ -6,7 +6,7 @@
   "description": "开手机菜单检测邮件红点，有则点入全部领取并退出；无未读邮件则安全跳过",
   "enabled": true,
   "steps": [
-    "retry_until(scan_code=\"Esc\", until_text=\"委托\", max_attempts=3, interval_seconds=1.8, on_failure=\"skip_script\")",
+    "ensure_screen(screen=\"menu\", on_failure=\"skip_script\")",
     "find_template(path=\"asset://crop_mail_menu\", confidence=0.82, action=\"click\", timeout_seconds=3, stable_frames=1, on_failure=\"skip_script\")",
     "sleep(seconds=1.2)",
     "find_text(text=\"全部领取\", action=\"click\", timeout_seconds=4, on_failure=\"skip\")",

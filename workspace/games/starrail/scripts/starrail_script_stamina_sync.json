@@ -6,6 +6,7 @@
   "description": "供 Agent 或定时巡检调用：打开生存索引 -> 弹出开拓力详情读取当前值与下次恢复倒计时 -> 精确锁相写入本地状态并安全退出",
   "enabled": true,
   "steps": [
+    "ensure_screen(screen=\"world|guide_daily|guide_survival|guide_cosmos\", on_failure=\"skip_script\")",
     "smart_clear_stamina(sync_only=true, open_detail=true, open_survival=true, on_failure=\"skip_script\")"
   ],
   "scope": "game"

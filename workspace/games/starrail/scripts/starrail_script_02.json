@@ -6,6 +6,7 @@
   "description": "打开星际和平指南生存索引 -> OCR识别当前开拓力 -> 按用户选定的材料去向动态加满波次（<=24次/场，溢出多场分批）自动战斗清体力",
   "enabled": true,
   "steps": [
+    "ensure_screen(screen=\"world|guide_daily|guide_survival|guide_cosmos\", on_failure=\"skip_script\")",
     "smart_clear_stamina(target_id=\"{target_id}\", reserve=\"{reserve_stamina}\", on_failure=\"skip_script\")"
   ],
   "scope": "game",

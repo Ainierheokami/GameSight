@@ -6,6 +6,7 @@
   "description": "在货币战争主界面领取积分奖励，再退回大世界；没有可领的就跳过。只点「领取」，不进商店。按钮位置还没在真机上核对",
   "enabled": true,
   "steps": [
+    "ensure_screen(screen=\"cw_lobby\", on_failure=\"skip_script\")",
     "find_text(text=\"羁绊链路\", action=\"none\", timeout_seconds=10, on_failure=\"skip_script\")",
     "find_text(text=\"积分\", region=\"0.12 0.86 0.11 0.06\", action=\"click\", timeout_seconds=4, on_failure=\"skip_script\")",
     "sleep(seconds=1.5)",

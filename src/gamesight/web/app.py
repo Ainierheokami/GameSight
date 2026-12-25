@@ -26,6 +26,7 @@ from gamesight import __version__
 from gamesight.mcp_follow import RUNNING_BUILD
 from gamesight.web import system_ops
 from gamesight.vision.screens import load_rules
+from gamesight.core.screen_nav import destinations
 from gamesight.web.access import LocalAccessMiddleware
 from gamesight.capture import CaptureManager
 from gamesight.capture.live import LiveViewer
@@ -36,7 +37,7 @@ from gamesight.core.overlay import LogOverlay
 from gamesight.core.managed import ManagedPrograms, NotManagedError, game_process_name
 from gamesight.core.assist import MAX_TIMEOUT_SECONDS, MIN_TIMEOUT_SECONDS, AssistError
 from gamesight.core.run_reports import INTERRUPTED_REASON, RunOptions, new_run_id, run_reports
-from gamesight.core.script_runner import ScriptRunner, _process_is_elevated
+from gamesight.core.script_runner import ScriptRunner, _process_is_elevated, _process_is_running
 from gamesight.core.stealth_bar import (
     StealthBarConfig,
     compute_stealth_snapshot,
@@ -446,6 +447,7 @@ class ScriptProfileRequest(BaseModel):
     scope: str = "game"
     # 没带这个字段的旧页面保存时保持原值
     params: list[dict[str, Any]] | None = None
+    finish_at: str | None = None
 
 
 class TaskProfileRequest(BaseModel):
@@ -457,6 +459,7 @@ class TaskProfileRequest(BaseModel):
     scripts: list[Any] = Field(default_factory=list)
     steps: list[str] = Field(default_factory=list)
     scope: str = "game"
+    finish_at: str | None = None  # 不传就保留原来的
 
 
 ScriptProfileRequest.model_rebuild()
@@ -892,6 +895,7 @@ def game_screens(game_id: str) -> dict[str, object]:
         rules = load_rules(Path(profile_registry.paths.workspace_dir), game.id)
     except (ValueError, KeyError, TypeError) as error:
         raise HTTPException(422, f"screens.json 写得不对：{error}") from error
+    reachable = {rule.id for rule in destinations(rules)}
     return {
         "screens": [
             {
@@ -902,6 +906,9 @@ def game_screens(game_id: str) -> dict[str, object]:
                 "forbidden": bool(getattr(rule, "forbidden", False)),
                 "texts": [text for text, _region in rule.all],
                 "leave": list(rule.leave),
+                "go": sorted(rule.go),
+                "destination": rule.id in reachable,
+                "calibrated": rule.calibrated,
             }
             for rule in rules
         ]
@@ -1243,8 +1250,11 @@ def save_script(request: ScriptProfileRequest) -> dict[str, object]:
     try:
         saved = next((item for item in profile_registry.scripts() if item.id == request.id.strip()), None)
         params = request.params if request.params is not None else (saved.params if saved else ())
+        finish_at = request.finish_at if request.finish_at is not None else (saved.finish_at if saved else "")
         profile = profile_registry.upsert_script(
-            ScriptProfile(**{**request.model_dump(), "steps": tuple(request.steps), "params": tuple(params)})
+            ScriptProfile(
+                **{**request.model_dump(), "steps": tuple(request.steps), "params": tuple(params), "finish_at": finish_at}
+            )
         )
     except ValueError as error:
         raise HTTPException(422, str(error)) from error
@@ -1367,6 +1377,35 @@ def run_script(script_id: str, request: RunRequest | None = None) -> dict[str, o
 
 
 
+class GotoScreenRequest(RunStartOptions):
+    screen: str = "world"
+
+
+@app.post("/api/games/{game_id}/goto")
+def goto_screen(game_id: str, request: GotoScreenRequest) -> dict[str, object]:
+    """让游戏回到某个画面。和跑脚本走同一套：记运行报告，安静模式、让出键鼠、停止都照旧。"""
+    game = _game_profile(game_id)
+    rules = {rule.id: rule for rule in destinations(load_rules(Path(profile_registry.paths.workspace_dir), game.id))}
+    rule = rules.get(request.screen.strip())
+    if rule is None:
+        raise HTTPException(422, f"「{game.name}」没有能去的画面 {request.screen}")
+    if not _process_is_running(game_process_name(game)):
+        raise HTTPException(409, f"「{game.name}」还没启动，先启动游戏。")
+    _require_idle_runner()
+    _require_quiet_display(request.quiet)
+    script = ScriptProfile(
+        id=f"__goto_{game.id}",
+        game_id=game.id,
+        name=f"回到「{rule.name}」",
+        steps=("foreground_window", f'ensure_screen(screen="{rule.id}")'),
+    )
+    options = request.options(script.id)
+    Thread(
+        target=script_runner.run_script, args=(script, game), kwargs={"options": options}, name=f"goto-{game.id}", daemon=True
+    ).start()
+    return {"success": True, "run_id": options.run_id, "name": script.name}
+
+
 @app.get("/api/tasks")
 def tasks() -> dict[str, list[dict[str, object]]]:
     profile_registry.ensure_defaults()
@@ -1376,12 +1415,15 @@ def tasks() -> dict[str, list[dict[str, object]]]:
 @app.put("/api/tasks")
 def save_task(request: TaskProfileRequest) -> dict[str, object]:
     try:
+        saved = next((item for item in profile_registry.tasks() if item.id == request.id.strip()), None)
+        finish_at = request.finish_at if request.finish_at is not None else (saved.finish_at if saved else "")
         profile = profile_registry.upsert_task(
             TaskProfile(
                 **{
                     **request.model_dump(),
                     "scripts": tuple(request.scripts),
                     "steps": tuple(request.steps),
+                    "finish_at": finish_at,
                 }
             )
         )

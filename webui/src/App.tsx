@@ -21,7 +21,7 @@ import { AssetUsage, ScreenRules, ScriptList, ScriptRelations, TaskList } from "
 import RunDialog, { type RunOptions, type RunRequest } from "./RunDialog";
 import RunsView, { type RunsFocus } from "./RunsView";
 import { HttpError, request, sendJson } from "./http";
-import { SCRIPT_GROUPS, buildLinks, scriptGroup, type ScreenRule } from "./relationGraph";
+import { SCRIPT_GROUPS, buildLinks, destinationsOf, scriptGroup, type ScreenRule } from "./relationGraph";
 import { parseQuietInfo, type QuietStatus } from "./quietState";
 import { useScreens } from "./useScreens";
 
@@ -63,6 +63,7 @@ type ApiScript = {
   enabled: boolean;
   steps: string[];
   scope: "global" | "game";
+  finish_at?: string;
 };
 type Step = { id: string; kind: string; params: Record<string, string> };
 type Script = Omit<ApiScript, "steps"> & { steps: Step[] };
@@ -179,6 +180,7 @@ type ApiTask = {
   scripts: (string | PipelineStepItem)[];
   steps?: string[];
   scope: "global" | "game";
+  finish_at?: string;
 };
 type Task = ApiTask;
 
@@ -2190,6 +2192,21 @@ export default function App() {
     }
   };
 
+  const gotoScreen = async (gameId: string, label: string, screen: string) => {
+    try {
+      setQuietBlocked(null);
+      const res = await sendJson<{ name: string }>(`/api/games/${encodeURIComponent(gameId)}/goto`, "POST", { screen });
+      setNote(`「${label}」正在${res.name}，进度看日志，随时可以停止。`);
+    } catch (error) {
+      const problem = await quietProblemOf(error);
+      if (problem) {
+        setQuietBlocked({ name: label, problem });
+        return;
+      }
+      showToast("没有开始", "error", error instanceof Error ? error.message : undefined);
+    }
+  };
+
   const bindGameWindow = async (entry: GameProcessEntry) => {
     const win = entry.windows[0];
     if (!win) return;
@@ -2551,6 +2568,30 @@ export default function App() {
   const [focusedAsset, setFocusedAsset] = useState("");
   const gameIds = useMemo(() => games.map((item) => item.id), [games]);
   const screens = useScreens(gameIds, refreshCount);
+  /** 这个游戏能走到的画面；规则没读到时是空的 */
+  const screenChoices = (gameId: string): ScreenRule[] => {
+    const loaded = screens[gameId];
+    return loaded?.state === "ready" ? destinationsOf(loaded.data) : [];
+  };
+  const finishField = (gameId: string, value: string | undefined, onChange: (next: string) => void, hint: string) => {
+    const choices = screenChoices(gameId);
+    if (!choices.length && !value) return null;
+    return (
+      <label>
+        跑完回到（可选）
+        <select value={value || ""} title={hint} onChange={(e) => onChange(e.target.value)}>
+          <option value="">不动，停在哪算哪</option>
+          {value && !choices.some((rule) => rule.id === value) && <option value={value}>{value}</option>}
+          {choices.map((rule) => (
+            <option key={rule.id} value={rule.id}>
+              {rule.name}{rule.calibrated === false ? "（没在真机核对过）" : ""}
+            </option>
+          ))}
+        </select>
+        <small>{hint}</small>
+      </label>
+    );
+  };
   const links = useMemo(() => {
     const rules: Record<string, ScreenRule[]> = {};
     for (const [id, loaded] of Object.entries(screens)) if (loaded.state === "ready") rules[id] = loaded.data;
@@ -2891,6 +2932,7 @@ export default function App() {
       scope: source.scope || "game",
       game_id: source.game_id || (games[0]?.id || ""),
       scripts: newScripts,
+      finish_at: source.finish_at,
     };
 
     setTask(draft);
@@ -4255,6 +4297,8 @@ export default function App() {
             onLaunch={(gameId, name) => void launchGameById(gameId, name)}
             onTerminate={(gameId, name) => void terminateGameProcess(gameId, name)}
             onEnlarge={setPreviewingImage}
+            screensOf={screenChoices}
+            onGoto={(gameId, name, screen) => void gotoScreen(gameId, name, screen)}
           />
         )}
 
@@ -6225,6 +6269,12 @@ export default function App() {
                   placeholder="这个脚本做什么，从哪个画面开始、到哪个画面结束"
                 />
               </label>
+              {finishField(
+                script.scope === "game" ? script.game_id : "",
+                script.finish_at,
+                (finish_at) => setScript({ ...script, finish_at }),
+                "单独运行这个脚本时，跑完自动走到这个画面。放在任务里跑时不管用，由任务自己决定。"
+              )}
               {!isCreatingScript && (
                 <ScriptRelations
                   scriptId={script.id}
@@ -6746,6 +6796,37 @@ export default function App() {
                                       {step.params[key] && !combatProfiles.some((p) => p.id === step.params[key]) && (
                                         <option value={step.params[key]}>{step.params[key]}</option>
                                       )}
+                                    </select>
+                                  </label>
+                                );
+                              }
+                              if (step.kind === "ensure_screen" && key === "screen") {
+                                const choices = screenChoices(script.scope === "game" ? script.game_id : "");
+                                const value = step.params.screen || "world";
+                                return (
+                                  <label key={key}>
+                                    <span>{label}</span>
+                                    <select
+                                      value={value}
+                                      onChange={(event) =>
+                                        setScript({
+                                          ...script,
+                                          steps: script.steps.map((item, i) =>
+                                            i === index ? { ...item, params: { ...item.params, screen: event.target.value } } : item
+                                          ),
+                                        })
+                                      }
+                                    >
+                                      {!choices.some((rule) => rule.id === value) && (
+                                        <option value={value}>
+                                          {value.split("|").map((id) => choices.find((rule) => rule.id === id)?.name || id).join(" 或 ")}
+                                        </option>
+                                      )}
+                                      {choices.map((rule) => (
+                                        <option key={rule.id} value={rule.id}>
+                                          {rule.name}{rule.calibrated === false ? "（没在真机核对过）" : ""}
+                                        </option>
+                                      ))}
                                     </select>
                                   </label>
                                 );
@@ -7401,6 +7482,12 @@ export default function App() {
                   placeholder="这个任务从头到尾做什么"
                 />
               </label>
+              {finishField(
+                task.scope === "game" ? task.game_id : "",
+                task.finish_at,
+                (finish_at) => setTask({ ...task, finish_at }),
+                "全部脚本跑完后自动走到这个画面。中途失败或停止时留在原地，方便看卡在哪。"
+              )}
 
               <div className="pipeline-builder">
                 <div className="pipeline-toolbar">

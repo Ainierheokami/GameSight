@@ -522,9 +522,10 @@ _STEP_REFERENCE: dict[str, object] = {
             "use": "按画面里有没有某段文字分支执行子脚本。",
         },
         "ensure_screen": {
-            "params": "screen=world, timeout_seconds=90, on_failure=abort",
-            "use": "认清现在停在哪个画面（按 games/<游戏>/screens.json 的规则），一步步退回目标画面。每个脚本开头用它，"
-            "不管上线时在菜单、对话、建造模式还是弹窗里都能接上。",
+            "params": "screen=world（画面 id，用 | 隔开时到任意一个就算到）, timeout_seconds=90, on_failure=abort",
+            "use": "认清现在停在哪个画面（按 games/<游戏>/screens.json 的规则），一步步走到目标画面：有路就走最短的路，没有就先退回去再找。"
+            "每个脚本开头用它，不管游戏停在菜单、对话还是弹窗里都能接上。能去哪些画面看 list_runnables 的 games[].screens；"
+            "失败时会说清走过哪些画面、卡在哪一步。",
         },
         "walk_to_glow": {
             "params": "text=\"领取奖励\"（走到后会出现的文字）, region=\"...\", hue=12-27（光的 OpenCV 色相范围）, "
@@ -574,7 +575,7 @@ _STEP_REFERENCE: dict[str, object] = {
         "hold_key": {"params": "scan_code=W, seconds=1.0", "use": "按住某键保持 seconds 秒后自动松开（中断或暂停时也会安全释放，适合跑图移动）"},
         "press_chord": {"params": "keys=\"ctrl+shift+a\"", "use": "组合键"},
         "type_text": {"params": "text=\"...\"", "use": "输入文字"},
-        "click / input_click": {"params": "x, y, button=left", "use": "按坐标点击（界面会变时优先用 find_text / find_template）"},
+        "click / input_click": {"params": "x, y 或 at=\"0.5 0.25\"（占画面宽高的比例）, button=left", "use": "按坐标点击（界面会变时优先用 find_text / find_template）"},
         "input_move": {"params": "x, y", "use": "移动鼠标"},
         "input_move_rel": {"params": "dx=0, dy=0, steps=1, interval_seconds=0.01", "use": "相对位移鼠标（3D 游戏转视角用，steps>1 时分步平滑移动）"},
         "input_mouse_down / input_mouse_up": {"params": "button=left", "use": "按下 / 松开鼠标"},
@@ -871,6 +872,7 @@ def update_script(
             tuple(step.strip() for step in steps),
             script.scope,
             declared,
+            script.finish_at,
         )
     )
     _audit("update_script", script_id=updated.id, backup_id=backup_id, previous_revision=current_revision)
@@ -965,6 +967,7 @@ def update_task(
             tuple({"script_id": item, "enabled": item not in disabled} for item in clean),
             task.steps,
             task.scope,
+            task.finish_at,
         )
     )
     _audit("update_task", task_id=updated.id, backup_id=backup_id)
@@ -1002,6 +1005,7 @@ def rollback_script(script_id: str, backup_id: str) -> dict[str, object]:
             tuple(str(step).strip() for step in document["steps"]),
             str(document.get("scope", script.scope)),
             tuple(document.get("params") or ()),
+            script.finish_at,
         )
     )
     _audit("rollback_script", script_id=restored.id, backup_id=clean_backup_id, previous_backup_id=current_backup_id)
@@ -2369,6 +2373,18 @@ def _params_entry(script_ids: list[str]) -> dict[str, object]:
     return {"params": declared} if declared else {}
 
 
+def _screens_entry(game_id: str) -> dict[str, object]:
+    """ensure_screen 能去的画面；没有画面规则或写坏了就不带。"""
+    from gamesight.core.screen_nav import destinations
+    from gamesight.vision.screens import load_rules
+
+    try:
+        found = destinations(load_rules(Path(profile_registry.paths.workspace_dir), game_id))
+    except (AttributeError, OSError, ValueError, KeyError, TypeError):
+        return {}
+    return {"screens": {rule.id: rule.name for rule in found}} if found else {}
+
+
 def list_runnables() -> dict[str, object]:
     """List runnable scripts and tasks with ids, names, enabled flags, and step counts."""
     profile_registry.ensure_defaults()
@@ -2409,6 +2425,7 @@ def list_runnables() -> dict[str, object]:
             "reference_resolution": getattr(item, "reference_resolution", "") or None,
             "window_size_lock": getattr(item, "window_size", "") or None,
             "ocr_lang": getattr(item, "ocr_lang", "") or "auto",
+            **_screens_entry(item.id),
         }
         for item in profile_registry.games()
     ]

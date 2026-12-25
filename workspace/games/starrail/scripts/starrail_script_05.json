@@ -6,7 +6,7 @@
   "description": "开手机菜单 -> 无名勋礼 -> 任务Tab一键领取 -> 奖励Tab一键领取 -> 关闭回大世界",
   "enabled": true,
   "steps": [
-    "retry_until(scan_code=\"Esc\", until_text=\"无名勋礼\", max_attempts=3, interval_seconds=1.8, on_failure=\"skip_script\")",
+    "ensure_screen(screen=\"menu\", on_failure=\"skip_script\")",
     "find_text(text=\"无名勋礼\", region=\"0.68 0.45 0.25 0.25\", action=\"click\", timeout_seconds=5, on_failure=\"skip_script\")",
     "sleep(seconds=1.5)",
     "click(x=955, y=68)",

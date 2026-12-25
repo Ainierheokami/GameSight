@@ -89,11 +89,15 @@ class ScriptProfile:
     scope: str = "game"
     # 启动时可以调的参数，步骤里用 {参数名} 取值；格式见 core/run_params.py
     params: tuple[dict[str, Any], ...] = ()
+    # 单独跑完后回到哪个画面（screens.json 的 id）；空的不动。作为任务的一环时不起作用
+    finish_at: str = ""
 
     def json(self) -> dict[str, object]:
         document = {**asdict(self), "steps": list(self.steps), "params": list(self.params)}
         if not self.params:
             del document["params"]
+        if not self.finish_at:
+            del document["finish_at"]
         return document
 
 
@@ -109,13 +113,18 @@ class TaskProfile:
     scripts: tuple[str, ...] = ()
     steps: tuple[str, ...] = ()
     scope: str = "game"
+    # 全部跑完后回到哪个画面；空的不动
+    finish_at: str = ""
 
     def json(self) -> dict[str, object]:
-        return {
+        document = {
             **asdict(self),
             "scripts": list(self.scripts),
             "steps": list(self.steps),
         }
+        if not self.finish_at:
+            del document["finish_at"]
+        return document
 
 
 class ProfileRegistry:
@@ -199,6 +208,7 @@ class ProfileRegistry:
                     steps=tuple(item.get("steps", [])),
                     scope=str(item.get("scope", "game")),
                     params=_read_params(item),
+                    finish_at=str(item.get("finish_at") or ""),
                 )
                 for item in raw_scripts
             ]
@@ -231,6 +241,7 @@ class ProfileRegistry:
                     scripts=scripts,
                     steps=steps,
                     scope=item.get("scope", "game"),
+                    finish_at=str(item.get("finish_at") or ""),
                 )
             )
         return result
@@ -462,6 +473,7 @@ class ProfileRegistry:
             tuple(step.strip() for step in profile.steps if step.strip()),
             scope,
             normalize_params(profile.params),
+            self._checked_finish(profile.finish_at, game_id),
         )
         if not self._legacy_mode:
             write_json(
@@ -473,6 +485,20 @@ class ProfileRegistry:
         scripts[normalized.id] = normalized
         self._write(self.scripts_path, "scripts", [item.json() for item in scripts.values()])
         return normalized
+
+    def _checked_finish(self, screen: str, game_id: str) -> str:
+        """「跑完回到」只能选走得到的画面。"""
+        screen = (screen or "").strip()
+        if not screen:
+            return ""
+        from gamesight.core.screen_nav import destinations
+        from gamesight.vision.screens import load_rules
+
+        choices = destinations(load_rules(self.paths.workspace_dir, game_id)) if game_id else []
+        if screen not in {rule.id for rule in choices}:
+            names = "、".join(f"{rule.id}（{rule.name}）" for rule in choices)
+            raise ValueError(f"「跑完回到」没有画面 {screen}，可选：{names or '这个游戏还没有画面规则'}")
+        return screen
 
     def delete_script(self, script_id: str) -> None:
         if not self._legacy_mode:
@@ -540,6 +566,7 @@ class ProfileRegistry:
             tuple(scripts_list),
             tuple(step.strip() for step in profile.steps if step.strip()),
             scope,
+            self._checked_finish(profile.finish_at, game_id),
         )
         if not self._legacy_mode:
             write_json(
