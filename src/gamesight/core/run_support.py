@@ -364,6 +364,7 @@ class RunSupportMixin:
             deadline=0.0,
             script_id=run.script_id,
             script_name=run.script_name,
+            goal=self._script_goal(run.script_id),
         )
         self._look_for_assist(session, game)
         session.deadline = clock() + timeout
@@ -424,6 +425,10 @@ class RunSupportMixin:
         active = self._active_run
         result = self._assist_desk.finish(assist_id, resolution, note=note[:300], by=by, run_id=run_id)
         return {**result, "assist_enabled": bool(active and active.options.assist)}
+
+    def _script_goal(self, script_id: str) -> str:
+        scripts = self._profile_registry.scripts() if self._profile_registry else ()
+        return next((str(item.description or "")[:300] for item in scripts if item.id == script_id), "")
 
     def assist_screenshot(self, assist_id: str, *, marked: bool = False) -> bytes:
         return self._assist_desk.screenshot(assist_id, marked=marked)

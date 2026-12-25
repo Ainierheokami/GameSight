@@ -70,7 +70,7 @@ def play(tmp_path, monkeypatch):
     monkeypatch.setattr(runner, "_perform_step", perform)
 
     def start(*steps: str, **options) -> None:
-        script = registry.upsert_script(ScriptProfile("main", "g", "主脚本", steps=steps))
+        script = registry.upsert_script(ScriptProfile("main", "g", "主脚本", description="把奖励领完", steps=steps))
         opts = RunOptions(run_id="run-1", trigger="mcp", **{"assist": True, "assist_timeout_seconds": 20, **options})
         state.thread = threading.Thread(target=lambda: setattr(state, "result", runner.run_script(script, options=opts)), daemon=True)
         state.thread.start()
@@ -107,6 +107,7 @@ def test_retry_redoes_the_step_and_everything_is_reported(play) -> None:
     status = play.runner.get_status()
     assert status.status == "needs_help" and status.is_running
     assert asked["reason"] == "b 没成" and asked["step"] == "do(b)" and asked["script_id"] == "main"
+    assert asked["goal"] == "把奖励领完"
     assert asked["seen_text"] == ["大厅", "领取"] and asked["actions_left"] == 20
     assert asked["screenshot_url"].startswith(f"/api/execution/assist/{asked['id']}/screenshot")
     assert 0 < asked["expires_at"] - time.time() <= 20.1  # 截止时间保留一位小数

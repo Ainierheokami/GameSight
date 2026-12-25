@@ -64,6 +64,7 @@ class AssistSession:
     deadline: float
     script_id: str = ""
     script_name: str = ""
+    goal: str = ""  # 这个脚本是做什么的
     seen_text: list[str] = field(default_factory=list)
     screenshot: bytes = b""
     screenshot_version: int = 0
@@ -110,6 +111,7 @@ class AssistDesk:
                 "step": session.step,
                 "script_id": session.script_id,
                 "script_name": session.script_name,
+                "goal": session.goal,
                 "seen_text": list(session.seen_text),
                 "opened_at": session.opened_at,
                 "expires_at": round(time.time() + max(0.0, session.deadline - self._clock()), 1),

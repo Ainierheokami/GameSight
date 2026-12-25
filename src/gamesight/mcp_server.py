@@ -2802,7 +2802,8 @@ def _status_from_report(report: dict[str, object]) -> ExecutionStatus:
 
 _ASSIST_NEXT = (
     "脚本停在原地等处理。先看截图判断卡在哪：对照失败的那一步，想清楚它要的是哪个画面、从现在这里怎么过去。"
-    "能处理就用 assist_act 点几下把画面弄好（有字的点文字，没字的图标点截图上的编号），"
+    "能处理就用 assist_act 点几下把画面弄好（有字的点文字，没字的图标点截图上的编号；"
+    "翻页签、开关菜单这类能退回来的，不确定也可以试几次，页签常常只有图标没有字），"
     "再用 assist_finish 说接下来怎么办：retry 重试这一步，continue 这一步已经完成、接着往下走，skip_script 跳过这个脚本，abort 中断。"
     "付费、抽卡、分解丢弃、账号设置、登录验证的界面不要点，abort 或 skip_script 后告诉用户。之后接着用 get_run_result 等结果。"
 )
