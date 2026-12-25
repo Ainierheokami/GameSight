@@ -1,0 +1,234 @@
+.runs {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 16px;
+  margin-top: 24px;
+}
+.runs-bar {
+  display: flex;
+  align-items: center;
+  gap: 16px;
+  color: #46536a;
+  font-size: 13px;
+}
+.runs-bar label {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.runs-bar select {
+  width: 180px;
+}
+.runs-bar p {
+  flex: 1;
+  margin: 0;
+}
+.runs-message {
+  padding: 56px 20px;
+  color: #56647a;
+  font-size: 14px;
+  text-align: center;
+}
+.runs-message strong {
+  color: var(--ink);
+  font-size: 16px;
+}
+.runs-problem {
+  margin: 0;
+  color: #b3261e;
+  font-size: 13px;
+}
+.runs-layout {
+  display: grid;
+  grid-template-columns: minmax(260px, 320px) minmax(0, 1fr);
+  align-items: start;
+  gap: 16px;
+}
+.runs-list,
+.runs-detail {
+  overflow: hidden;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: #fff;
+}
+.runs-list > button {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: baseline;
+  gap: 4px 10px;
+  width: 100%;
+  padding: 11px 14px;
+  border: 0;
+  border-bottom: 1px solid #edf1f6;
+  border-radius: 0;
+  background: transparent;
+  color: var(--ink);
+  box-shadow: none;
+  text-align: left;
+}
+.runs-list > button:hover {
+  background: #f6f8fd;
+}
+.runs-list > button[aria-current] {
+  background: #e9eefc;
+}
+.runs-list small {
+  color: #5d6b80;
+  font: 12px "Noto Sans SC", sans-serif;
+}
+.runs-list .run-dot {
+  font-size: 12px;
+}
+.runs-list > .runs-more {
+  display: block;
+  color: var(--indigo);
+  text-align: center;
+}
+.runs-list > .runs-problem {
+  padding: 10px 14px;
+}
+.runs-detail {
+  padding: 20px 22px;
+}
+.run-title {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 14px;
+}
+.run-title h2 {
+  margin: 0;
+}
+.run-meta,
+.run-none {
+  margin: 4px 0 0;
+  color: #5d6b80;
+  font-size: 13px;
+}
+.run-summary {
+  margin: 14px 0 0;
+  color: var(--ink);
+  font-size: 15px;
+  line-height: 1.7;
+}
+.run-reason {
+  margin: 6px 0 0;
+  color: #46536a;
+  font-size: 13px;
+  line-height: 1.7;
+}
+.run-facts {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(130px, 1fr));
+  gap: 12px;
+  margin: 18px 0 0;
+  padding: 14px 0;
+  border-top: 1px solid #e8edf4;
+  border-bottom: 1px solid #e8edf4;
+}
+.run-facts dt,
+.run-metrics dt {
+  color: #5d6b80;
+  font-size: 12px;
+}
+.run-facts dd {
+  margin: 3px 0 0;
+  color: var(--ink);
+  font-size: 18px;
+  font-weight: 600;
+}
+.run-facts small {
+  color: #5d6b80;
+  font: 12px "Noto Sans SC", sans-serif;
+}
+.runs-detail h3 {
+  margin: 20px 0 6px;
+}
+.run-metrics h4 {
+  margin: 10px 0 4px;
+  color: #46536a;
+  font-size: 13px;
+}
+.run-metrics dl {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(150px, 1fr));
+  gap: 10px 16px;
+  margin: 0;
+}
+.run-metrics dd {
+  margin: 2px 0 0;
+  color: var(--ink);
+  font-size: 15px;
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+.run-scripts {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 13px;
+}
+.run-scripts th,
+.run-scripts td {
+  padding: 7px 12px 7px 0;
+  border-bottom: 1px solid #edf1f6;
+  font-weight: 400;
+  text-align: left;
+  vertical-align: baseline;
+}
+.run-scripts thead th {
+  color: #5d6b80;
+  font-size: 12px;
+}
+.run-scripts tbody th small {
+  display: block;
+  margin-top: 2px;
+  color: #5d6b80;
+  font: 12px "Noto Sans SC", sans-serif;
+}
+.run-scripts .link {
+  text-align: left;
+}
+.run-scripts .run-time {
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+}
+.run-scripts .run-bar {
+  width: 26%;
+  padding-right: 0;
+}
+.run-bar i {
+  display: block;
+  min-width: 2px;
+  height: 8px;
+  border-radius: 0 4px 4px 0;
+  background: var(--indigo);
+}
+.run-issues,
+.run-assists {
+  display: grid;
+  gap: 6px;
+  margin: 0;
+  padding-left: 20px;
+  color: #46536a;
+  font-size: 13px;
+  line-height: 1.6;
+}
+.run-issues .bad {
+  color: #b3261e;
+}
+.run-assists {
+  gap: 12px;
+}
+.run-assists p {
+  margin: 2px 0;
+}
+.run-assists ul {
+  margin: 4px 0;
+  padding-left: 18px;
+}
+.runs-list > button > :nth-child(even) {
+  justify-self: end;
+}
+.run-assists .bad {
+  color: #b3261e;
+}

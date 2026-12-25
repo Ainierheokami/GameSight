@@ -1,0 +1,113 @@
+.assist-card {
+  position: fixed;
+  right: 24px;
+  bottom: 24px;
+  z-index: 1250;
+  width: 420px;
+  max-height: calc(100vh - 48px);
+  overflow-y: auto;
+  border: 1px solid #e0a54a;
+  border-radius: 10px;
+  background: #fff;
+  color: var(--ink);
+  box-shadow: 0 18px 48px rgba(30, 41, 66, 0.28);
+}
+.assist-head {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 12px 14px;
+  background: #fff6e6;
+}
+.assist-head > div {
+  flex: 1;
+  min-width: 0;
+}
+.assist-head strong {
+  display: block;
+  color: #6b4408;
+  font-size: 14px;
+}
+.assist-head span {
+  display: block;
+  overflow: hidden;
+  color: #7d602f;
+  font-size: 12px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.assist-timer {
+  flex: none;
+  color: #8a4b00;
+  font-size: 13px;
+  font-variant-numeric: tabular-nums;
+}
+.assist-head button {
+  flex: none;
+  padding: 4px 9px;
+}
+.assist-body {
+  display: grid;
+  gap: 10px;
+  padding: 14px;
+}
+.assist-shot {
+  overflow: hidden;
+  padding: 0;
+  border-color: var(--line);
+  background: #0b0d12;
+}
+.assist-shot img {
+  display: block;
+  width: 100%;
+  max-height: 212px;
+  object-fit: contain;
+}
+.assist-noshot {
+  margin: 0;
+  padding: 22px;
+  border-radius: 6px;
+  background: #f2f5fa;
+  color: #5d6b80;
+  font-size: 13px;
+  text-align: center;
+}
+.assist-body dl {
+  display: grid;
+  grid-template-columns: 60px minmax(0, 1fr);
+  gap: 5px 8px;
+  margin: 0;
+  font-size: 13px;
+  line-height: 1.55;
+}
+.assist-body dt {
+  color: #5d6b80;
+}
+.assist-body dd {
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+.assist-body .assist-seen {
+  color: #5d6b80;
+}
+.assist-tip,
+.assist-sent,
+.assist-problem {
+  margin: 0;
+  color: #5d6b80;
+  font-size: 12px;
+  line-height: 1.6;
+}
+.assist-sent {
+  color: #1c6b43;
+  font-size: 13px;
+}
+.assist-problem {
+  color: #b3261e;
+  font-size: 13px;
+}
+.assist-actions {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 8px;
+}

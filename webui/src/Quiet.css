@@ -1,0 +1,69 @@
+.quiet-waiting {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 4px 12px;
+  margin: 0 0 18px;
+  padding: 10px 18px;
+  border: 1px solid #ecd3a4;
+  border-radius: 8px;
+  background: #fff8ea;
+  color: #6b4408;
+  font-size: 13px;
+}
+.quiet-card fieldset {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 4px 16px;
+  margin: 0;
+  padding: 0;
+  border: 0;
+}
+.quiet-card fieldset:disabled {
+  opacity: 0.55;
+}
+.quiet-card label small {
+  color: #667386;
+  font: inherit;
+  line-height: 1.5;
+}
+.tool-card .quiet-check {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  color: var(--ink);
+  font-size: 13px;
+}
+.quiet-check input {
+  width: auto;
+  margin: 3px 0 0;
+}
+.quiet-check small {
+  display: block;
+  font-size: 12px;
+}
+.quiet-save {
+  display: flex;
+  gap: 8px;
+}
+.tool-card p.quiet-problem {
+  color: #b3261e;
+}
+.tool-card p.quiet-ok {
+  color: #1c6b43;
+}
+.tools .quiet-card {
+  grid-column: 1 / -1;
+}
+.quiet-problem small {
+  display: block;
+  margin-top: 4px;
+}
+.quiet-blocked-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.quiet-blocked {
+  margin-top: 14px;
+}

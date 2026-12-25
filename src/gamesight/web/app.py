@@ -6,6 +6,7 @@ import ctypes
 from contextlib import asynccontextmanager
 from dataclasses import replace
 import json
+import os
 from pathlib import Path
 import subprocess
 import sys
@@ -24,6 +25,7 @@ from gamesight.core.run_params import declared_params, resolve_params, task_scri
 from gamesight import __version__
 from gamesight.mcp_follow import RUNNING_BUILD
 from gamesight.web import system_ops
+from gamesight.vision.screens import load_rules
 from gamesight.web.access import LocalAccessMiddleware
 from gamesight.capture import CaptureManager
 from gamesight.capture.live import LiveViewer
@@ -674,6 +676,7 @@ def list_game_processes() -> dict[str, object]:
                 "process_name": target_proc,
                 "virtual_display_pref": bool(g.virtual_display),
                 "running": bool(pids or matched_wins),
+                "installed": os.path.isfile(g.launch_path) if g.launch_path else None,
                 "pids": pids,
                 "memory_mb": memory_mb,
                 "windows": matched_wins,
@@ -879,6 +882,30 @@ def update_game_asset_meta(game_id: str, asset_id: str, request: AssetMetadataRe
     except KeyError as error:
         raise HTTPException(404, str(error)) from error
     return {"asset": _asset_json(game, updated)}
+
+
+@app.get("/api/games/{game_id}/screens")
+def game_screens(game_id: str) -> dict[str, object]:
+    """脚本认路用的画面规则（screens.json），只读，给网页展示。"""
+    game = _game_profile(game_id)
+    try:
+        rules = load_rules(Path(profile_registry.paths.workspace_dir), game.id)
+    except (ValueError, KeyError, TypeError) as error:
+        raise HTTPException(422, f"screens.json 写得不对：{error}") from error
+    return {
+        "screens": [
+            {
+                "id": rule.id,
+                "name": rule.name,
+                "kind": rule.kind,
+                "reason": rule.reason,
+                "forbidden": bool(getattr(rule, "forbidden", False)),
+                "texts": [text for text, _region in rule.all],
+                "leave": list(rule.leave),
+            }
+            for rule in rules
+        ]
+    }
 
 
 @app.get("/api/games/{game_id}/characters")
