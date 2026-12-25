@@ -28,7 +28,9 @@ from pydantic import Field
 
 from gamesight.core.run_params import declared_params, launch_phase, normalize_params, placeholders, resolve_params, task_script_ids
 from gamesight import __version__, mcp_artifacts, mcp_follow
+from gamesight.core.assist import MAX_ACTIONS, AssistError
 from gamesight.core.managed import ManagedPrograms, NotManagedError
+from gamesight.core.run_reports import RunOptions, brief_report, new_run_id, run_reports
 from gamesight.core.script_runner import (
     check_step_programs,
     ExecutionStatus,
@@ -64,6 +66,9 @@ mcp = _TrackedMCP(
         "跑现成的：list_runnables 拿 id → 先看 get_game_guide(game_id) 了解该游戏的快捷键与已知经验 → "
         "start_run(target_id) → 按 async_continuation 轮询 get_run_result，terminal=true 就停。"
         "结论看 outcome：succeeded 才是全部做完；partial 表示有脚本中途跳过（没做成）；failed 表示中断。"
+        "report 是这次运行的真实数据（用时、消耗体力、脚本记下的数字、等待、求助），汇报只用它有的数，没有的不要编；以前的运行用 list_runs 查。\n"
+        "state=needs_help 表示脚本停在原地等你帮忙：看截图和 assist，用 assist_act 点几下把画面弄好（只有这时候能直接操作），"
+        "再用 assist_finish 让它重试或往下走，然后接着轮询到结束。付费、抽卡、分解丢弃、账号设置的界面一律不点，交给用户。\n"
         "scripts[] 里若有 skipped_steps，说明内部有动作没命中被跳过，要核查是否真做成。\n"
         "试错与写脚本的黄金循环（不要建一堆 tmp 临时脚本试点击！）：\n"
         "1. get_run_result / get_logs(level=WARN) 查失败步骤与画面认出的文字；\n"
@@ -366,11 +371,12 @@ def _remember_run(run_id: str, meta: dict[str, object]) -> None:
 
 
 def _new_run_id(target_id: str) -> str:
-    clean = re.sub(r"[^A-Za-z0-9_.-]", "-", target_id.strip())[:40].strip("-.") or "run"
-    return f"{clean}-{datetime.now().strftime('%Y%m%d-%H%M%S')}"
+    return new_run_id(target_id, _runs_root_path())
 
 
-def _async_continuation(state: str, run_id: str, *, terminal: bool) -> dict[str, object]:
+def _async_continuation(
+    state: str, run_id: str, *, terminal: bool, assist: bool = False, attention_id: str = ""
+) -> dict[str, object]:
     """Build the async_continuation block for a run observation.
 
     Non-terminal states point clients at :func:`get_run_result` with immediate non-blocking
@@ -386,6 +392,14 @@ def _async_continuation(state: str, run_id: str, *, terminal: bool) -> dict[str,
         payload["poll_tool"] = _POLL_TOOL
         payload["poll_args"] = {"run_id": run_id, "wait_seconds": _POLL_WAIT_SECONDS}
         payload["retry_after"] = _POLL_RETRY_AFTER_SECONDS
+    if attention_id:
+        # 还没结束，但需要调用方现在就看一眼；同一个 id 是同一件事
+        payload["attention"] = True
+        payload["attention_id"] = attention_id
+        payload["attention_tools"] = ["assist_act", "assist_finish"]
+    elif assist and not terminal:
+        # 随时可能求助：调用方看到这个字段就别把查询间隔拉得太长。没开求助的运行不带它
+        payload["attention"] = False
     return payload
 
 
@@ -427,6 +441,7 @@ _KNOWN_STEP_KINDS = {
     "walk_to_glow",
     "if_stamina_batch",
     "stamina_batch_done",
+    "report",
     "wait_ocr",
     "run_script",
     "run_combat",
@@ -439,6 +454,8 @@ _KNOWN_STEP_KINDS = {
 }
 
 _VALID_ON_FAILURE = {"abort", "skip_script", "skip", "continue", "ignore", "exit_script", "abort_script"}
+# 失败时先求助；| 后面是没人处理时用的策略
+_VALID_ON_FAILURE |= {"ask_agent", *(f"ask_agent|{policy}" for policy in _VALID_ON_FAILURE)}
 _VALID_ACTIONS = {"click", "click_left", "double_click", "right_click", "click_right", "move", "none"}
 _VALID_ANCHORS = {
     "center", "top_left", "top", "top_center", "top_right",
@@ -457,7 +474,18 @@ _STEP_REFERENCE: dict[str, object] = {
     "on_failure": {
         "abort": "找不到就让整个运行失败（find_template 默认；排查时最直观）",
         "skip_script": "提前结束当前脚本、任务继续下一个脚本（结果记为 skipped，不算做成）",
-        "skip": "只跳过这一步，继续后面的步骤",
+        "skip": "只跳过这一步，继续后面的步骤（找不到也正常的步骤用它，不会触发求助）",
+        "ask_agent": "失败时停在原地求助（不管启动时开没开 assist），没人处理就按 abort。"
+        "可以写明没人处理时怎么办：ask_agent|skip_script、ask_agent|skip",
+    },
+    "assist": {
+        "when": "start_run 默认开着 assist：原本会 abort / skip_script 的步骤失败时先求助，每次运行最多 5 次，"
+        "默认等 180 秒，没人处理就按步骤自己的失败策略继续。if_text 这类条件不成立、on_failure=skip、体力不够、"
+        "游戏卡死、步骤参数写错都不会求助。",
+        "nested": "子脚本、loop、while、if 分支里的步骤失败，由真正失败的那一步求助。retry 只重做那一步，continue 当它做完了、"
+        "接着做它后面的步骤，循环次数和外层都不会重来。retry_until、ensure_screen、walk_to_glow、run_combat 是整体："
+        "它们内部的尝试不求助，整步失败才求助，retry 会把整步重新来一遍。skip_script 结束的是任务里的那个脚本（包括它调用的子脚本），"
+        "abort 中断整个运行。",
     },
     "steps": {
         "find_template": {
@@ -504,6 +532,12 @@ _STEP_REFERENCE: dict[str, object] = {
         "if_stamina_batch / stamina_batch_done": {
             "params": "min_units=1, then_script, else_script",
             "use": "刷本脚本里用：下一场按体力安排还够不够刷 min_units 份；领完一场奖励后写 stamina_batch_done 记一场。",
+        },
+        "report": {
+            "params": "key=\"quests_done\", label=\"完成任务\", value=\"\", unit=\"个\", text_region=\"x y 宽 高\", pattern=\"(\\d+)/\", group=\"\"",
+            "use": "往这次运行的报告里记一项数据。直接写 value，或不写 value、给 text_region 让它用 OCR 读那一块，"
+            "再用正则 pattern 取数（取第一个括号里的，没有括号取整段；正则里不能有逗号）。同一个 key 后写的覆盖前面的；"
+            "读不到只记一条警告，不影响脚本。界面上有奖励数量、积分、剩余次数时用它，汇报时就有真实数字。",
         },
         "if_template / if_not_template": {
             "params": "path, confidence, timeout=0, then_script=<脚本id>, else_script=<脚本id>, on_failure=continue",
@@ -687,10 +721,10 @@ def _validate_step_list(
                         warnings.append({"index": index, "step": step, "message": f"Template asset not found: {part}"})
         if kind in {"find_text", "if_text", "if_not_text", "walk_to_glow"} and not params.get("text", "").strip():
             errors.append({"index": index, "step": step, "message": f"{kind} requires text"})
-        if kind in {"find_text", "find_any", "retry_until", "if_text", "if_not_text", "wait_ocr"}:
+        if kind in {"find_text", "find_any", "retry_until", "if_text", "if_not_text", "wait_ocr", "report"}:
             from gamesight.vision.ocr import parse_region
 
-            for region_key in ("region", "until_region"):
+            for region_key in ("region", "until_region", "text_region"):
                 raw_region = params.get(region_key, "").strip()
                 if raw_region:
                     try:
@@ -702,9 +736,22 @@ def _validate_step_list(
                 {
                     "index": index,
                     "step": step,
-                    "message": f"Unsupported on_failure: {params['on_failure']} (use abort, skip_script, or skip)",
+                    "message": f"Unsupported on_failure: {params['on_failure']} (use abort, skip_script, skip, or ask_agent)",
                 }
             )
+        if kind in {"if_text", "if_not_text", "if_template", "if_not_template", "while_template", "while_not_template"} and params.get(
+            "on_failure", ""
+        ).strip().lower().startswith("ask_agent"):
+            errors.append({"index": index, "step": step, "message": f"{kind} 条件不成立是正常结果，不能用 ask_agent"})
+        if kind == "report":
+            if not params.get("key", "").strip() and not params.get("label", "").strip():
+                errors.append({"index": index, "step": step, "message": "report requires key or label"})
+            if not any(params.get(name, "").strip() for name in ("value", "text_region", "pattern")):
+                errors.append({"index": index, "step": step, "message": "report requires value, text_region, or pattern"})
+            try:
+                re.compile(params.get("pattern", ""))
+            except re.error as error:
+                errors.append({"index": index, "step": step, "message": f"pattern 不是合法的正则：{error}（里面不能有逗号）"})
         if "action" in params and params["action"].strip().lower() not in _VALID_ACTIONS:
             errors.append({"index": index, "step": step, "message": f"Unsupported action: {params['action']}"})
         if "anchor" in params and params["anchor"].strip().lower() not in _VALID_ANCHORS:
@@ -2375,6 +2422,8 @@ def start_run(
     ],
     from_script: str = "",
     params: dict[str, Any] | None = None,
+    assist: bool = True,
+    assist_timeout_seconds: float = 180.0,
 ) -> dict[str, object]:
     """Start a script or task by id; fails when another execution is already active.
 
@@ -2415,6 +2464,8 @@ def start_run(
         declared_params(profile_registry, [target_id] if script is not None else task_script_ids(task, from_script)), params
     )
     run_id = _new_run_id(target_id)
+    launch = _launch_options(run_id, assist, assist_timeout_seconds)
+    notes: dict[str, object] = {}
     if backend == "web":
         log_since_id = _web_log_cursor()
     else:
@@ -2432,18 +2483,20 @@ def start_run(
             "log_since_id": log_since_id,
             "backend": backend,
             "result": None,
+            "assist": bool(assist),
         },
     )
     if backend == "web":
         try:
             encoded_target = quote(target_id, safe="")
             if script is not None:
-                _web_json("POST", f"/api/scripts/{encoded_target}/run", {"params": params})
+                started = _web_json("POST", f"/api/scripts/{encoded_target}/run", {"params": params, **launch})
                 extra = {"step_count": len(script.steps)}
             else:
                 resume = f"?{urlencode({'from_script': from_script})}" if from_script else ""
-                _web_json("POST", f"/api/tasks/{encoded_target}/run{resume}", {"params": params})
+                started = _web_json("POST", f"/api/tasks/{encoded_target}/run{resume}", {"params": params, **launch})
                 extra = {"script_count": len(task.scripts)}
+            notes = _old_web_note(started)
         except Exception:
             _RUN_HISTORY.pop(run_id, None)
             if run_id in _RUN_ORDER:
@@ -2451,12 +2504,12 @@ def start_run(
             raise
     elif script is not None:
         threading.Thread(
-            target=script_runner.run_script, args=(script,), kwargs={"params": params}, name=f"mcp-run-{target_id}", daemon=True
+            target=script_runner.run_script, args=(script,), kwargs={"params": params, "options": RunOptions(**launch)}, name=f"mcp-run-{target_id}", daemon=True
         ).start()
         extra = {"step_count": len(script.steps)}
     else:
         mapping = {item.id: item for item in profile_registry.scripts()}
-        options = {"from_script": from_script, "params": params}
+        options = {"from_script": from_script, "params": params, "options": RunOptions(**launch)}
         threading.Thread(
             target=script_runner.run_task, args=(task, mapping), kwargs=options, name=f"mcp-run-{target_id}", daemon=True
         ).start()
@@ -2471,8 +2524,21 @@ def start_run(
         "state": "submitted",
         "execution_backend": backend,
         **extra,
-        "async_continuation": _async_continuation("submitted", run_id, terminal=False),
+        **notes,
+        "async_continuation": _async_continuation("submitted", run_id, terminal=False, assist=bool(assist) and not notes),
     }
+
+
+def _launch_options(run_id: str, assist: bool, timeout_seconds: float) -> dict[str, Any]:
+    return {"run_id": run_id, "trigger": "mcp", "assist": bool(assist), "assist_timeout_seconds": float(timeout_seconds)}
+
+
+_OLD_WEB_MESSAGE = "正在运行的 GameSight WebUI 是旧版本，没有运行报告和协助操作的接口；请用户重启 WebUI 后再用。"
+
+
+def _old_web_note(started: dict[str, object]) -> dict[str, object]:
+    """旧版 WebUI 会照常运行，但不认识这些选项，返回里也没有 run_id。"""
+    return {} if started.get("run_id") else {"assist_available": False, "warning": _OLD_WEB_MESSAGE + "这次运行照常进行，失败时不会求助。"}
 
 
 def stop_run() -> dict[str, object]:
@@ -2508,7 +2574,9 @@ def _adopt_external_run() -> str:
     # 从这里启动的运行，登记时间总在真正开始之前一点
     if latest is not None and status.started_at - float(latest.get("queued_at", 0.0) or 0.0) < _START_GRACE_SECONDS:
         return ""
-    run_id = _new_run_id(status.target_id)
+    if status.run_id and _get_run_meta(status.run_id) is not None:
+        return status.run_id
+    run_id = status.run_id or _new_run_id(status.target_id)
     _remember_run(
         run_id,
         {
@@ -2520,6 +2588,7 @@ def _adopt_external_run() -> str:
             "log_since_id": _log_id_before(backend, status.started_at),
             "backend": backend,
             "result": None,
+            "assist": status.assist_enabled,
         },
     )
     return run_id
@@ -2564,6 +2633,9 @@ def get_run_result(run_id: str = "", wait_seconds: float = 0) -> dict[str, objec
         disk_res = _check_disk_artifact_result(key)
         if disk_res is not None:
             return disk_res
+        reported = _result_from_report(key)
+        if reported is not None:
+            return reported
         known = ", ".join(_RUN_ORDER) or "(none)"
         raise ValueError(f"Unknown run id: {key}; known runs: {known}")
 
@@ -2595,13 +2667,16 @@ def _observe(run_id: str) -> dict[str, object]:
 
     backend = str(meta.get("backend", "local"))
     status = _backend_status(backend)
-    matched = bool(status.target_id) and status.target_id == meta["target_id"]
+    # 新版执行器会报自己的 run_id，按它对；旧版只能按目标猜
+    matched = status.run_id == run_id if status.run_id else bool(status.target_id) and status.target_id == meta["target_id"]
     base = {
         "run_id": run_id,
         "kind": meta["kind"],
         "target_id": meta["target_id"],
         "target_name": meta["target_name"],
     }
+    if matched and status.is_running and status.assist:
+        return _needs_help(run_id, base, status)
     if matched and status.is_running:
         return {
             **base,
@@ -2611,7 +2686,7 @@ def _observe(run_id: str) -> dict[str, object]:
             "step_index": status.current_step_index,
             "step_hint": status.current_step_hint,
             "elapsed_seconds": status.elapsed_seconds,
-            "async_continuation": _async_continuation("running", run_id, terminal=False),
+            "async_continuation": _async_continuation("running", run_id, terminal=False, assist=status.assist_enabled),
         }
     prev_started_at = float(meta.get("prev_started_at", 0.0) or 0.0)
     queued_at = float(meta.get("queued_at", 0.0) or 0.0)
@@ -2625,12 +2700,19 @@ def _observe(run_id: str) -> dict[str, object]:
         meta["result"] = built
         _remember_run(run_id, meta)
         return built
+    report = _fetch_report(run_id, backend)
+    if report is not None and report.get("outcome") != "running":
+        # 执行器已经在跑别的，或 WebUI 重启过；报告里有这次的结局
+        built = _build_terminal_result(run_id, meta, _status_from_report(report), report)
+        meta["result"] = built
+        _remember_run(run_id, meta)
+        return built
     if time.time() - float(meta["queued_at"]) <= _START_GRACE_SECONDS:
         return {
             **base,
             "state": "running",
             "note": "等待执行线程启动",
-            "async_continuation": _async_continuation("running", run_id, terminal=False),
+            "async_continuation": _async_continuation("running", run_id, terminal=False, assist=bool(meta.get("assist"))),
         }
     return {
         **base,
@@ -2642,6 +2724,209 @@ def _observe(run_id: str) -> dict[str, object]:
         ),
         "async_continuation": _async_continuation("stale", run_id, terminal=True),
     }
+
+
+def _fetch_report(run_id: str, backend: str, *, wait_finished: bool = False) -> dict[str, object] | None:
+    """这次运行的报告；旧版 WebUI、旧运行没有，返回 None。"""
+    for attempt in range(8):
+        try:
+            if backend == "web":
+                report = _web_json("GET", f"/api/runs/{quote(run_id, safe='')}")
+            else:
+                report = script_runner.live_report(run_id) or run_reports.get(run_id)
+        except Exception:
+            return None
+        if not isinstance(report, dict) or report.get("run_id") != run_id:
+            return None
+        # 状态先变成结束，执行线程随后才给报告收尾，中间隔着归还焦点之类的一两秒
+        if not wait_finished or report.get("outcome") != "running" or attempt == 7:
+            return report
+        time.sleep(0.4)
+    return None
+
+
+def _result_from_report(run_id: str) -> dict[str, object] | None:
+    """不是从这里启动的运行：只要有报告就能查。"""
+    backend = _preferred_backend()
+    report = _fetch_report(run_id, backend)
+    if report is None:
+        return None
+    meta: dict[str, object] = {
+        "kind": report.get("target_type"),
+        "target_id": report.get("target_id"),
+        "target_name": report.get("target_name"),
+        "queued_at": float(report.get("started_at") or 0.0),  # type: ignore[arg-type]
+        "backend": backend,
+    }
+    if report.get("outcome") != "running":
+        return _build_terminal_result(run_id, meta, _status_from_report(report), report)
+    status = _backend_status(backend)
+    base = {"run_id": run_id, "kind": meta["kind"], "target_id": meta["target_id"], "target_name": meta["target_name"]}
+    if status.run_id == run_id and status.assist:
+        return _needs_help(run_id, base, status)
+    return {
+        **base,
+        "state": "running",
+        "elapsed_seconds": report.get("duration_seconds"),
+        "async_continuation": _async_continuation(
+            "running", run_id, terminal=False, assist=status.run_id == run_id and status.assist_enabled
+        ),
+    }
+
+
+def _status_from_report(report: dict[str, object]) -> ExecutionStatus:
+    outcome = str(report.get("outcome"))
+    names = {"succeeded": "completed", "cancelled": "stopped"}
+    scripts = [
+        {
+            "script_id": item.get("script_id"),
+            "name": item.get("name"),
+            "outcome": names.get(str(item.get("status")), item.get("status")),
+            **({"reason": item["reason"]} if item.get("reason") else {}),
+        }
+        for item in report.get("scripts") or []  # type: ignore[union-attr]
+        if isinstance(item, dict)
+    ]
+    return ExecutionStatus(
+        runner_type=str(report.get("target_type")),
+        target_id=str(report.get("target_id")),
+        target_name=str(report.get("target_name")),
+        status={"failed": "failed", "cancelled": "stopped"}.get(outcome, "completed"),
+        error_message=str(report.get("outcome_reason") or "") or None if outcome in {"failed", "cancelled"} else None,
+        started_at=float(report.get("started_at") or 0.0),  # type: ignore[arg-type]
+        elapsed_seconds=float(report.get("duration_seconds") or 0.0),  # type: ignore[arg-type]
+        script_outcomes=scripts,
+        run_id=str(report.get("run_id")),
+    )
+
+
+_ASSIST_NEXT = (
+    "脚本停在原地等处理。先看截图判断卡在哪：能处理就用 assist_act 点几下把画面弄好（坐标用截图网格上的数字），"
+    "再用 assist_finish 说接下来怎么办：retry 重试这一步，continue 这一步已经完成、接着往下走，skip_script 跳过这个脚本，abort 中断。"
+    "付费、抽卡、分解丢弃、账号设置、登录验证的界面不要点，abort 或 skip_script 后告诉用户。之后接着用 get_run_result 等结果。"
+)
+
+
+def _needs_help(run_id: str, base: dict[str, object], status: ExecutionStatus) -> dict[str, object]:
+    assist = _absolute_assist(status.assist)
+    return {
+        **base,
+        "state": "needs_help",
+        "paused": status.is_paused,
+        "total_steps": status.total_steps,
+        "step_index": status.current_step_index,
+        "elapsed_seconds": status.elapsed_seconds,
+        "assist": assist,
+        "next": _ASSIST_NEXT,
+        "async_continuation": _async_continuation("needs_help", run_id, terminal=False, attention_id=str(assist.get("id", ""))),
+    }
+
+
+def _absolute_assist(assist: dict[str, Any] | None) -> dict[str, Any]:
+    result = dict(assist or {})
+    if str(result.get("screenshot_url") or "").startswith("/"):
+        result["screenshot_url"] = f"{_WEB_API_BASE}{result['screenshot_url']}"
+    return result
+
+
+def _assist_view(assist_id: str) -> bytes:
+    """求助现场的截图，叠上坐标网格；拿不到就不附图。"""
+    try:
+        import cv2
+        import numpy as np
+
+        if _preferred_backend() == "web":
+            raw = _web_bytes(f"/api/execution/assist/{quote(assist_id, safe='')}/screenshot")
+        else:
+            raw = script_runner.assist_screenshot(assist_id)
+        frame = cv2.imdecode(np.frombuffer(raw, dtype=np.uint8), cv2.IMREAD_COLOR) if raw else None
+        return _view_image(frame, grid=True)[0] if frame is not None else b""
+    except Exception:
+        return b""
+
+
+# 服务端最多等约 47 秒（等动作开始 + 等新画面），再留一点余量；调用方对单次请求一般 60 秒超时
+_ASSIST_HTTP_SECONDS = 52.0
+
+
+def _assist_request(assist_id: str, verb: str, payload: dict[str, object]) -> dict[str, object]:
+    try:
+        return _web_json(
+            "POST", f"/api/execution/assist/{quote(assist_id, safe='')}/{verb}", payload, timeout=_ASSIST_HTTP_SECONDS
+        )
+    except RuntimeError as error:
+        if "(404)" in str(error) and "Not Found" in str(error) or "(405)" in str(error):
+            raise RuntimeError(_OLD_WEB_MESSAGE) from error
+        raise
+
+
+def assist_act(
+    run_id: str,
+    assist_id: str,
+    action: str,
+    note: str = "",
+    x: float | None = None,
+    y: float | None = None,
+    text: str = "",
+    key: str = "",
+    dx: float = 0,
+    dy: float = 0,
+    seconds: float = 0,
+) -> dict[str, object]:
+    """Perform one bounded input action while that run is waiting for help."""
+    if not run_id.strip() or not assist_id.strip():
+        raise ValueError("run_id 和 assist_id 都要填，从 get_run_result 的 run_id 和 assist.id 拿")
+    params: dict[str, Any] = {"x": x, "y": y, "text": text, "key": key, "dx": dx, "dy": dy, "seconds": seconds}
+    _audit("assist_act", run_id=run_id, assist_id=assist_id, input=action, note=note, **{k: v for k, v in params.items() if v})
+    if _preferred_backend() == "web":
+        result = _assist_request(assist_id.strip(), "act", {"run_id": run_id.strip(), "action": action, "note": note, **params})
+    else:
+        try:
+            result = script_runner.assist_act(run_id.strip(), assist_id.strip(), action, note=note, **params)
+        except AssistError as error:
+            raise RuntimeError(str(error)) from error
+    result = {**result, "run_id": run_id, "assist_id": assist_id}
+    if isinstance(result.get("assist"), dict):
+        # 识别文字外层已经有一份
+        result["assist"] = {k: v for k, v in _absolute_assist(result["assist"]).items() if k != "seen_text"}
+    return result
+
+
+def assist_finish(run_id: str, assist_id: str, resolution: str, note: str = "") -> dict[str, object]:
+    """Tell a waiting run how to go on."""
+    if not run_id.strip() or not assist_id.strip():
+        raise ValueError("run_id 和 assist_id 都要填，从 get_run_result 的 run_id 和 assist.id 拿")
+    _audit("assist_finish", run_id=run_id, assist_id=assist_id, resolution=resolution, note=note)
+    if _preferred_backend() == "web":
+        payload: dict[str, object] = {"resolution": resolution, "note": note, "run_id": run_id.strip(), "by": "agent"}
+        result = _assist_request(assist_id.strip(), "finish", payload)
+    else:
+        try:
+            result = script_runner.assist_finish(assist_id.strip(), resolution, note=note, run_id=run_id.strip())
+        except AssistError as error:
+            raise RuntimeError(str(error)) from error
+    # 只靠步骤里写了 ask_agent 才求助的运行，assist_enabled 是 False
+    enabled = bool(result.pop("assist_enabled", False))
+    return {**result, "async_continuation": _async_continuation("running", run_id.strip(), terminal=False, assist=enabled)}
+
+
+def list_runs(game_id: str = "", limit: int = 10, before: float = 0, stats_days: float = 0) -> dict[str, object]:
+    """Recent run reports, newest first, optionally with totals."""
+    limit = max(1, min(50, int(limit)))
+    if _preferred_backend() != "web":
+        listing = run_reports.list(game_id=game_id, limit=limit, before=before)
+        return {**listing, **({"stats": run_reports.stats(game_id=game_id, days=stats_days)} if stats_days > 0 else {})}
+    try:
+        query = urlencode({"game_id": game_id, "limit": limit, "before": before})
+        listing = _web_json("GET", f"/api/runs?{query}", timeout=15.0)
+        if stats_days > 0:
+            query = urlencode({"game_id": game_id, "days": stats_days})
+            listing["stats"] = _web_json("GET", f"/api/runs/stats?{query}", timeout=15.0)
+        return listing
+    except RuntimeError as error:
+        if "(404)" in str(error):
+            raise RuntimeError(_OLD_WEB_MESSAGE) from error
+        raise
 
 
 _MAX_ISSUES = 20
@@ -2722,8 +3007,18 @@ def _restart_hint(hint: dict[str, object], meta: dict[str, object], status: Exec
     hint["next"] = f"游戏卡死了，点什么都没有反应，不用再看画面。{again}处理办法：{steps}。"
 
 
-def _build_terminal_result(run_id: str, meta: dict[str, object], status: ExecutionStatus) -> dict[str, object]:
-    if meta.get("backend") == "web":
+def _build_terminal_result(
+    run_id: str, meta: dict[str, object], status: ExecutionStatus, report: dict[str, object] | None = None
+) -> dict[str, object]:
+    """report：执行器里已经不是这次运行时传进来，警告和错误也从里面拿，日志里混着后来的运行。"""
+    from_report = report is not None
+    if report is None and status.run_id == run_id:
+        report = _fetch_report(run_id, str(meta.get("backend", "local")), wait_finished=True)
+    if from_report:
+        found = [item for item in report.get("issues") or [] if isinstance(item, dict)]  # type: ignore[union-attr]
+        records = [(str(item.get("level", "")).upper(), str(item.get("message", ""))) for item in found]
+        lines = [f"[{level}] {message}" for level, message in records]
+    elif meta.get("backend") == "web":
         query = urlencode({"since_id": int(meta.get("log_since_id", 0)), "limit": 0})
         response = _web_json("GET", f"/api/logs?{query}")
         entries = response.get("logs") if isinstance(response.get("logs"), list) else []
@@ -2756,7 +3051,7 @@ def _build_terminal_result(run_id: str, meta: dict[str, object], status: Executi
     snapshot: str | None = None
     try:
         snapshot = status.error_screenshot or (
-            None if meta.get("backend") == "web" else _capture_error_snapshot(capture_manager)
+            None if from_report or meta.get("backend") == "web" else _capture_error_snapshot(capture_manager)
         )
     except Exception:
         snapshot = None
@@ -2773,6 +3068,7 @@ def _build_terminal_result(run_id: str, meta: dict[str, object], status: Executi
         "total_steps": status.total_steps,
         "steps_done": status.current_step_index,
         "failed_step_expr": status.failed_step_expr,
+        **({"report": brief_report(report)} if report is not None else {}),
     }
     if outcome == "failed":
         payload.update(_rescue_hint(meta, status, scripts))
@@ -3309,6 +3605,8 @@ async def _mcp_probe_step(
     description=(
         "启动一个脚本或任务（target_id 必须是 list_runnables 里 scripts[] / tasks[] 的 id）。"
         "立即返回 run_id，之后按 async_continuation 用 get_run_result 轮询。修脚本时只跑改过的那个脚本验证。"
+        "默认 assist=true：步骤失败时脚本先停在原地求助（get_run_result 返回 state=needs_help），你处理完它接着跑；"
+        "没人能盯着时传 false，失败就直接按脚本的失败策略走。"
     ),
 )
 async def _mcp_start_run(
@@ -3324,8 +3622,12 @@ async def _mcp_start_run(
         dict[str, Any] | None,
         Field(description="这个脚本或任务在 list_runnables 里列出的 params 取值，{参数名: 值}，只对这一次运行有效；不填的用默认。用户说这次留多少、刷哪里时填这里。"),
     ] = None,
+    assist: Annotated[bool, Field(description="步骤失败时先停下来求助。")] = True,
+    assist_timeout_seconds: Annotated[
+        float, Field(description="每次求助最多等多久（10~1800 秒），没人处理就按步骤原来的失败策略继续。", ge=10, le=1800)
+    ] = 180.0,
 ) -> dict[str, object]:
-    return await anyio.to_thread.run_sync(lambda: start_run(target_id, from_script, params))
+    return await anyio.to_thread.run_sync(lambda: start_run(target_id, from_script, params, assist, assist_timeout_seconds))
 
 
 @mcp.tool(name="stop_run", description="停止正在执行的脚本或任务，游戏不会关；要退出游戏用 close_game。")
@@ -3339,6 +3641,9 @@ async def _mcp_stop_run() -> dict[str, object]:
         "查一次运行的进度或结果（run_id 不填为最近一次）。wait_seconds 最多 40，运行中会等到结束或超时。"
         "结束后看 outcome：succeeded=全做完，partial=有脚本跳过没做成，failed=中断，cancelled=被停；"
         "scripts[] 是每个脚本的结局和原因，issues[] 是警告/错误原文，失败现场截图作为图片附上。"
+        "report 是这次的真实数据：用时、metrics、stamina（spent 是按实际打完或领奖的场次算的消耗，null 表示说不准；"
+        "before/after 是画面上读到的数，会受自然恢复和道具影响，别拿它们相减当消耗）、等待和求助。汇报只用里面有的数。"
+        "state=needs_help 时脚本停着等你：看附上的截图和 assist，用 assist_act 处理，再用 assist_finish 让它继续。"
     ),
 )
 async def _mcp_get_run_result(run_id: str = "", wait_seconds: float = 0) -> CallToolResult:
@@ -3356,7 +3661,78 @@ async def _mcp_get_run_result(run_id: str = "", wait_seconds: float = 0) -> Call
                 content.append(_jpeg_content(view))
         except Exception:
             pass
+    if payload.get("state") == "needs_help":
+        assist_id = str(payload["assist"].get("id", ""))  # type: ignore[union-attr]
+        view = await anyio.to_thread.run_sync(lambda: _assist_view(assist_id))
+        if view:
+            content.append(_jpeg_content(view))
     return CallToolResult(content=content)
+
+
+@mcp.tool(
+    name="assist_act",
+    description=(
+        "脚本求助时帮它操作一下游戏。只有 get_run_result 返回 state=needs_help、并且 run_id 和 assist.id 都对得上时才会执行；"
+        "平时想试一个动作用 probe_step。每次求助最多 20 个动作，一次一个，返回做完后的截图和画面文字，看过结果再决定下一个。\n"
+        "action：click 点 (x, y)；click_text 点画面上的文字 text（有好几处时再给 x、y，点最近的）；key 按一下 key（如 Esc、F1、W），"
+        "给 seconds 就按住这么久（最多 5 秒）；drag 从 (x, y) 拖动 dx、dy 像素；scroll 滚动 dy 格（负数往下），可给 x、y 指定位置；"
+        "wait 等 seconds 秒（最多 10）。坐标是截图网格上的画面像素。\n"
+        "不能点：充值、购买、用付费货币或抽卡、分解、丢弃、出售、删除、登录验证、账号和绑定设置，以及任何花钱或不能撤销的确认按钮；"
+        "碰到就停手，用 assist_finish 选 skip_script 或 abort，再告诉用户。标记为禁止操作的画面会直接拒绝。\n"
+        "把画面弄回脚本要的样子就够了，然后必须用 assist_finish 收尾，不要自己把整个任务点完。"
+    ),
+)
+async def _mcp_assist_act(
+    run_id: str,
+    assist_id: str,
+    action: Annotated[str, Field(description="click | click_text | key | drag | scroll | wait")],
+    note: Annotated[str, Field(description="为什么做这一步，一句话，会写进运行报告。")] = "",
+    x: float | None = None,
+    y: float | None = None,
+    text: str = "",
+    key: str = "",
+    dx: float = 0,
+    dy: float = 0,
+    seconds: float = 0,
+) -> CallToolResult:
+    result = await anyio.to_thread.run_sync(
+        lambda: assist_act(run_id, assist_id, action, note, x, y, text, key, dx, dy, seconds)
+    )
+    content: list[object] = [_json_text(result)]
+    view = await anyio.to_thread.run_sync(lambda: _assist_view(assist_id))
+    if view:
+        content.append(_jpeg_content(view))
+    return CallToolResult(content=content)
+
+
+@mcp.tool(
+    name="assist_finish",
+    description=(
+        "求助处理完，告诉脚本接下来怎么办；不调用它脚本会一直等到超时。resolution："
+        "retry 重做失败的那一步（画面已经弄好时用，最常用）；continue 这一步的目的已经达到，直接做下一步（要在截图上确认过，别用来掩盖没做成）；"
+        "skip_script 跳过任务里的当前脚本，结果算没做成；abort 中断整个运行。note 写清你做了什么、看到什么，会写进运行报告。"
+        "子脚本或循环里失败时，retry / continue 只针对里面失败的那一步，不会从头重来。之后接着用 get_run_result 等结果。"
+    ),
+)
+async def _mcp_assist_finish(
+    run_id: str,
+    assist_id: str,
+    resolution: Annotated[str, Field(description="retry | continue | skip_script | abort")],
+    note: str = "",
+) -> dict[str, object]:
+    return await anyio.to_thread.run_sync(lambda: assist_finish(run_id, assist_id, resolution, note))
+
+
+@mcp.tool(
+    name="list_runs",
+    description=(
+        "查以前的运行报告，从新到旧，不管是从 WebUI、这里还是定时启动的：结局、用时、消耗体力、脚本记下的数据和一句总结。"
+        "用户问「今天跑了什么」「这周花了多少体力」时用。stats_days 大于 0 时附上最近这些天的合计；"
+        "翻页把 next_before 传给 before。单次运行的细节用 get_run_result(run_id)。旧版本跑的运行没有报告，不会出现在这里。"
+    ),
+)
+async def _mcp_list_runs(game_id: str = "", limit: int = 10, before: float = 0, stats_days: float = 0) -> dict[str, object]:
+    return await anyio.to_thread.run_sync(lambda: list_runs(game_id, limit, before, stats_days))
 
 
 def _format_user_prompt_result(prompt: dict[str, object]) -> dict[str, object]:
@@ -3745,15 +4121,18 @@ def run_stamina_clear(
     payload: dict[str, object] = {"target_id": (target_id or "").strip(), "dry_run": bool(dry_run)}
     if reserve_stamina is not None:
         payload["reserve_stamina"] = int(reserve_stamina)
+    asked = dict(payload)
+    payload = {**payload, **_launch_options(_new_run_id(f"stamina-{clean_gid}"), True, 180.0)}
     previous = _backend_status("web")
     log_since_id = _web_log_cursor()
     queued_at = time.time()
     res = _web_json("POST", f"/api/games/{quote(clean_gid, safe='')}/stamina/run-now", payload)
-    _audit("run_stamina_clear", game_id=clean_gid, **payload)
+    _audit("run_stamina_clear", game_id=clean_gid, **asked)
     run = res.pop("run", None)
     if not res.get("ok") or not isinstance(run, dict):
         return res
-    run_id = _new_run_id(str(run["target_id"]))
+    notes = _old_web_note(run)
+    run_id = str(run.pop("run_id", "") or "") or _new_run_id(str(run["target_id"]))
     _remember_run(
         run_id,
         {
@@ -3765,9 +4144,10 @@ def run_stamina_clear(
             "log_since_id": log_since_id,
             "backend": "web",
             "result": None,
+            "assist": not notes,
             # 只刷一个副本时跑的是临时脚本，start_run 找不到它，要用同样的参数重新触发
             "resume": (
-                {"tool": "run_stamina_clear", "args": {"game_id": clean_gid, **payload}} if run["kind"] == "script" else None
+                {"tool": "run_stamina_clear", "args": {"game_id": clean_gid, **asked}} if run["kind"] == "script" else None
             ),
         },
     )
@@ -3776,9 +4156,10 @@ def run_stamina_clear(
         "started": True,
         "run_id": run_id,
         **run,
+        **notes,
         "state": "submitted",
         "next": "刚开始跑，还没有结果。按 async_continuation 用 get_run_result(run_id) 等它结束再汇报；别重复触发。",
-        "async_continuation": _async_continuation("submitted", run_id, terminal=False),
+        "async_continuation": _async_continuation("submitted", run_id, terminal=False, assist=not notes),
     }
 
 

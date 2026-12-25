@@ -327,6 +327,9 @@ class QuietMode:
     def is_paused(self) -> bool:
         return not self._runner._pause_event.is_set()
 
+    def user_waited(self, seconds: float) -> None:
+        self._runner.add_user_wait(seconds)
+
     def find_work_window(self) -> int:
         from gamesight.windowing import _find_primary_window
 

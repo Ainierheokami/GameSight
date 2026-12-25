@@ -19,7 +19,7 @@ from fastapi.responses import FileResponse, Response
 from fastapi.staticfiles import StaticFiles
 
 from threading import Thread
-from typing import Any
+from typing import Any, Literal
 from gamesight.core.run_params import declared_params, resolve_params, task_script_ids
 from gamesight import __version__
 from gamesight.mcp_follow import RUNNING_BUILD
@@ -32,6 +32,8 @@ from gamesight.core.contracts import Rect
 from gamesight.core.logging_service import log_service
 from gamesight.core.overlay import LogOverlay
 from gamesight.core.managed import ManagedPrograms, NotManagedError, game_process_name
+from gamesight.core.assist import MAX_TIMEOUT_SECONDS, MIN_TIMEOUT_SECONDS, AssistError
+from gamesight.core.run_reports import INTERRUPTED_REASON, RunOptions, new_run_id, run_reports
 from gamesight.core.script_runner import ScriptRunner, _process_is_elevated
 from gamesight.core.stealth_bar import (
     StealthBarConfig,
@@ -145,6 +147,7 @@ def _pre_restart_cleanup() -> None:
 
     for fn in (
         user_prompt_broker.shutdown_waiters,
+        lambda: script_runner.interrupt(INTERRUPTED_REASON),
         stamina_scheduler.stop,
         stealth_status_bar.stop,
         execution_hotkey_manager.stop,
@@ -175,6 +178,7 @@ async def lifespan(_app: FastAPI):
     finally:
         from gamesight.vdd import parsec_vdd_manager
 
+        script_runner.interrupt(INTERRUPTED_REASON)
         stamina_scheduler.stop()
         stealth_status_bar.stop()
         parsec_vdd_manager.close()
@@ -308,13 +312,18 @@ def _stamina_task(cfg: GameStaminaConfig, target_id: str, dry_run: bool) -> Task
 
 
 def _trigger_stamina_execution(
-    cfg: GameStaminaConfig, *, target_id: str = "", dry_run: bool = False, reserve: int | None = None
+    cfg: GameStaminaConfig,
+    *,
+    target_id: str = "",
+    dry_run: bool = False,
+    reserve: int | None = None,
+    options: RunOptions | None = None,
 ) -> tuple[bool, str]:
     """由后台定时调度器或手动触发的统一清体力入口。"""
     profile_registry.ensure_defaults()
     game = next((g for g in profile_registry.games() if g.id == cfg.game_id), None)
     target = cfg.current_target(target_id)
-    if problem := script_runner.quiet_problem():
+    if problem := script_runner.quiet_problem(options.quiet if options else None):
         log_service.warn("SYSTEM", problem)
         return False, problem
     if cfg.use_virtual_display:
@@ -330,7 +339,7 @@ def _trigger_stamina_execution(
         Thread(
             target=script_runner.run_task,
             args=(task, scripts_map),
-            kwargs={"params": params},
+            kwargs={"params": params, "options": options},
             name=f"stamina-task-{cfg.game_id}",
             daemon=True,
         ).start()
@@ -354,6 +363,7 @@ def _trigger_stamina_execution(
     Thread(
         target=script_runner.run_script,
         args=(temp_script, game),
+        kwargs={"options": options},
         name=f"stamina-run-{cfg.game_id}",
         daemon=True,
     ).start()
@@ -364,7 +374,7 @@ stamina_scheduler = StaminaScheduler(
     manager=stamina_manager,
     game_ids_provider=lambda: [g.id for g in profile_registry.games()],
     is_busy_provider=lambda: bool(script_runner.get_status().is_running),
-    trigger_callback=lambda cfg: _trigger_stamina_execution(cfg),
+    trigger_callback=lambda cfg: _trigger_stamina_execution(cfg, options=RunOptions(trigger="schedule")),
 )
 app.mount("/static", StaticFiles(directory=STATIC_DIR), name="static")
 if WEBUI_DIST_DIR.is_dir():
@@ -1250,14 +1260,35 @@ def run_single_step(request: StepRunRequest) -> dict[str, object]:
         raise HTTPException(500, f"执行单步动作失败: {e}") from e
 
 
-class RunRequest(BaseModel):
+class RunStartOptions(BaseModel):
+    """这次运行从哪里启动、步骤失败时要不要先停下来求助。"""
+
+    run_id: str = Field(default="", pattern=r"^$|^[A-Za-z0-9][A-Za-z0-9_.-]{0,79}$")
+    trigger: Literal["web", "mcp"] = "web"
+    assist: bool = False
+    assist_timeout_seconds: float = Field(default=180.0, ge=MIN_TIMEOUT_SECONDS, le=MAX_TIMEOUT_SECONDS)
+    quiet: bool | None = None  # 不填按安静模式的设置
+
+    def options(self, target_id: str) -> RunOptions:
+        run_id = self.run_id
+        if not run_id or run_reports.path(run_id).exists():
+            run_id = new_run_id(target_id, run_reports.root)
+        return RunOptions(run_id, self.trigger, self.assist, self.assist_timeout_seconds, quiet=self.quiet)
+
+
+class RunRequest(RunStartOptions):
     params: dict[str, Any] = Field(default_factory=dict)
-    quiet: bool | None = None  # 只对这一次运行有效，不填按安静模式的设置
 
 
 def _require_quiet_display(quiet: bool | None = None) -> None:
     if problem := script_runner.quiet_problem(quiet):
         raise HTTPException(409, problem)
+
+
+def _require_idle_runner() -> None:
+    current = script_runner.get_status()
+    if current.is_running:
+        raise HTTPException(409, f"「{current.target_name}」正在执行，等它结束或先停止再启动。")
 
 
 def _checked_params(script_ids: list[str], given: dict[str, Any]) -> dict[str, Any]:
@@ -1289,18 +1320,20 @@ def run_script(script_id: str, request: RunRequest | None = None) -> dict[str, o
     if script is None:
         raise HTTPException(404, "Script profile not found")
     params = _checked_params([script.id], request.params if request else {})
-    quiet = request.quiet if request else None
-    _require_quiet_display(quiet)
+    _require_idle_runner()
+    options = (request or RunRequest()).options(script.id)
+    _require_quiet_display(options.quiet)
     Thread(
         target=script_runner.run_script,
         args=(script,),
-        kwargs={"params": params, "quiet": quiet},
+        kwargs={"params": params, "options": options},
         name=f"run-script-{script_id}",
         daemon=True,
     ).start()
     return {
         "success": True,
         "script_id": script.id,
+        "run_id": options.run_id,
         "name": script.name,
         "step_count": len(script.steps),
     }
@@ -1345,19 +1378,21 @@ def run_task(task_id: str, from_script: str = "", request: RunRequest | None = N
     if from_script and from_script not in {str(item.get("script_id")) for item in task.scripts if isinstance(item, dict)}:
         raise HTTPException(422, f"任务「{task.name}」里没有脚本 {from_script}")
     params = _checked_params(task_script_ids(task, from_script), request.params if request else {})
-    quiet = request.quiet if request else None
-    _require_quiet_display(quiet)
+    _require_idle_runner()
+    options = (request or RunRequest()).options(task.id)
+    _require_quiet_display(options.quiet)
     scripts_map = {s.id: s for s in profile_registry.scripts()}
     Thread(
         target=script_runner.run_task,
         args=(task, scripts_map),
-        kwargs={"from_script": from_script, "params": params, "quiet": quiet},
+        kwargs={"from_script": from_script, "params": params, "options": options},
         name=f"run-task-{task_id}",
         daemon=True,
     ).start()
     return {
         "success": True,
         "task_id": task.id,
+        "run_id": options.run_id,
         "name": task.name,
         "script_count": len(task.scripts),
     }
@@ -1398,6 +1433,80 @@ def toggle_pause_execution() -> dict[str, object]:
 def stop_execution() -> dict[str, object]:
     stopped = script_runner.stop()
     return {"stopped": stopped, "status": script_runner.get_status().json()}
+
+
+class AssistActRequest(BaseModel):
+    run_id: str
+    action: str
+    note: str = ""
+    x: float | None = None
+    y: float | None = None
+    text: str = ""
+    key: str = ""
+    dx: float = 0
+    dy: float = 0
+    seconds: float = 0
+
+
+class AssistFinishRequest(BaseModel):
+    resolution: str
+    note: str = ""
+    run_id: str = ""
+    by: Literal["user", "agent"] = "user"
+
+
+@app.post("/api/execution/assist/{assist_id}/act")
+def assist_act(assist_id: str, request: AssistActRequest) -> dict[str, object]:
+    """求助期间做一个动作；只有运行正停在这次求助上才执行。"""
+    params = request.model_dump(exclude={"run_id", "action", "note"})
+    try:
+        result = script_runner.assist_act(request.run_id, assist_id, request.action, note=request.note, **params)
+    except AssistError as error:
+        raise HTTPException(error.code, str(error)) from error
+    return {**result, "assist": script_runner.get_status().assist}
+
+
+@app.post("/api/execution/assist/{assist_id}/finish")
+def assist_finish(assist_id: str, request: AssistFinishRequest) -> dict[str, object]:
+    try:
+        return script_runner.assist_finish(
+            assist_id, request.resolution, note=request.note, by=request.by, run_id=request.run_id
+        )
+    except AssistError as error:
+        raise HTTPException(error.code, str(error)) from error
+
+
+@app.get("/api/execution/assist/{assist_id}/screenshot")
+def assist_screenshot(assist_id: str) -> Response:
+    try:
+        image = script_runner.assist_screenshot(assist_id)
+    except AssistError as error:
+        raise HTTPException(error.code, str(error)) from error
+    if not image:
+        raise HTTPException(404, "这次求助没拍到画面")
+    return Response(image, media_type="image/jpeg", headers={"Cache-Control": "no-store"})
+
+
+@app.get("/api/runs")
+def list_runs(game_id: str = "", limit: int = 50, before: float = 0.0) -> dict[str, object]:
+    """运行报告列表，从新到旧；翻页时 before 传上一页的 next_before。"""
+    return run_reports.list(game_id=game_id, limit=limit, before=before)
+
+
+@app.get("/api/runs/stats")
+def run_stats(game_id: str = "", days: float = 7) -> dict[str, object]:
+    return run_reports.stats(game_id=game_id, days=days)
+
+
+@app.get("/api/runs/{run_id}")
+def run_report(run_id: str) -> dict[str, object]:
+    try:
+        report = script_runner.live_report(run_id) or run_reports.get(run_id)
+    except ValueError as error:
+        raise HTTPException(422, "运行编号的格式不对") from error
+    if report is None:
+        raise HTTPException(404, "没有这次运行的报告：可能是旧版本跑的，或报告文件坏了")
+    return report
 
 
 class SnapBackRequest(BaseModel):
@@ -1825,7 +1934,7 @@ class StaminaCalibrateRequest(BaseModel):
     from_capture: bool = False
 
 
-class StaminaRunNowRequest(BaseModel):
+class StaminaRunNowRequest(RunStartOptions):
     target_id: str = ""
     dry_run: bool = False
     reserve_stamina: int | None = Field(default=None, ge=0)  # 只对这一次有效，不改保存的设置
@@ -1940,8 +2049,9 @@ def run_game_stamina_now(game_id: str, request: StaminaRunNowRequest | None = No
     if req.target_id and all(option.id != req.target_id for option in cfg.target_options):
         raise HTTPException(422, f"没有体力去向 {req.target_id}，可选：{'、'.join(o.id for o in cfg.target_options)}")
     task = _stamina_task(cfg, req.target_id, req.dry_run)
+    options = req.options(task.id if task is not None else f"__stamina_auto_{game_id}")
     ok, summary = _trigger_stamina_execution(
-        cfg, target_id=req.target_id, dry_run=req.dry_run, reserve=req.reserve_stamina
+        cfg, target_id=req.target_id, dry_run=req.dry_run, reserve=req.reserve_stamina, options=options
     )
     stamina_manager.record_run_result(game_id, status="triggered" if ok else "failed", summary=summary)
     run = (
@@ -1949,6 +2059,7 @@ def run_game_stamina_now(game_id: str, request: StaminaRunNowRequest | None = No
         if task is not None
         else {"kind": "script", "target_id": f"__stamina_auto_{game_id}", "target_name": "智能清体力", "steps": []}
     )
+    run["run_id"] = options.run_id
     return {"ok": ok, "summary": summary, "run": run, "stamina": stamina_manager.telemetry(game_id)}
 
 

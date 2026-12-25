@@ -114,7 +114,9 @@ def test_agent_sees_passes_and_resumes_with_params(registry, monkeypatch) -> Non
         mcp_server.start_run("daily", params={"count": 1})
     assert sent == []
     mcp_server.start_run("daily", params={"times": 4})
-    assert sent == [("/api/tasks/daily/run", {"params": {"times": 4}})]
+    assert [(path, body["params"], body["trigger"], body["assist"]) for path, body in sent] == [
+        ("/api/tasks/daily/run", {"times": 4}, "mcp", True)
+    ]
     status = ExecutionStatus(status="failed", params={"times": 4})
     hint = mcp_server._rescue_hint({"target_id": "daily", "kind": "task"}, status, [])
     assert hint["resume"]["args"]["params"] == {"times": 4}

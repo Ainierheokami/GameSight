@@ -9,9 +9,10 @@ import pytest
 from fastapi.testclient import TestClient
 
 from gamesight.core import quiet_run, script_runner
+from gamesight.core.run_reports import RunOptions, run_reports
 from gamesight.core.script_runner import ScriptRunner
 from gamesight.input import quiet
-from gamesight.input.quiet import HookEvent, InputCancelled, InputInterrupted, InputWaitTimeout, QuietSettingsStore
+from gamesight.input.quiet import HookEvent, InputAbandoned, InputCancelled, InputInterrupted, InputWaitTimeout, QuietSettingsStore
 from gamesight.input.sendinput import OWN_INPUT_TAG
 from gamesight.profiles import ScriptProfile
 from gamesight.web import app as web_app
@@ -294,7 +295,7 @@ def test_key_held_across_steps_is_pressed_again_after_a_break(rig) -> None:
         rig.desktop.user()
         assert rig.desktop.front == WORK
 
-    monkey = rig.runner._execute_step_once
+    monkey = rig.runner._perform_step_once
 
     def step(expr, *args):
         if expr.startswith("sleep"):
@@ -302,7 +303,7 @@ def test_key_held_across_steps_is_pressed_again_after_a_break(rig) -> None:
             return True
         return monkey(expr, *args)
 
-    rig.runner._execute_step_once = step
+    rig.runner._perform_step_once = step
     assert rig.script(
         'input_key_down(scan_code="Alt")', "sleep(seconds=1)", 'press_scan_codes(scan_code="F")', 'input_key_up(scan_code="Alt")'
     ) is True
@@ -556,7 +557,7 @@ def test_without_a_virtual_display_nothing_starts(rig, monkeypatch) -> None:
     assert rig.keys.calls == [] and rig.desktop.activated == []
     # 单次关掉安静模式就照旧跑，不经过借用
     assert rig.runner.quiet_problem(False) == ""
-    assert rig.script('press_scan_codes(scan_code="F")', quiet=False) is True
+    assert rig.script('press_scan_codes(scan_code="F")', options=RunOptions(quiet=False)) is True
     assert rig.keys.names() == ["key_down", "key_up"] and rig.desktop.activated == []
 
 
@@ -684,9 +685,60 @@ def test_real_watch_thread_gives_way_while_the_script_is_busy(tmp_path, monkeypa
 
 
 def test_waiting_does_not_eat_into_step_time_limits(rig) -> None:
-    before = rig.runner._active_time()
-    rig.lease.waited_seconds = 500.0
-    assert rig.runner._active_time() <= before - 499
+    rig.desktop.last_input = rig.desktop.time - 1
+    before = rig.runner._active_clock()
+    with rig.runner.input_session("tap") as session:
+        pass
+    assert session.waited > 6
+    assert rig.runner._active_clock() == pytest.approx(before - session.waited, abs=1)
+
+
+def test_waiting_goes_into_the_run_report(rig) -> None:
+    rig.desktop.last_input = rig.desktop.time - 1
+    rig.script('press_scan_codes(scan_code="F")', options=RunOptions(run_id="quiet-wait"))
+    assert run_reports.get("quiet-wait")["waits"]["user_seconds"] == pytest.approx(7, abs=0.3)
+
+
+def test_being_interrupted_is_not_a_failure_to_ask_about(rig) -> None:
+    rig.keys.then[1] = rig.desktop.user
+    assert rig.script('press_chord(keys="Ctrl+C")', options=RunOptions(run_id="quiet-ask", assist=True)) is True
+    assert run_reports.get("quiet-ask")["assists"] == []
+
+
+@pytest.mark.parametrize("step", ["click(x=2100, y=300)", "hold_key(scan_code=W, seconds=1)", 'type_text(text="ab")'])
+def test_assist_action_is_dropped_when_the_user_steps_in(rig, step) -> None:
+    rig.keys.then[1] = rig.desktop.user
+    with pytest.raises(InputAbandoned), rig.runner.input_session("tap", "协助动作", once=True):
+        rig.runner._perform_step(step, None, None, 0, 10)
+    assert len(rig.keys.calls) <= 2  # 只发过第一下，按下的话再加一次松开
+    rig.assert_given_back()
+    rig.desktop.sleep(10)
+    assert rig.script('press_scan_codes(scan_code="F")') is True  # 不影响后面的步骤
+
+
+def test_assist_drag_dropped_by_the_user_does_not_break_the_next_action(rig) -> None:
+    runner, controller = rig.runner, rig.runner._get_controller()
+    with pytest.raises(InputAbandoned), runner.input_session("tap", "协助动作", once=True):
+        runner._track_mouse_down("left", controller)
+        try:
+            rig.desktop.user()
+            controller.move_to(2300, 5)
+        finally:
+            runner._track_mouse_up("left", controller)
+    rig.assert_given_back()
+    with runner.input_session("tap", once=True):
+        controller.scroll(0, 1)
+    assert rig.keys.names()[-1] == "scroll"
+
+
+def test_a_withdrawn_action_stops_waiting_for_the_user(rig) -> None:
+    rig.desktop.fullscreen = True
+    withdrawn: list[bool] = []
+    rig.desktop.at(5, lambda: withdrawn.append(True))
+    begun = rig.desktop.time
+    with pytest.raises(InputCancelled), rig.runner.input_session("tap", once=True, cancelled=lambda: bool(withdrawn)):
+        pass
+    assert rig.desktop.time - begun < 5.2
 
 
 def test_macro_playback_borrows_and_returns_focus(rig) -> None:
@@ -735,7 +787,7 @@ def test_api_settings_and_refusal(tmp_path, monkeypatch) -> None:
     refused = client.post("/api/scripts/s/run")
     assert refused.status_code == 409 and refused.json()["detail"] == "没有虚拟屏"
     assert client.post("/api/scripts/s/run", json={"quiet": False}).status_code == 200
-    assert ran == [{"params": {}, "quiet": False}]
+    assert ran[0]["params"] == {} and ran[0]["options"].quiet is False
 
 
 def test_cancelled_is_not_treated_as_an_interruption() -> None:

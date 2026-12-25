@@ -56,6 +56,10 @@ class InputInterrupted(RuntimeError):
         self.rest = rest
 
 
+class InputAbandoned(RuntimeError):
+    """``once`` 的那段借用途中让给了用户，剩下的不再做。"""
+
+
 class InputCancelled(RuntimeError):
     """等待或发送途中收到了停止。"""
 
@@ -248,6 +252,7 @@ class LeaseHost(Protocol):
     def is_paused(self) -> bool: ...
     def find_work_window(self) -> int: ...
     def borrowing(self, active: bool) -> None: ...
+    def user_waited(self, seconds: float) -> None: ...
 
 
 @dataclass(eq=False)
@@ -258,6 +263,7 @@ class InputSession:
     waited: float = 0.0
     generation: int = -1
     sent: bool = False
+    once: bool = False
 
 
 class InputLease:
@@ -359,6 +365,8 @@ class InputLease:
                 self._desktop.sleep(_POLL_SECONDS)
         finally:
             self.waiting, self.reason = False, ""
+            if waited:
+                self._host.user_waited(waited)
 
     # ---- 借 ----
 
@@ -371,6 +379,7 @@ class InputLease:
         hwnd: int = 0,
         stopped: Callable[[], bool] | None = None,
         max_wait: float | None = None,
+        once: bool = False,
     ) -> Iterator[InputSession]:
         if kind not in {"tap", "burst"}:
             raise ValueError(f"input_session 的 kind 只能是 tap 或 burst: {kind}")
@@ -383,7 +392,12 @@ class InputLease:
         previous_stop = self._stopped
         try:
             outer = self._stack[-1].kind if self._stack else ""
-            entered = InputSession("burst" if "burst" in {kind, outer} else kind)
+            inherited = bool(self._stack) and self._stack[-1].once
+            if inherited and self.interrupted():
+                with self._lock:
+                    self._drag_lost, self._suspended = False, []
+                raise InputAbandoned("操作途中用户动了键鼠，已经让出，剩下的没有做。")
+            entered = InputSession("burst" if "burst" in {kind, outer} else kind, once=once or inherited)
             self._stopped = lambda: stopped() or previous_stop()
             self._stack.append(entered)
             # 连续输入只在开头要求停手更久，中途让出后按平常的时间等，免得战斗晾太久
