@@ -25,6 +25,7 @@
     {"id": "partners", "name": "羁绊让选几个角色", "kind": "page", "all": [["个角色", "0.3906 0.1083 0.3125 0.0333"], ["确认选择", "0.6758 0.5069 0.2031 0.0528"]], "calibrated": true, "source": "4.7 真机截图"},
     {"id": "shop_odds", "name": "商店刷新概率", "kind": "popup", "all": [["商店刷新概率", "0.2031 0.2222 0.1172 0.0486"]], "leave": ["press_scan_codes(scan_code=\"Esc\")", "sleep(seconds=1)"], "calibrated": true, "source": "4.7 真机截图"},
     {"id": "armory", "name": "打开箱子，选一件", "kind": "page", "all": [["请选择1个|请选择一个", "0.4688 0.0764 0.1328 0.0319"]], "calibrated": true, "source": "4.7 真机截图"},
+    {"id": "bond_shop", "name": "开拓商店", "kind": "popup", "all": [["开拓商店", "0.4844 0.0500 0.1250 0.0417"]], "calibrated": true, "source": "4.7 真机截图"},
     {"id": "shop", "name": "备战（商店开着）", "kind": "page", "all": [["收起", "0.8125 0.8819 0.0664 0.0514"], ["刷新", "0.8086 0.4236 0.0680 0.0556"]], "calibrated": true, "source": "4.7 真机截图"},
     {"id": "prep", "name": "备战", "kind": "page", "all": [["商店", "0.80 0.86 0.12 0.10"], ["出战|选择主角", "0.85 0.66 0.15 0.12"]], "calibrated": true, "source": "4.7 真机截图"},
     {"id": "environment", "name": "选择投资环境", "kind": "page", "all": [["投资环境", "0.30 0.00 0.40 0.12"]], "calibrated": true, "source": "4.7 真机截图"},
@@ -83,7 +84,10 @@
     "options_supply": {"box": "0.0430 0.2708 0.9141 0.4514", "screens": ["supply"], "read": "text", "calibrated": true, "source": "4.7 真机截图", "note": "补给的五个选项，不含顶上的标题"},
     "partners_hint": {"box": "0.3906 0.1083 0.3125 0.0333", "screens": ["partners"], "read": "text", "pattern": "选择\\s*(\\d)\\s*个", "calibrated": true, "source": "4.7 真机截图", "note": "要选几个"},
     "partners": {"box": "0.2188 0.3111 0.6523 0.0444", "screens": ["partners"], "read": "text", "calibrated": true, "source": "4.7 真机截图", "note": "可选角色的名字，点名字就是选中"},
-    "options_armory": {"box": "0.1914 0.2917 0.6875 0.0417", "screens": ["armory"], "read": "text", "calibrated": true, "source": "4.7 真机截图", "note": "箱子里几件东西的名字，点一下就拿走，不用确认"}
+    "options_armory": {"box": "0.1914 0.2917 0.6875 0.0417", "screens": ["armory"], "read": "text", "calibrated": true, "source": "4.7 真机截图", "note": "箱子里几件东西的名字，点一下就拿走，不用确认"},
+    "bond_shop_money": {"box": "0.2500 0.0861 0.0938 0.0333", "screens": ["bond_shop"], "read": "number", "calibrated": true, "source": "4.7 真机截图", "note": "开拓商店里自己的货币，和金币是两回事"},
+    "bond_shop_prices": {"box": "0.2172 0.3306 0.5641 0.0444", "screens": ["bond_shop"], "read": "text", "calibrated": true, "source": "4.7 真机截图"},
+    "bond_shop_saved": {"box": "0.2750 0.2750 0.0437 0.0278", "screens": ["prep"], "read": "text", "pattern": "(\\d{1,4})", "calibrated": true, "source": "4.7 真机截图", "note": "棋盘左边「打开商店」下面的数"}
   },
   "buttons": {
     "fight": {"text": "出战", "region": "0.8694 0.6844 0.1306 0.0757", "screens": ["prep", "shop"], "calibrated": true, "source": "4.7 真机截图"},
@@ -115,7 +119,8 @@
     "guide_book": {"at": "0.8383 0.0611", "screens": ["prep"], "calibrated": true, "source": "4.7 真机截图", "note": "棋盘右上角的攻略"},
     "guide_back": {"at": "0.9695 0.0597", "screens": ["guide", "guide_detail"], "calibrated": true, "source": "4.7 真机截图", "note": "右上角返回"},
     "guide_blank": {"at": "0.5000 0.9583", "screens": ["guide_detail"], "calibrated": true, "source": "4.7 真机截图", "note": "页面底部的空地，点一下关掉角色卡片"},
-    "exit": {"at": "0.0289 0.0611", "screens": ["prep", "shop"], "calibrated": true, "source": "4.7 真机截图", "note": "左上角的离开"}
+    "exit": {"at": "0.0289 0.0611", "screens": ["prep", "shop"], "calibrated": true, "source": "4.7 真机截图", "note": "左上角的离开"},
+    "bond_shop": {"at": "0.1828 0.2889", "screens": ["prep", "bond_shop"], "calibrated": true, "source": "4.7 真机截图", "note": "棋盘左边的「打开商店」，开着时点它会关"}
   },
   "slots": {
     "shop": {"centers": ["0.2555 0.1528", "0.3957 0.1528", "0.5355 0.1528", "0.6750 0.1528", "0.8156 0.1528"], "size": "0.1203 0.2403", "screens": ["shop"], "calibrated": true, "source": "4.7 真机截图", "note": "商店五张牌。name/bonds/cost/position_* 是牌内部的相对位置", "center_y_note": "centers 是点击点；牌的上沿见 top", "top": "0.0611", "name": "0.00 0.85 0.62 0.15", "cost": "0.70 0.85 0.30 0.15", "bonds": "0.18 0.44 0.60 0.41", "trial": "0.80 0.20 0.20 0.13", "position_top": "0.902 0.064", "position_bottom": "0.902 0.133"},

@@ -47,7 +47,7 @@ _MAX_GUIDE_TRIES = 6  # 读攻略要点几十下，用户一动键鼠就得重�
 _MAX_UNANSWERED = 2  # 连着这么多次没人回答，这次运行就不再问
 _MAX_DIFFICULTY_STEPS = 60
 _MAX_WAIT_SECONDS = 300  # 载入这类要等的画面最多等多久
-_HOME = {"armory", "prep", "shop", "detail", "guide", "guide_detail", "partners", "shop_odds", "equip_track"}
+_HOME = {"armory", "prep", "shop", "detail", "guide", "guide_detail", "partners", "shop_odds", "equip_track", "bond_shop"}
 _STANDING = {"rank": "职级", "promotion_level": "晋升等级", "promotion": "周额外晋升点"}
 _AREA_NAMES = {"front": "前台", "back": "后台", "bench": "备战席"}
 
@@ -325,6 +325,8 @@ class ChessSession:
             self._choose(screen, look)
         elif screen == "partners":
             self._pick_partners(look)
+        elif screen == "bond_shop":
+            self._bond_shop(look)
         elif screen in {"guide", "guide_detail"}:
             self._click_point("guide_back", "离开攻略")
         elif screen == "boss_preview":
@@ -443,6 +445,7 @@ class ChessSession:
                 "SCRIPT", f"♟️ 备战 {state.plane}-{state.node}：生命 {state.hp}，金币 {state.gold}，等级 {state.level}"
             )
             self._collect_orbs(look.frame)
+            self._open_bond_shop(look.frame)
         state.last_fight_lost = self._lost
         self._sync_board(state)
         self._seen = state
@@ -567,7 +570,8 @@ class ChessSession:
         return self.see.read_shop(frame, strict=False)
 
     def _read_exp(self, state: GameState, frame: np.ndarray) -> None:
-        exp = self._number("exp", frame, needed=False)
+        reading = self.see.read_region(frame, "exp") if self.see.item("regions", "exp").get("calibrated") else None
+        exp = reading.value or split_exp(reading.text, self.profile.rules["exp"]["need"].get(str(state.level))) if reading else None
         if isinstance(exp, tuple) and len(exp) == 2:
             state.exp, state.exp_need = exp
 
@@ -613,11 +617,18 @@ class ChessSession:
         return None
 
     def _open_detail(self, slot: Slot, reason: str) -> Any:
-        self.device.click(*self._slot_point(slot, self.device.frame()), reason)
-        shown = self._until(lambda image: self.see.read_region(image, "detail_cost").value is not None)
-        if shown is None:
-            if self._look().screen_id not in {"prep", "detail"}:
+        """点开一个角色读详情。售价读不出来时，星级按头像下面的星星数。"""
+
+        for _ in range(3):
+            before = self.device.frame()
+            self.device.click(*self._slot_point(slot, before), reason)
+            shown = self._until(lambda image: self.see.read_region(image, "detail_cost").value is not None)
+            if shown is not None:
+                break
+            screen = self._look().screen_id
+            if screen != "prep":  # 还在棋盘上就是没点上，再点一次
                 raise LookAgain("点开后弹出了别的画面")
+        else:
             raise ValueError(f"点开{_slot_name(slot)}后没看到角色详情")
         for _ in range(3):  # 面板展开时字还没出全
             try:
@@ -630,7 +641,8 @@ class ChessSession:
             shown = self.device.frame()
         if self._look().screen_id != "detail":  # 备战席上也会放武装箱，点开是选装备
             raise LookAgain("点开的不是角色")
-        return self.see.read_detail(shown)
+        detail = self.see.read_detail(shown)
+        return replace(detail, star=detail.star or self.see.slot_stars(before, slot.area, slot.index))
 
     def _inspect(self, slot: Slot, frame: np.ndarray) -> Unit:
         """frame 是点开之前那一帧，记缩略图用。"""
@@ -993,6 +1005,32 @@ class ChessSession:
         if not self._press("confirm_partners", self._look(), "确认选择"):
             raise ValueError("没找到「确认选择」")
 
+    def _bond_shop(self, look: Look) -> None:
+        """羁绊自带的小商店，用它自己的货币：买得起就挑最贵的买，买不起就关掉。"""
+
+        money = self.see.read_region(look.frame, "bond_shop_money").value
+        width, height = look.size
+        offers = []
+        for line in self.see.lines_in(look, "bond_shop_prices"):
+            if price := re.search(r"(\d{1,4})$", line.text.strip()):
+                offers.append((int(price.group(1)), line))
+        cheap = [offer for offer in offers if offer[0] <= (money if isinstance(money, int) else 0)]
+        if not cheap or self._visits["bond_shop"] >= _MAX_VISITS:
+            self._click_point("bond_shop", "关掉羁绊商店")
+            return
+        price, line = max(cheap, key=lambda offer: offer[0])
+        # 价格在卡片右下角，卡片中间在它左上方
+        self.device.click(line.box.x + line.box.width - round(0.045 * width), round(0.25 * height), f"羁绊商店里拿一个（{price}）")
+
+    def _open_bond_shop(self, frame: np.ndarray) -> None:
+        """攒够了就去羁绊商店花掉；每个节点看一次。"""
+
+        saved = self.see.item("regions", "bond_shop_saved")
+        value = self.see.read_region(frame, "bond_shop_saved").value if saved.get("calibrated") else None
+        if isinstance(value, int) and value >= int(self.profile.strategy["bond_shop_from"]):
+            self._click_point("bond_shop", f"羁绊商店的货币攒到 {value}，打开看看")
+            raise LookAgain("去看羁绊商店")
+
     # ---- 局外 ----
 
     def _mode_entry(self) -> dict[str, Any]:
@@ -1143,6 +1181,19 @@ def _same_text(left: str, right: str) -> bool:
 
     a, b = clean_name(left), clean_name(right)
     return bool(a) and difflib.SequenceMatcher(None, a, b).ratio() >= 0.85
+
+
+def split_exp(text: str, need: int | None) -> tuple[int, int] | None:
+    """「26/36」的斜杠常被认成 1：找唯一说得通的切法，知道这一级要多少时必须对得上。"""
+
+    digits = re.sub(r"\s", "", text)
+    if not re.fullmatch(r"\d{3,7}", digits):
+        return None
+    cuts = [(digits[:at], digits[at + 1 :]) for at in range(1, len(digits) - 1) if digits[at] == "1"]
+    pairs = [(int(a), int(b)) for a, b in cuts if (a == "0" or a[0] != "0") and b[0] != "0" and int(a) < int(b)]
+    exact = [pair for pair in pairs if pair[1] == need]
+    pairs = exact or pairs
+    return pairs[0] if len(pairs) == 1 else None
 
 
 def _slot_name(slot: Slot) -> str:

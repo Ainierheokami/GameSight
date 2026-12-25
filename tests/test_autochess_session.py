@@ -18,7 +18,7 @@ from gamesight.autochess.guides import UNKNOWN_UNIT, GuideStore
 from gamesight.autochess.models import Action, GameState, Slot, Unit
 from gamesight.autochess.perception import Perception
 from gamesight.autochess.profile import load_profile
-from gamesight.autochess.session import ChessSession, ChessStuck, LookAgain, Options, Stopped
+from gamesight.autochess.session import ChessSession, ChessStuck, LookAgain, Options, Stopped, split_exp
 from gamesight.autochess.simulator import ASSUMED, Simulation
 from gamesight.autochess.step import RunnerDevice, execute_auto_chess
 from gamesight.core.contracts import Rect
@@ -798,6 +798,30 @@ def test_a_card_that_cannot_be_read_is_skipped_not_fatal() -> None:
             game.lines.remove(first)
 
     game._shop = smudged
+    assert _session(game).run().games == 1 and game.asked == []
+
+
+@pytest.mark.parametrize(("text", "need", "exp"), [
+    ("26136", None, (26, 36)), ("216", 6, (2, 6)), ("014", 4, (0, 4)), ("2/48", None, None), ("11116", None, None), ("", 4, None),
+])  # fmt: skip
+def test_a_slash_read_as_one_is_recovered_only_when_unambiguous(text, need, exp) -> None:
+    assert split_exp(text, need) == exp
+
+
+def test_a_lost_click_is_repeated_and_unreadable_price_falls_back_to_stars() -> None:
+    game = FakeGame(_profile(), nodes=2)
+    original, count = game.click, 0
+
+    def click(x, y, reason):
+        nonlocal count
+        count += reason.startswith("看看")
+        if not (reason.startswith("看看") and count % 3 == 0):
+            original(x, y, reason)
+
+    write = game._write
+    game.click = click
+    game._write = lambda text, box: write("ε+ 出售" if text.endswith("出售") else text, box)
+    game.see.slot_stars = lambda _frame, area, index: game.sim.state.at(Slot(area, index)).star
     assert _session(game).run().games == 1 and game.asked == []
 
 
