@@ -154,6 +154,12 @@ class Perception:
                 wider = self._interpret(entry, self._read_tight(frame, f"{x - dx:.4f} {y - dy:.4f} {w + 2 * dx:.4f} {h + 2 * dy:.4f}"))
                 if wider.value is not None:
                     return wider
+            if entry.get("turns_red"):  # 备战席满了会变成红字，紫底上亮度太接近；红减蓝之后就分得开
+                colours = frame.astype(np.int16)
+                ink = 255 - np.clip(colours[:, :, 2] - colours[:, :, 0], 0, 255).astype(np.uint8)
+                red = self._interpret(entry, self._read_tight(np.repeat(ink[:, :, None], 3, 2), entry["box"]))
+                if red.value is not None:
+                    return red
         return reading
 
     def lines_in(self, look: Look, name: str) -> list[TextLine]:

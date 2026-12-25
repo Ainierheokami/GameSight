@@ -1916,3 +1916,22 @@ def test_the_last_pages_say_what_was_won() -> None:
     session.device.metric = lambda _key, label, value, *_unit: told.__setitem__(label, value)
     session._note_gains(look)
     assert told == {"结算页写的模式和难度": "超频博弈 A1青铜1", "结算：晋升点": "1000+1500", "结算：积分": "18000"}
+
+
+def test_red_numbers_are_read_by_their_colour(monkeypatch) -> None:
+    """备战席满了，「7/7」变成红字，直接认什么都认不出来。"""
+
+    session = _session(FakeGame(_profile()))
+    see, frame = session.see, np.zeros((1080, 1920, 3), np.uint8)
+    frame[:] = (170, 50, 60)
+    frame[240:270, 900:1000] = (70, 60, 250)
+    seen = []
+
+    def read(image, _box):
+        dark = image[255, 950].astype(int)
+        seen.append(tuple(dark))
+        return [TextLine("7/7", 0.95, Rect(900, 240, 100, 30), ())] if dark.max() < 100 and image[230, 700].min() == 255 else []
+
+    monkeypatch.setattr(see, "_read_tight", read)
+    monkeypatch.setattr(see, "read_lines", lambda *_a: [])
+    assert see.read_region(frame, "team").value == (7, 7) and len(seen) == 4
