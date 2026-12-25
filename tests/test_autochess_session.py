@@ -134,8 +134,9 @@ class FakeGame:
             for index, text in enumerate(("失去 10 点生命", "获得 6 金币", "随机装备")):
                 self._write(text, f"{0.15 + 0.3 * index} 0.40 0.10 0.10")
         elif self.screen == "result":
-            self._write("对局胜利", "0.40 0.20 0.20 0.10")
-            self._write("返回", "0.60 0.85 0.10 0.06")
+            self._write("挑战成功", "0.43 0.19 0.14 0.06")
+            self._write("对局评价", "0.47 0.33 0.06 0.03")
+            self._write("下一步", "0.46 0.81 0.08 0.03")
         elif self.screen == "guide":
             self._write("攻略", "0.05 0.06 0.05 0.03")
             self._write("热门攻略", "0.36 0.10 0.08 0.03")
@@ -385,7 +386,7 @@ class FakeGame:
             self.sim.state.gold += 6
             self.screen = "prep"
         elif self.screen == "result":
-            assert hit == "返回"
+            assert hit == "下一步"
             self.screen = self.after_result
         elif slot and slot[0] == "shop":
             self.sim.apply(Action("buy", index=slot[1]))
@@ -924,6 +925,7 @@ def test_unreadable_battles_and_endless_loading_end_in_asking() -> None:
 
 @pytest.mark.parametrize(("texts", "wins", "losses"), [
     (["对局结束", "成功经验"], 0, 0), (["对局失败", "成功经验"], 0, 1), (["对局胜利", "成功经验"], 1, 0),
+    (["挑战成功", "SSS"], 1, 0),
 ])  # fmt: skip
 def test_result_is_not_guessed_from_other_words(texts, wins, losses) -> None:
     game = FakeGame(_profile())

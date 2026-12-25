@@ -1453,6 +1453,8 @@ class ChessSession:
             self.summary.losses += lost
         outcome = "结束了，没看清胜负" if won == lost else "通关了" if won else "没有通关"
         log_service.info("SCRIPT", f"♟️ {'上' if leftover else '这'}一局{outcome}")
+        if grade := next((line.text.strip() for line in look.lines if re.fullmatch(r"S{1,3}|[A-D]", line.text.strip())), ""):
+            self.device.metric("chess_grade", "对局评价", grade)
         self._report_match()
         self.memory.forget_match()
         self._attached = self._own_match = False
