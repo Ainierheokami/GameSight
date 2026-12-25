@@ -86,7 +86,7 @@ class FakeGame:
         self.forbidden_name = ""
         self.points, self.unfinished = "0/18000", ""  # unfinished：没打完那局的标题
         self.running = "标准博弈 1-1"
-        self.new_auras, self.aura_gold = [], 21  # 刷新光环会换成的、选光环页面上的金币
+        self.new_auras, self.aura_gold, self.aura_cost = [], 21, 1  # 刷新光环会换成的、选光环页面上的金币
         self.auras, self.aura, self.protagonist = (), "", ""  # 还要选主角时的光环、选中的光环、放上去的人
         self.recruits = ["飞霄", "流萤", "托帕"]
         self.items = {"电磁弹射器": "使装备者的战技伤害提高 20%", "物质分解液": "攻击后使敌方防御力降低 15%"}
@@ -215,7 +215,7 @@ class FakeGame:
                 if self.new_auras:
                     self._write("刷新" + " " * index, f"{0.23 + 0.56 * index} 0.70 0.03 0.03")
             if self.new_auras:
-                self._write(f"1 刷新还剩{len(self.new_auras)}次", "0.45 0.11 0.10 0.03")
+                self._write(f"{'1 ' if self.aura_cost else '免费'}刷新还剩{len(self.new_auras)}次", "0.45 0.11 0.10 0.03")
                 self._write(str(self.aura_gold), regions["protagonist_gold"]["box"])
             if not self.protagonist:
                 self._write("尚未选择角色作为主角", regions["protagonist_hint"]["box"])
@@ -401,7 +401,7 @@ class FakeGame:
         elif hit == "返回备战界面":
             self.screen = "prep_aura"
         elif self.screen == "protagonist" and str(hit).strip() == "刷新":
-            auras, self.aura_gold = list(self.auras), self.aura_gold - 1
+            auras, self.aura_gold = list(self.auras), self.aura_gold - self.aura_cost
             auras[x > WIDTH / 2] = self.new_auras.pop(0)
             self.auras = tuple(auras)
         elif self.screen == "protagonist" and hit in self.auras:
@@ -1375,6 +1375,7 @@ def test_calibration_reads_marks_and_only_accepts_what_was_read(tmp_path: Path) 
     ("agent", 21, ["4", "1"], "聚光灯"),  # 换掉第 2 张，再选第 1 张
     ("local", 21, [], "独角戏"),  # 没人能用的那张才自己换
     ("local", 0, [], "四维狂潮"),  # 没钱就不换
+    ("free", 0, ["4", "4", "4", "4", "1"], "聚光灯"),  # 免费的不受张数限制，没钱也能换
     ("agent", 21, ["4", "4", "4", "4"], None),  # 最多换 3 张，之后就没有这个选项
 ])  # fmt: skip
 def test_an_aura_nobody_wants_can_be_swapped_for_a_coin(choices, gold, answers, expected) -> None:
@@ -1385,7 +1386,8 @@ def test_an_aura_nobody_wants_can_be_swapped_for_a_coin(choices, gold, answers, 
     if choices == "local":
         game.auras = ("五维狂潮 9费 仅限 9费角色生效：获得15%伤害增幅", "四维狂潮 9费 仅限 9费角色生效：获得15%伤害增幅")
     game.new_auras = ["独角戏 输出 该角色获得50%强度"] * 5
-    session = _session(game, choices=choices)
+    game.aura_cost = int(choices != "free")
+    session = _session(game, choices="agent" if choices == "free" else choices)
     session._seen, session._attached, session._mode_seen = game.sim.state.clone(), True, True
     game.answers = list(answers)
     for _ in range(8):
@@ -1394,8 +1396,10 @@ def test_an_aura_nobody_wants_can_be_swapped_for_a_coin(choices, gold, answers, 
             break
         session._choose("protagonist", look)
     used = 21 - game.aura_gold if gold else 0
-    if expected is None:
-        assert used == 3 and "换成别的光环" not in game.asked[-1][0]
+    if choices == "free":
+        assert len(game.new_auras) == 1 and game.aura.startswith(expected) and "免费把选项 2" in game.asked[-1]
+    elif expected is None:
+        assert used == 3 and "换成别的光环" not in game.asked[-1]
     else:
         assert used == (1 if choices == "agent" else 2 if gold else 0) and (game.aura.startswith(expected) or not gold)
 

@@ -1268,11 +1268,13 @@ class ChessSession:
     def _aura_rerolls(self, look: Look, options: list[tuple[str, Rect]]) -> list[tuple[str, Rect]]:
         """每张光环下面的「刷新」：（给人看的说明，按钮位置），和光环一一对应；没次数、没钱或读不清就是空的。"""
 
-        banner = re.search(r"(\d+)\s*刷新还剩\s*(\d+)\s*次", " ".join(line.text for line in look.lines))
+        banner = re.search(r"(\d+|免费)\s*刷新还剩\s*(\d+)\s*次", " ".join(line.text for line in look.lines))
         gold = self._number("protagonist_gold", look.frame, needed=False)
-        if not banner or gold is None or self._rerolls >= int(self.profile.strategy["choices"].get("aura_rerolls", 0)):
+        if not banner or gold is None:
             return []
-        cost, left = int(banner[1]), int(banner[2])
+        cost, left = 0 if banner[1] == "免费" else int(banner[1]), int(banner[2])
+        if cost and self._rerolls >= int(self.profile.strategy["choices"].get("aura_rerolls", 0)):
+            return []
         if self._seen is not None:
             self._seen.gold = gold
         buttons = [line.box for line in self.see.lines_in(look, "protagonist_rerolls") if "刷新" in line.text]
@@ -1280,10 +1282,11 @@ class ChessSession:
             return []
         buttons.sort(key=lambda box: box.x)
         order = sorted(range(len(options)), key=lambda index: options[index][1].x)
-        return [(f"花 {cost} 金币把选项 {index + 1} 换成别的光环（换掉就没了，还能换 {left} 次）", buttons[order.index(index)]) for index in range(len(options))]
+        price = f"花 {cost} 金币" if cost else "免费"
+        return [(f"{price}把选项 {index + 1} 换成别的光环（换掉就没了，还能换 {left} 次）", buttons[order.index(index)]) for index in range(len(options))]
 
     def _reroll_aura(self, texts: list[str], words: str, box: Rect, why: str) -> None:
-        self._rerolls += 1
+        self._rerolls += not words.startswith("免费")
         log_service.info("SCRIPT", f"♟️ 选择主角光环：{words.split('（')[0]}（{why}）", {"options": texts})
         self.device.click(box.x + box.width // 2, box.y + box.height // 2, "换一张光环")
         self._pause(1.5)  # 新的一张翻出来
