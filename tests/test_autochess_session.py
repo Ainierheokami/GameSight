@@ -337,7 +337,7 @@ class FakeGame:
                 assert spot[1] < len(GUIDES[self.guide][self.card[0]])
             else:
                 self.screen = "guide"
-        elif self.screen == "prep_aura" and (self.card or not hit):
+        elif self.screen == "prep_aura" and y > HEIGHT * 0.1 and (self.card or not hit):
             self.card = None if self.card else self._slot_at(x, y)
         elif self.screen in {"prep", "prep_aura"} and y < HEIGHT * 0.1:
             self.screen = "guide" if x > WIDTH / 2 else "leave"
@@ -1294,11 +1294,15 @@ def test_unfinished_unranked_match_is_finished_first() -> None:
 
 
 def test_leaving_keeps_the_match() -> None:
-    for screen in ("prep", "shop", "battle", "environment"):
+    for screen in ("prep", "shop", "battle", "protagonist", "prep_aura"):
         game = FakeGame(_profile(), nodes=9)
         game.screen, game.battle_frames = screen, 3
         assert _session(game).leave()
-        assert game.screen == "modes" and game.unfinished and "出战" not in game.metrics
+        assert game.screen == "modes" and game.unfinished and game.step == (screen == "battle")
+    game = FakeGame(_profile())
+    with pytest.raises(ChessStuck, match="没有替你选") as stopped:
+        _session(game).leave()
+    assert stopped.value.expected and game.actions == 0
 
 
 def test_place_is_told_from_the_chess_screens() -> None:
