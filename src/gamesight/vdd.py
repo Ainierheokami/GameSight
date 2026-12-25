@@ -323,6 +323,54 @@ def set_display_mode(device_name: str, width: int, height: int, refresh_rate: in
     return result == 0
 
 
+def current_display_mode(device_name: str) -> tuple[int, int, int] | None:
+    """显示器现在的（宽, 高, 刷新率）。"""
+    if sys.platform != "win32" or not device_name:
+        return None
+    dm = _DevModeW()
+    dm.dmSize = ctypes.sizeof(_DevModeW)
+    if not ctypes.windll.user32.EnumDisplaySettingsW(device_name, -1, ctypes.byref(dm)):
+        return None
+    return int(dm.dmPelsWidth), int(dm.dmPelsHeight), int(dm.dmDisplayFrequency)
+
+
+def _user_screens() -> dict[str, tuple[int, int, int]]:
+    """用户自己的屏幕（虚拟屏以外的）现在各是什么分辨率。"""
+    modes = {m.device_name: current_display_mode(m.device_name) for m in list_monitors() if "parsec" not in m.adapter_name.lower()}
+    return {name: mode for name, mode in modes.items() if mode is not None}
+
+
+def _cursor_position() -> tuple[int, int] | None:
+    if sys.platform != "win32":
+        return None
+    point = wintypes.POINT()
+    return (int(point.x), int(point.y)) if ctypes.windll.user32.GetCursorPos(ctypes.byref(point)) else None
+
+
+def _keep_user_screens(
+    before: dict[str, tuple[int, int, int]], cursor: tuple[int, int] | None = None, *, settle_seconds: float = 0.0,
+) -> None:
+    """加减虚拟屏后，把用户屏幕的分辨率改回去。
+
+    Windows 按「现在接着哪几块屏」分别记布局，屏幕组合一变就套用上次那套；串流屏的分辨率跟着客户端走，
+    上次的多半已经不对了，用户眼前的画面会突然变大变小。
+    """
+    deadline = time.monotonic() + settle_seconds
+    while before:
+        now = _user_screens()
+        changed = {name: mode for name, mode in before.items() if name in now and now[name] != mode}
+        for name, mode in changed.items():
+            if set_display_mode(name, *mode):
+                log_service.info("CAPTURE", f"🖥️ 屏幕 {name} 的分辨率被系统改成了 {now[name][0]}x{now[name][1]}，已改回 {mode[0]}x{mode[1]}。")
+            else:
+                log_service.warn("CAPTURE", f"🖥️ 屏幕 {name} 的分辨率被系统改成了 {now[name][0]}x{now[name][1]}，没能改回 {mode[0]}x{mode[1]}。")
+        if changed and cursor is not None and _cursor_position() != cursor:
+            ctypes.windll.user32.SetCursorPos(*cursor)  # 改布局时系统会把鼠标甩到屏幕正中
+        if changed or time.monotonic() >= deadline:
+            return
+        time.sleep(0.1)
+
+
 class _DisplayDeviceW(ctypes.Structure):
     _fields_ = [
         ("cb", wintypes.DWORD),
@@ -526,7 +574,11 @@ class ParsecVddManager:
             if not self._indices:
                 return False
             width, height, hz = self._mode
-        return _attach_unattached_parsec_display(width, height, hz) is not None
+        user_screens, cursor = _user_screens(), _cursor_position()
+        attached = _attach_unattached_parsec_display(width, height, hz) is not None
+        if attached:
+            _keep_user_screens(user_screens, cursor, settle_seconds=0.5)
+        return attached
 
     def keep_windows_on_display(self) -> None:
         """显示器布局变化（如串流重连）把虚拟屏踢出桌面后，接回虚拟屏并把游戏放回去。"""
@@ -685,6 +737,7 @@ class ParsecVddManager:
             self.install()
 
         before_devices = {m.device_name for m in list_monitors()}
+        user_screens, cursor = _user_screens(), _cursor_position()
         with self._lock:
             if len(self._indices) >= _VDD_MAX_DISPLAYS:
                 raise RuntimeError(f"虚拟显示器数量已达上限 ({_VDD_MAX_DISPLAYS})")
@@ -722,6 +775,7 @@ class ParsecVddManager:
                 mode_applied = True
         if mode_applied:
             time.sleep(0.25)
+        _keep_user_screens(user_screens, cursor)
 
         final_monitors = list_monitors()
         new_dev_names = {
@@ -885,6 +939,7 @@ class ParsecVddManager:
 
     def remove_display(self, target: int | str = "all") -> dict[str, object]:
         """按索引倒序移除独立虚拟屏（或全部移除），不影响 Sunshine 串流屏。"""
+        user_screens, cursor = _user_screens(), _cursor_position()
         with self._lock:
             if not self._handle or not self._indices:
                 return {"removed": False, "reason": "当前没有由 GameSight 挂载的独立虚拟屏", "monitors": [m.json() for m in list_monitors()]}
@@ -919,6 +974,7 @@ class ParsecVddManager:
                 for hwnd, item in list(self._managed_windows.items()):
                     if item.device_name.lower() in removed_devices:
                         self._managed_windows.pop(hwnd, None)
+        _keep_user_screens(user_screens, cursor, settle_seconds=1.5)
         log_service.info("CAPTURE", f"🖥️ 已卸载独立虚拟屏: {to_remove}")
         return {
             "removed": True,

@@ -288,6 +288,7 @@ class InputLease:
         self._down: list[tuple[str, int | str]] = []
         self._suspended: list[tuple[str, int | str]] = []
         self._drag_lost = False
+        self.aim: tuple[int, int, int] | None = None  # 脚本把鼠标放在了哪（x, y, 第几次借用）
         self._work_hwnd = 0
         self._work_pos: tuple[int, int] | None = None
         # 从上一次顺利发完算起，已经等了多久、被打断了几次
@@ -304,6 +305,10 @@ class InputLease:
     def held(self) -> bool:
         return self._held
 
+    @property
+    def generation(self) -> int:
+        return self._generation
+
     def reset_run(self) -> None:
         with self._lock:
             self.waited_seconds = 0.0
@@ -311,6 +316,7 @@ class InputLease:
             self._interruptions = 0
             self._gave_up = False
             self._suspended = []
+            self.aim = None
             self._drag_lost = False
 
     def remember_work(self, hwnd: int, pos: tuple[int, int] | None) -> None:
@@ -694,6 +700,12 @@ class QuietInputController:
         self._inner = inner
         self._lease = lease
 
+    def _back_to_aim(self) -> None:
+        """归还焦点时鼠标也还给了用户；脚本分两步写「移动、再按下或滚动」时，先回到它放的地方。"""
+        aim = self._lease.aim
+        if aim is not None and aim[2] != self._lease.generation:
+            self.move_to(*aim[:2])
+
     def key_down(self, scan_code: int) -> None:
         self._lease.send(lambda: self._inner.key_down(scan_code), ("key", scan_code))
 
@@ -701,6 +713,7 @@ class QuietInputController:
         self._lease.send_up(("key", scan_code), lambda: self._inner.key_up(scan_code))
 
     def mouse_down(self, button: str) -> None:
+        self._back_to_aim()
         self._lease.send(lambda: self._inner.mouse_down(button), ("button", button))
 
     def mouse_up(self, button: str) -> None:
@@ -708,8 +721,10 @@ class QuietInputController:
 
     def move_to(self, x: int, y: int) -> None:
         self._lease.send(lambda: self._inner.move_to(x, y))
+        self._lease.aim = (x, y, self._lease.generation)
 
     def scroll(self, dx: int, dy: int) -> None:
+        self._back_to_aim()
         self._lease.send(lambda: self._inner.scroll(dx, dy), echo=True)
 
     def type_text(self, text: str) -> None:

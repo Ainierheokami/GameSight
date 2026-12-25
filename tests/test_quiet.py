@@ -223,6 +223,16 @@ def test_mouse_stays_where_it_was_left_when_not_restoring(rig) -> None:
     assert rig.desktop.front == WORK and rig.desktop.pos == (2100, 300)
 
 
+def test_scrolling_after_a_separate_move_happens_where_the_script_put_the_mouse(rig) -> None:
+    runner = rig.runner
+    runner.execute_step("input_move(x=2100, y=300)")
+    rig.desktop.sleep(quiet.HANDOVER_GRACE_SECONDS + 0.1)
+    assert rig.desktop.pos == HOME  # 中间鼠标还给了用户
+    runner.execute_step("input_scroll(dy=-3)")
+    assert rig.keys.names() == ["move_to", "move_to", "scroll"]
+    assert rig.keys.calls[1][1] == (2100, 300)
+
+
 @pytest.mark.parametrize("tag", [0, 12345], ids=["键鼠", "串流注入"])
 def test_waits_until_the_user_stops(rig, tag) -> None:
     desktop = rig.desktop

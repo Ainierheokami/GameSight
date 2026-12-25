@@ -200,3 +200,23 @@ def test_vdd_add_display_attaches_disconnected_parsec_monitor(monkeypatch) -> No
     assert attach_calls[0][:3] == (1920, 1080, 60)
     assert res["new_monitors"] and res["new_monitors"][0]["device_name"] == r"\\.\DISPLAY16"
     manager.close()
+
+
+def test_user_screen_keeps_its_resolution_when_the_layout_changes(monkeypatch) -> None:
+    from gamesight.windowing import MonitorInfo
+
+    modes = {"streamed": (1872, 872, 60), "game": (1920, 1080, 60)}
+    calls: list[tuple] = []
+    monkeypatch.setattr(vdd, "list_monitors", lambda: [
+        MonitorInfo(index=0, x=0, y=0, width=1872, height=872, is_primary=True, device_name="streamed", adapter_name="Zako Display Adapter"),
+        MonitorInfo(index=1, x=1872, y=0, width=1920, height=1080, is_primary=False, device_name="game", adapter_name="Parsec Virtual Display Adapter"),
+    ])
+    monkeypatch.setattr(vdd, "current_display_mode", modes.get)
+    monkeypatch.setattr(vdd, "set_display_mode", lambda *args: calls.append(args) or True)
+
+    vdd._keep_user_screens({"streamed": (2512, 1232, 60), "unplugged": (800, 600, 60)})
+    assert calls == [("streamed", 2512, 1232, 60)]  # 虚拟屏和已经拔掉的屏不动
+
+    calls.clear()
+    vdd._keep_user_screens({"streamed": (1872, 872, 60)})
+    assert calls == []
