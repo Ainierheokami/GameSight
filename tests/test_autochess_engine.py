@@ -234,6 +234,12 @@ def test_offers_say_what_a_unit_really_adds(profile) -> None:
     fresh = unit_facts(profile, state, "群攻 梦境交织 黄泉 黄金大饭店星徽")
     assert "队里没有" in fresh and "梦境交织 0→1" in fresh
     assert unit_facts(profile, state, "获得 6 金币") == ""
+    from types import SimpleNamespace
+
+    target = SimpleNamespace(areas={"砂金·戏浪": "front", "爻光": "back"}, carries={"砂金·戏浪"})
+    assert "不是同一个角色" in unit_facts(profile, state, "追击 星间旅人 砂金 量产型装甲", target)
+    assert "是主C" in unit_facts(profile, state, "千星商会 砂金·戏浪", target)
+    assert "攻略阵容要用" in unit_facts(profile, state, "爻光", target) and "攻略阵容里没有" in unit_facts(profile, state, "黄泉", target)
     # 已有的角色不再按羁绊人数加分
     ranked = {item.index: item for item in score_options(profile, state, ["治疗 能量 小小巨人 藿藿", "治疗"])}
     assert not any("已有" in why for why in ranked[0].reasons) and any("已有" in why for why in ranked[1].reasons)

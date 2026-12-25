@@ -72,7 +72,7 @@ def named_units(profile: ChessProfile, plain: str) -> list[str]:
     ]
 
 
-def unit_facts(profile: ChessProfile, state: GameState, text: str) -> str:
+def unit_facts(profile: ChessProfile, state: GameState, text: str, target: Any = None) -> str:
     """选项里给的角色对现在的队伍实际有什么用，算好了写给选的人看：羁绊涨不涨、离升星还差几张。"""
 
     held = state.units()
@@ -101,6 +101,12 @@ def unit_facts(profile: ChessProfile, state: GameState, text: str) -> str:
                 after = next((tier for tier in sorted(bond.tiers) if tier > now), None)
                 changes.append(f"{bond_name} {now}→{now + 1}（" + ("够一档，生效" if reached else f"下一档要 {after}" if after else "没有更高的档") + "）")
             parts.append(("" if same else "队里没有；") + "上场的话 " + "、".join(changes) if changes else "队里没有")
+        if target is not None:
+            twin = next((unit for unit in target.areas if unit != name and unit.split("·")[0] == name.split("·")[0]), "")
+            if name in target.areas:
+                parts.append("攻略阵容要用" + ("，是主C" if name in target.carries else ""))
+            else:
+                parts.append((f"和攻略要的「{twin}」不是同一个角色" if twin else "攻略阵容里没有") + "，之后用不上可能会卖掉")
         facts.append(f"{name}：{'；'.join(parts)}")
     return "。".join(facts)
 

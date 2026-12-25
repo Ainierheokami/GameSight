@@ -715,6 +715,7 @@ class ChessSession:
 
         if opened:
             state.shop = self._read_shop(look.frame)
+            self._note_free_refresh(state, look.frame)
         self._halfway = state
         self._take_actions(state, look, opened)
         self._halfway = None
@@ -724,6 +725,7 @@ class ChessSession:
             if not opened and not state.shop:
                 look = self._toggle_shop(self._look(), want_open=True)
                 state.shop, opened = self._read_shop(look.frame), True
+                self._note_free_refresh(state, look.frame)
             action = self.planner.decide(state)
             needs_shop = action.kind in {"buy", "refresh", "buy_exp"}
             if needs_shop != opened:
@@ -731,6 +733,7 @@ class ChessSession:
                 opened = needs_shop
                 if opened:
                     state.shop = self._read_shop(look.frame)
+                    self._note_free_refresh(state, look.frame)
                 else:
                     self._sync_board(state)
                 continue  # 真实画面可能和推算的不一样，重新决定
@@ -832,6 +835,13 @@ class ChessSession:
         self._just_fought = False
         self.planner.invested = self.memory.invested
         return state
+
+    def _note_free_refresh(self, state: GameState, frame: np.ndarray) -> None:
+        """刷新按钮上写着 0 就是免费的；还剩几次看不出来，用一次再看一次。"""
+
+        cost = self._number("refresh_cost", frame, needed=False)
+        if cost is not None:
+            state.free_refresh = max(1, state.free_refresh) if cost == 0 else 0
 
     def _read_shop(self, frame: np.ndarray) -> list[UnitInfo | None]:
         """牌还在翻、偶尔漏认一个字都会读不清：换几帧再看，还不行就当那张买不了。"""
@@ -1067,6 +1077,7 @@ class ChessSession:
         shop = self._read_shop(self.device.frame())
         state.gold, state.shop = gold, shop
         state.free_refresh = max(0, free - 1)
+        self._note_free_refresh(state, self.device.frame())
         return not free or [info.name if info else "" for info in shop] != before
 
     def _do_buy_exp(self, action: Action, state: GameState) -> bool:
@@ -1481,6 +1492,8 @@ class ChessSession:
             if rule and not (rule.get("not_counted") and re.search(rule["not_counted"], text)):
                 self.memory.invested[rule["bond"]] = self.memory.invested.get(rule["bond"], 0) + 1
             self.memory.choices = self._choices_made
+            if screen in {"environment", "strategy"}:
+                self.memory.picks.append(re.sub(r"\s*刷新次数\D{0,2}\d*", "", text).strip())
         stage = self._stage or ((self._seen.plane, self._seen.node) if self._seen else None)
         where = f"{stage[0]}-{stage[1]} 之后 " if stage else "开局 "
         self.device.metric(f"chess_choice_{self._choices_made}", f"{where}{name}", f"{text[:60]}（{by}：{why[:160]}）")
@@ -1544,7 +1557,7 @@ class ChessSession:
         state, target = self._seen, self.planner.followed
         lines = [f"{name}，请选一个。" + (f"本地规则拿不准：{doubt}。" if doubt else "")]
         for index, text in enumerate(texts):
-            facts = unit_facts(self.profile, state, text) if state is not None and not self._partial else ""
+            facts = unit_facts(self.profile, state, text, target) if state is not None and not self._partial else ""
             lines.append(f"选项 {index + 1}：{told[index] if told else text}" + (f"\n  （算好的：{facts}）" if facts else ""))
         texts = texts + (more or [])
         lines += [f"选项 {len(texts) - len(more or []) + index + 1}：{text}" for index, text in enumerate(more or [])]
@@ -1567,6 +1580,8 @@ class ChessSession:
                 counts = "、".join(f"{bond} {count}" for bond, count in bonds.most_common(8))
                 lines.append(f"场上羁绊人数（同名角色只算 1 人，备战席不算）：{counts}")
         lines.append("比较数值时看实际多出来多少（16%→32% 是多 16%），以及加成对主力的伤害类型有没有用。")
+        if self.memory.picks:
+            lines.append("这一局已经选过、一直有效的：" + "；".join(self.memory.picks))
         if target is not None:
             wanted = "、".join(f"{unit}{'（主C）' if unit in target.carries else ''}" for unit in target.areas)
             lines.append(f"照着打的攻略：{target.title}，要凑 {wanted}")

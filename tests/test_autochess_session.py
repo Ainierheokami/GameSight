@@ -86,6 +86,7 @@ class FakeGame:
         self.forbidden_name = ""
         self.points, self.unfinished = "0/18000", ""  # unfinished：没打完那局的标题
         self.running = "标准博弈 1-1"
+        self.show_cost = False
         self.new_auras, self.aura_gold, self.aura_cost = [], 21, 1  # 刷新光环会换成的、选光环页面上的金币
         self.auras, self.aura, self.protagonist = (), "", ""  # 还要选主角时的光环、选中的光环、放上去的人
         self.recruits = ["飞霄", "流萤", "托帕"]
@@ -255,6 +256,10 @@ class FakeGame:
             else:
                 self._write("收起", buttons["close_shop"]["region"])
                 self._write("刷新", "0.83 0.42 0.05 0.04")
+                if state.free_refresh:
+                    self._write("0", regions["refresh_cost"]["box"])
+                elif self.show_cost:
+                    self._write("2", regions["refresh_cost"]["box"])
                 self._write("购买经验", buttons["buy_exp"]["region"])
                 self._shop(frame)
         return frame
@@ -1554,6 +1559,28 @@ def test_a_promotion_is_reported_and_passed() -> None:
     assert look.screen_id == "rank_up"
     assert session._handle("rank_up", look) is None
     assert pressed == ["rank_up_next"] and metrics == {"chess_promoted": "投资大师1"} and session._promoted == "投资大师1"
+
+
+def test_picked_strategies_are_remembered_and_told(tmp_path) -> None:
+    game = FakeGame(_profile())
+    session = _session(game, choices="agent", memory=MatchMemory.load(tmp_path / "match.json", "x"))
+    session._note_choice("strategy", "选择投资策略", "刷新连锁+ 刷新主角光环时，获得1次用于商店的免费刷新。 刷新次数3", "agent", "")
+    session._note_choice("supply", "选择补给", "治疗 藿藿", "agent", "")
+    session.memory.save()
+    session.memory = MatchMemory.load(tmp_path / "match.json", "x")
+    assert session.memory.picks == ["刷新连锁+ 刷新主角光环时，获得1次用于商店的免费刷新。"]
+    session._ask_choice("supply", "选择补给", ["甲", "乙"], "", "", 80)
+    assert "一直有效的：刷新连锁+" in game.asked[-1] and "刷新次数" not in game.asked[-1]
+    session.memory.forget_match()
+    assert session.memory.picks == []
+
+
+def test_free_shop_refreshes_are_used_until_they_cost_again() -> None:
+    game = FakeGame(_profile(), nodes=1)
+    game.sim.state.free_refresh, game.sim.state.gold, game.show_cost = 4, 3, True
+    session = _session(game)
+    assert session.run().games == 1
+    assert game.sim.state.free_refresh == 0
 
 
 def test_chimeras_are_remembered_with_the_match(tmp_path) -> None:

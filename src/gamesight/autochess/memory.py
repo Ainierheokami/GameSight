@@ -34,6 +34,7 @@ class MatchMemory:
     numbers: dict[str, int] = field(default_factory=dict)  # 备战做完时的生命、金币、等级、连胜；只在选主角途中接回、画面上看不到时用
     auras: list[str] = field(default_factory=list)  # 已经有主角光环的角色；每人只能有一个，再给会顶掉
     invested: dict[str, int] = field(default_factory=dict)  # 羁绊名 → 花了几次选择在上面
+    picks: list[str] = field(default_factory=list)  # 选过的投资环境、投资策略，整局都有效
 
     @classmethod
     def load(cls, path: Path | None, season: str) -> MatchMemory:
@@ -55,6 +56,7 @@ class MatchMemory:
                 {str(key): int(value) for key, value in data.get("numbers", {}).items()},
                 [str(name) for name in data.get("auras", [])],
                 {str(key): int(value) for key, value in data.get("invested", {}).items()},
+                [str(text) for text in data.get("picks", [])],
             )  # fmt: skip
         except (KeyError, TypeError, ValueError, AttributeError):
             return fresh
@@ -69,12 +71,12 @@ class MatchMemory:
         self.mode = self.guide_text = ""
         self.fights = self.choices = self.resumes = 0
         self.minutes = 0.0
-        self.breaks, self.board, self.auras, self.numbers, self.invested = [], [], [], {}, {}
+        self.breaks, self.board, self.auras, self.numbers, self.invested, self.picks = [], [], [], {}, {}, []
 
     def save(self) -> None:
         if self.path is None:
             return
-        names = ("season", "mode", "stage", "guide", "guide_text", "fights", "choices", "minutes", "resumes", "breaks", "interrupted", "tally", "board", "numbers", "auras", "invested")
+        names = ("season", "mode", "stage", "guide", "guide_text", "fights", "choices", "minutes", "resumes", "breaks", "interrupted", "tally", "board", "numbers", "auras", "invested", "picks")
         write_json(self.path, {name: getattr(self, name) for name in names} | {"saved_at": time.time()})
 
 
