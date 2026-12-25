@@ -50,11 +50,11 @@ class FakeRunner:
         self.status.error_message = "执行已被用户手动中止。"
         return True
 
-    def run_script(self, script, *, params=None) -> None:
+    def run_script(self, script, *, params=None, options=None) -> None:
         self.ran.append(script)
         self._event.set()
 
-    def run_task(self, task, mapping, *, from_script="", params=None) -> None:
+    def run_task(self, task, mapping, *, from_script="", params=None, options=None) -> None:
         self.ran_tasks.append((task, mapping))
         self._event.set()
 
@@ -163,6 +163,9 @@ def test_only_execution_tools_are_registered() -> None:
         "configure_stamina",
         "sync_stamina",
         "run_stamina_clear",
+        "assist_act",
+        "assist_finish",
+        "list_runs",
     }
 
 

@@ -136,8 +136,13 @@ def declared_params(registry: Any, script_ids: Iterable[str]) -> list[dict[str, 
             spec.pop("choices_from", None)
             found.setdefault(spec["name"], spec)
         for step in script.steps:
-            queue.extend(_CHILD.findall(step))
+            queue.extend(called_scripts(step))
     return list(found.values())
+
+
+def called_scripts(step: str) -> list[str]:
+    """这一步会调用的脚本 id。"""
+    return _CHILD.findall(step)
 
 
 def _stamina_targets(registry: Any, game_id: str) -> dict[str, str]:

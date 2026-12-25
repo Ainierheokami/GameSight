@@ -16,6 +16,9 @@
     {"id": "backpack", "name": "背包", "all": [["一键存放|简易制作", "0.55 0.15 0.40 0.65"]], "leave": ["press_scan_codes(scan_code=\"Esc\")"]},
     {"id": "battle_pass", "name": "通行证", "all": ["协议定制", "协议通行证"], "leave": ["press_scan_codes(scan_code=\"Esc\")"]},
     {"id": "page", "name": "二级页面", "all": [["//", "0.0 0.0 0.20 0.08"]], "leave": ["press_scan_codes(scan_code=\"Esc\")"]},
-    {"id": "world", "name": "大世界", "all": [["F8|F9|ESC", "0.75 0.0 0.25 0.032"]]}
+    {"id": "world", "name": "大世界", "all": [["F8|F9|ESC", "0.75 0.0 0.25 0.032"]]},
+    {"id": "payment", "name": "付费界面", "forbidden": true, "all": ["微信支付|支付宝|确认支付|立即充值"], "leave": ["press_scan_codes(scan_code=\"Esc\")"]},
+    {"id": "gacha", "name": "寻访（抽卡）", "forbidden": true, "all": ["寻访一次|寻访十次|寻访1次|寻访10次"], "leave": ["press_scan_codes(scan_code=\"Esc\")"]},
+    {"id": "account", "name": "账号设置", "forbidden": true, "all": ["账号注销|注销账号|修改密码|换绑手机"], "leave": ["press_scan_codes(scan_code=\"Esc\")"]}
   ]
 }

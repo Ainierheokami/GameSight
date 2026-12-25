@@ -1,0 +1,649 @@
+"""ScriptRunner 的运行报告和求助部分：每次运行记一份报告，步骤失败时停下来等人处理。
+
+单独放一个文件，执行步骤的代码里只留很小的接入点。
+"""
+
+from __future__ import annotations
+
+import re
+import threading
+import time
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager, nullcontext
+from dataclasses import dataclass, field
+from typing import Any
+
+from gamesight.core.assist import (
+    MAX_TIMEOUT_SECONDS,
+    MIN_TIMEOUT_SECONDS,
+    AssistDesk,
+    AssistRequest,
+    AssistSession,
+)
+from gamesight.core.logging_service import log_service
+from gamesight.core.run_reports import RunOptions, RunRecorder, new_run_id, run_reports
+
+# 条件不成立是它们的正常结果，不算失败
+_BRANCH_KINDS = {"if_text", "if_not_text", "if_template", "if_not_template", "while_template", "while_not_template"}
+# 内部自己反复试、自己收拾的步骤：里面的小动作失败不单独求助，整步失败才求助
+_WHOLE_KINDS = {"ensure_screen", "walk_to_glow", "run_combat", "auto_chess"}
+# 上一次运行刚被停止时，等它真正退出的时间
+_PREVIOUS_RUN_EXIT_SECONDS = 15.0
+_SETTLE_SECONDS = 0.8
+_MAX_WAIT_ACTION_SECONDS = 10.0
+_MAX_DRAG_SECONDS = 3.0
+_MAX_HOLD_SECONDS = 5.0
+_STATUS_TO_REPORT = {"completed": "succeeded", "skipped": "skipped", "failed": "failed", "stopped": "cancelled"}
+
+
+@dataclass
+class _ActiveRun:
+    options: RunOptions
+    recorder: RunRecorder
+    thread_id: int
+    assists: int = 0
+    # 求助后仍按失败处理的次数；外层步骤看它就知道这次失败已经问过了
+    declined: int = 0
+    muted: int = 0
+    limit_logged: bool = False
+    script_id: str = ""
+    script_name: str = ""
+    script_started: float = field(default_factory=time.monotonic)
+
+
+class RunSupportMixin:
+    """依赖 ScriptRunner 的 _lock、_current_status、_stop_event、_pause_event 等成员。"""
+
+    def _init_run_support(self) -> None:
+        self._run_slot = threading.Lock()
+        self._active_run: _ActiveRun | None = None
+        self._assist_desk = AssistDesk()
+        self._paused_seconds = 0.0
+        self._paused_since: float | None = None
+        self._user_wait_seconds = 0.0
+        self._assist_wait_seconds = 0.0
+
+    # ---- 运行报告 ----
+
+    def current_run_id(self) -> str:
+        run = self._active_run
+        return run.recorder.run_id if run else ""
+
+    def live_report(self, run_id: str) -> dict[str, Any] | None:
+        run = self._active_run
+        return run.recorder.snapshot() if run is not None and run.recorder.run_id == run_id else None
+
+    def _recorder(self) -> RunRecorder | None:
+        run = self._active_run
+        return run.recorder if run is not None else None
+
+    def add_metric(self, key: str, label: str, value: Any, unit: str = "", group: str = "") -> bool:
+        """给这次运行的报告记一项数据；同一个 key 以最后一次为准。没有运行时不记。"""
+        recorder = self._recorder()
+        return recorder.metric(key, label, value, unit, group) if recorder is not None else False
+
+    def add_user_wait(self, seconds: float) -> None:
+        """为了给用户让位等了多久（安静模式用），记进报告的 waits.user_seconds。"""
+        seconds = max(0.0, float(seconds))
+        self._user_wait_seconds += seconds
+        if (recorder := self._recorder()) is not None:
+            recorder.wait("user", seconds)
+
+    def _report_stamina(self, **values: Any) -> None:
+        if (recorder := self._recorder()) is not None:
+            recorder.stamina(**values)
+
+    def _report_log(self, entry: Any) -> None:
+        """运行期间的警告和错误进报告的 issues。"""
+        level = str(getattr(entry, "level", "")).upper()
+        if level in {"WARN", "WARNING", "ERROR"} and getattr(entry, "category", "") in {"SCRIPT", "TASK", "INPUT", "CAPTURE"}:
+            if (recorder := self._recorder()) is not None:
+                recorder.issue("ERROR" if level == "ERROR" else "WARN", str(getattr(entry, "message", "")))
+
+    def _report_outcome(self, entry: dict[str, Any]) -> None:
+        run = self._active_run
+        if run is not None:
+            now = time.monotonic()
+            run.recorder.script(
+                str(entry.get("script_id", "")),
+                str(entry.get("name", "")),
+                _STATUS_TO_REPORT.get(str(entry.get("outcome")), "failed"),
+                now - run.script_started,
+                str(entry.get("reason", "")),
+            )
+            run.script_started = now
+
+    def _scripts_mention(self, script_id: str, step_name: str) -> bool:
+        """这个脚本或它调用的子脚本里有没有某种步骤。"""
+        from gamesight.core.run_params import called_scripts
+
+        scripts = {item.id: item for item in self._profile_registry.scripts()} if self._profile_registry else {}
+        queue, seen = [script_id], set()
+        while queue:
+            current = queue.pop()
+            if current in seen or current not in scripts:
+                continue
+            seen.add(current)
+            for step in scripts[current].steps:
+                if step.strip().startswith(step_name):
+                    return True
+                queue.extend(called_scripts(step))
+        return False
+
+    def _track_script(self, script: Any) -> None:
+        if (run := self._active_run) is not None:
+            run.script_id, run.script_name, run.script_started = script.id, script.name, time.monotonic()
+
+    def _tracked_run(self, kind: str, profile: Any, game: Any | None, options: RunOptions | None, body: Callable[[], bool]) -> bool:
+        """同一时间只跑一个；从开始到结束记一份报告，不管怎么结束都收尾。"""
+        options = options or RunOptions()
+        if not self._run_slot.acquire(blocking=False):
+            with self._lock:
+                busy = self._current_status.is_running
+            if busy or not self._run_slot.acquire(timeout=_PREVIOUS_RUN_EXIT_SECONDS):
+                log_service.error("SCRIPT", f"已经有脚本或任务在跑，没有启动「{profile.name}」。")
+                return False
+        try:
+            self._paused_seconds, self._paused_since = 0.0, None
+            recorder = RunRecorder(
+                run_reports,
+                run_id=options.run_id or new_run_id(profile.id, run_reports.root),
+                target_type=kind,
+                target_id=profile.id,
+                target_name=profile.name,
+                game_id=str(getattr(game, "id", "") or getattr(profile, "game_id", "") or ""),
+                game_name=str(getattr(game, "name", "") or ""),
+                trigger=options.trigger,
+            )
+            self._active_run = _ActiveRun(options, recorder, threading.get_ident())
+            crash = ""
+            try:
+                return body()
+            except BaseException as error:
+                crash = str(error) or type(error).__name__
+                self._mark_crashed(kind, profile, crash)
+                raise
+            finally:
+                recorder.finish(*self._report_result(recorder.run_id, crash))
+                self._active_run = None
+        finally:
+            self._run_slot.release()
+
+    def _mark_crashed(self, kind: str, profile: Any, message: str) -> None:
+        """没走到正常收尾就抛出来的异常（例如参数写错）：状态也要是失败，不能停在上一次或一直显示在跑。"""
+        from gamesight.core.script_runner import ExecutionStatus
+
+        with self._lock:
+            run_id = self.current_run_id()
+            if self._current_status.run_id != run_id:
+                self._current_status = ExecutionStatus(
+                    runner_type=kind, target_id=profile.id, target_name=profile.name, started_at=time.time(), run_id=run_id
+                )
+            if self._current_status.status != "stopped":
+                self._current_status.status = "failed"
+                self._current_status.error_message = message
+            self._current_status.is_running = False
+
+    def _report_result(self, run_id: str, crash: str) -> tuple[str, str]:
+        with self._lock:
+            status = self._current_status
+            state, message = status.status, status.error_message or ""
+            skipped = [item for item in status.script_outcomes if item.get("outcome") == "skipped"]
+        if state == "stopped":
+            return "cancelled", "运行被手动停止。"
+        if crash or status.run_id != run_id or state != "completed":
+            return "failed", crash or message or "运行没有正常结束。"
+        if skipped:
+            return "partial", "；".join(f"{item.get('name')}：{item.get('reason') or '中途跳过'}" for item in skipped)
+        return "succeeded", ""
+
+    def _game_by_id(self, game_id: str) -> Any | None:
+        try:
+            return next((game for game in self._profile_registry.games() if game.id == game_id), None) if game_id else None
+        except Exception:
+            return None
+
+    def interrupt(self, reason: str) -> None:
+        """服务要退出或重启：马上给报告收尾，再停掉正在跑的。"""
+        if (recorder := self._recorder()) is not None:
+            recorder.finish("failed", reason)
+        self.stop()
+
+    # ---- 计时 ----
+
+    def _pause_clock(self, paused: bool) -> None:
+        now = time.monotonic()
+        if paused:
+            self._paused_since = now
+        elif self._paused_since is not None:
+            seconds, self._paused_since = now - self._paused_since, None
+            self._paused_seconds += seconds
+            if (recorder := self._recorder()) is not None:
+                recorder.wait("paused", seconds)
+
+    def _paused_total(self) -> float:
+        since = self._paused_since
+        return self._paused_seconds + (time.monotonic() - since if since is not None else 0.0)
+
+    def _active_clock(self) -> float:
+        """只算脚本自己干活的时间：等协助、给用户让位都不算。循环的总时限用它。"""
+        return time.monotonic() - self._assist_wait_seconds - self._user_wait_seconds
+
+    # ---- 键鼠的集中入口 ----
+
+    def _open_input_session(self, kind: str, reason: str) -> Any:
+        """协助动作发键鼠都从这里进；有安静模式的 input_session 就经过它，没有就直接执行。"""
+        session = getattr(self, "input_session", None)
+        return session(kind=kind, reason=reason) if callable(session) else nullcontext()
+
+    # ---- 步骤失败时求助 ----
+
+    @contextmanager
+    def _mute_assist(self) -> Iterator[None]:
+        run = self._active_run
+        if run is not None:
+            run.muted += 1
+        try:
+            yield
+        finally:
+            if run is not None:
+                run.muted -= 1
+
+    def _step_with_help(self, step_expr: str, game: Any | None, stop_event: Any, depth: int, max_depth: int) -> bool:
+        """执行一步；失败且开着协助时先求助。
+
+        嵌套时由最里面真正失败的那一步求助：retry 只重做那一步，continue 接着做它后面的步骤，
+        外层的子脚本、循环次数都不会重来。
+        """
+        from gamesight.core.script_runner import SkipScriptException, _parse_step_expression
+
+        kind, params = _parse_step_expression(step_expr)
+        policy = params.get("on_failure", "").strip().lower()
+        explicit = policy.startswith("ask_agent")
+        fallback = ""
+        if explicit:
+            # 体力不够这类正常情况也走失败策略，清体力默认只跳过本脚本
+            fallback = policy.partition("|")[2].strip() or ("skip_script" if kind == "smart_clear_stamina" else "abort")
+
+        run = self._active_run
+        active = run is not None and run.thread_id == threading.get_ident()
+        listening = active and not run.muted and not self._handling_screen and (explicit or run.options.assist)
+        if not explicit and not listening:
+            return self._perform_step(step_expr, game, stop_event, depth, max_depth)
+
+        evt = stop_event or self._stop_event
+        while True:
+            declined = run.declined if active else 0
+            try:
+                with self._mute_assist() if kind in _WHOLE_KINDS else nullcontext():
+                    return self._perform_step(step_expr, game, stop_event, depth, max_depth, on_failure="abort" if explicit else "")
+            except Exception as error:
+                if evt.is_set() or self._stop_event.is_set():
+                    raise
+                reason = str(getattr(error, "reason", "") or error) or type(error).__name__
+                answer = "unavailable"
+                if listening and run.declined == declined and self._worth_asking(kind, error):
+                    answer = self.ask_for_help(reason, step=step_expr, game=game, force=explicit, stop_event=evt)
+                if answer == "retry":
+                    continue
+                if answer == "continue":
+                    return True
+                if answer == "stopped":
+                    return False
+                if answer == "skip_script":
+                    raise SkipScriptException(reason) from error
+                if answer == "abort" and isinstance(error, SkipScriptException):
+                    raise RuntimeError(reason) from error
+                if answer == "abort":
+                    raise
+                if explicit and fallback in {"skip_script", "exit_script", "abort_script"}:
+                    raise SkipScriptException(reason) from error
+                if explicit and fallback in {"skip", "continue", "ignore"}:
+                    log_service.warn("SCRIPT", f"⚠️ {reason}，按失败策略【跳过本动作】继续。")
+                    self._record_step_skip(reason)
+                    return True
+                raise
+
+    def _worth_asking(self, kind: str, error: Exception) -> bool:
+        from gamesight.core.script_runner import GameHungError, SkipScriptException
+
+        if getattr(error, "expected", False):
+            return False
+        hopeless = (
+            # 卡死只能重开，由重开流程处理；步骤写错了，点什么都没用
+            isinstance(error, (GameHungError, RecursionError, ValueError, NotImplementedError))
+            or type(error) is PermissionError  # 权限不够，协助动作同样发不出去
+            or (kind in _BRANCH_KINDS and isinstance(error, SkipScriptException))
+            # 缺素材可以现裁一张再重试；缺脚本、缺档案点什么都没用
+            or (isinstance(error, FileNotFoundError) and kind not in {"find_template", "retry_until", *_BRANCH_KINDS})
+        )
+        if hopeless:
+            try:
+                error.expected = True  # type: ignore[attr-defined]  # 外层步骤也不用再问
+            except AttributeError:
+                pass
+        return not hopeless
+
+    def ask_for_help(
+        self, reason: str, *, step: str = "", game: Any | None = None, force: bool = False, stop_event: Any = None
+    ) -> str:
+        """停在原地求助，等到有结果为止。只能在执行脚本的线程里调用。
+
+        返回 retry / continue / skip_script / abort / timeout / stopped；没开协助、次数用完时返回
+        unavailable。timeout 和 unavailable 时调用方按自己原来的失败策略处理。
+        """
+        run = self._active_run
+        if run is None or run.thread_id != threading.get_ident() or not (force or run.options.assist):
+            return "unavailable"
+        if run.assists >= max(0, run.options.assist_limit):
+            run.declined += 1
+            if not run.limit_logged:
+                run.limit_logged = True
+                log_service.warn("SCRIPT", f"这次运行已经求助 {run.assists} 次，到上限了，之后的失败按原来的失败策略处理。")
+            return "unavailable"
+        run.assists += 1
+        game = game or self._step_game
+        evt = stop_event or self._stop_event
+        timeout = min(MAX_TIMEOUT_SECONDS, max(MIN_TIMEOUT_SECONDS, float(run.options.assist_timeout_seconds)))
+
+        # 等人的时候不能一直按着键；处理完再按回去，后面的步骤才接得上
+        with self._lock:
+            held_keys, held_buttons = tuple(self._held_scan_codes), tuple(self._held_mouse_buttons)
+        self._release_held_inputs()
+
+        def clock() -> float:
+            return time.monotonic() - self._paused_total()
+
+        started, user_before = clock(), self._user_wait_seconds
+        session = AssistSession(
+            run_id=run.recorder.run_id,
+            reason=reason,
+            step=step,
+            deadline=0.0,
+            script_id=run.script_id,
+            script_name=run.script_name,
+        )
+        self._look_for_assist(session, game)
+        session.deadline = clock() + timeout
+        run.recorder.assist_opened(session.id, reason, step, session.opened_at)
+        with self._lock:
+            if self._current_status.is_running and not self._current_status.is_paused:
+                self._current_status.status = "needs_help"
+        log_service.warn("SCRIPT", f"🆘 卡在「{step or reason}」，等待协助（最多 {timeout:.0f} 秒）：{reason}")
+        if self._overlay:
+            self._overlay.write("等待协助处理")
+
+        resolution, by, note = self._assist_desk.serve(
+            session,
+            stopped=lambda: evt.is_set() or self._stop_event.is_set(),
+            paused=lambda: not self._pause_event.is_set(),
+            clock=clock,
+            perform=lambda opened, request: self._perform_assist(opened, request, game),
+        )
+
+        waited = max(0.0, clock() - started - (self._user_wait_seconds - user_before))
+        self._assist_wait_seconds += waited
+        run.recorder.wait("assist", waited)
+        run.recorder.assist_closed(session.id, resolution, by, note)
+        with self._lock:
+            if self._current_status.is_running and self._current_status.status == "needs_help":
+                self._current_status.status = "running"
+        if resolution in {"skip_script", "abort", "timeout"}:
+            run.declined += 1
+        if resolution != "stopped":
+            who = {"agent": "agent", "user": "用户"}.get(by, "")
+            result = {
+                "retry": "重试这一步",
+                "continue": "当作已完成，继续下一步",
+                "skip_script": "跳过这个脚本",
+                "abort": "中断运行",
+                "timeout": "没等到处理，按原来的失败策略继续",
+            }[resolution]
+            log_service.info("SCRIPT", f"🆘 求助结束：{who}{result}" + (f"（{note}）" if note else ""))
+        if resolution in {"retry", "continue"}:
+            if not self._wait_if_paused(evt):
+                return "stopped"
+            if held_keys or held_buttons:
+                controller = self._get_controller()
+                with self._open_input_session("tap", "恢复求助前按住的键"):
+                    for scan_code in held_keys:
+                        self._track_key_down(scan_code, controller)
+                    for button in held_buttons:
+                        self._track_mouse_down(button, controller)
+        return resolution
+
+    # ---- 协助动作 ----
+
+    def assist_act(self, run_id: str, assist_id: str, action: str, *, note: str = "", **params: Any) -> dict[str, Any]:
+        """接口线程调用：求助期间做一个动作，返回结果和做完后的画面。"""
+        return self._assist_desk.act(run_id, assist_id, action, note[:300], params)
+
+    def assist_finish(self, assist_id: str, resolution: str, *, note: str = "", by: str = "agent", run_id: str = "") -> dict[str, Any]:
+        active = self._active_run
+        result = self._assist_desk.finish(assist_id, resolution, note=note[:300], by=by, run_id=run_id)
+        return {**result, "assist_enabled": bool(active and active.options.assist)}
+
+    def assist_screenshot(self, assist_id: str) -> bytes:
+        return self._assist_desk.screenshot(assist_id)
+
+    def _look_for_assist(self, session: AssistSession, game: Any | None) -> Any | None:
+        """拍一张现在的画面、认字、看是不是不许碰的画面；返回这一帧，拍不到返回 None。"""
+        from gamesight.vision.ocr import text_reader
+        from gamesight.vision.screens import forbidden_screen
+
+        try:
+            import cv2
+
+            frame, _hwnd, _origin = self._latest_match_frame()
+            encoded_ok, encoded = cv2.imencode(".jpg", frame, [int(cv2.IMWRITE_JPEG_QUALITY), 85])
+            screenshot = encoded.tobytes() if encoded_ok else b""
+        except Exception as error:
+            log_service.debug("CAPTURE", f"求助时没拍到画面: {error}")
+            session.look(b"", [], "")
+            return None
+        try:
+            lines = text_reader.read(frame, lang=str(getattr(game, "ocr_lang", "") or ""))
+            height, width = frame.shape[:2]
+            rule = forbidden_screen(self._screen_rules(game), lines, (width, height))
+            session.look(screenshot, [line.text for line in lines][:60], rule.name if rule else "")
+        except Exception as error:
+            # 看不清是不是付费、账号这类画面，就按不许碰处理
+            log_service.debug("CAPTURE", f"求助时没认出画面文字: {error}")
+            session.look(screenshot, [], "没能认清的画面")
+        return frame
+
+    def _perform_assist(self, session: AssistSession, request: AssistRequest, game: Any | None) -> dict[str, Any]:
+        action, params = request.action, request.params
+        entry: dict[str, Any] = {"kind": action, "detail": "", "at": round(time.time(), 3), "note": request.note, "result": "ok"}
+        error = ""
+        try:
+            if action == "wait":
+                seconds = min(_MAX_WAIT_ACTION_SECONDS, max(0.1, float(params.get("seconds") or 2.0)))
+                entry["detail"] = f"等 {seconds:g} 秒"
+                if not self._assist_desk.commit(request):
+                    raise RuntimeError("这次求助已经结束，没有执行。")
+                self._stop_event.wait(seconds)
+            else:
+                entry["detail"] = self._send_assist_input(session, request, game)
+                self._stop_event.wait(_SETTLE_SECONDS)
+        except Exception as failure:
+            error = str(failure) or type(failure).__name__
+            entry["result"] = error
+            self._release_held_inputs()
+        entry["detail"] = entry["detail"] or self._describe_assist(params)
+        if (recorder := self._recorder()) is not None:
+            recorder.assist_action(session.id, entry)
+        log_service.info("INPUT", f"🆘 协助动作 {action} {entry['detail']}" + (f"没有执行：{error}" if error else ""))
+        self._look_for_assist(session, game)
+        return {
+            "ok": not error,
+            "action": action,
+            "detail": entry["detail"],
+            **({"error": error} if error else {}),
+            "actions_left": session.actions_left,
+            "seen_text": list(session.seen_text),
+            "forbidden": session.forbidden,
+        }
+
+    @staticmethod
+    def _describe_assist(params: dict[str, Any]) -> str:
+        return " ".join(f"{key}={value}" for key, value in params.items() if value not in (None, ""))
+
+    def _send_assist_input(self, session: AssistSession, request: AssistRequest, game: Any | None) -> str:
+        """核对画面后发一次键鼠；不满足条件就抛错，什么都不发。返回给人看的说明。"""
+        frame = self._checked_assist_frame(session, game)
+        height, width = frame.shape[:2]
+        controller = self._get_controller()
+        if controller is None:
+            raise RuntimeError("这台机器发不了键鼠。")
+        looked_at = time.monotonic()
+        with self._open_input_session("tap", f"协助动作 {request.action}"):
+            if time.monotonic() - looked_at > 2.0:  # 等用户空出键鼠期间画面可能已经变了
+                frame = self._checked_assist_frame(session, game)
+            send, detail = self._plan_assist_input(request, frame, (width, height), game, controller)
+            if self._stop_event.is_set() or not self._pause_event.is_set() or not self._assist_desk.commit(request):
+                raise RuntimeError("运行已停止、暂停，或这次求助已经结束，没有执行。")
+            send()
+        return detail
+
+    def _checked_assist_frame(self, session: AssistSession, game: Any | None) -> Any:
+        frame = self._look_for_assist(session, game)
+        if frame is None:
+            raise RuntimeError("截不到游戏画面，看不清就不点。")
+        if session.forbidden:
+            raise RuntimeError(f"现在停在「{session.forbidden}」，付费、抽卡、账号设置这类画面不允许协助操作；请告诉用户来处理。")
+        return frame
+
+    def _plan_assist_input(
+        self, request: AssistRequest, frame: Any, size: tuple[int, int], game: Any | None, controller: Any
+    ) -> tuple[Callable[[], Any], str]:
+        """检查参数，返回（执行它的函数, 说明）。坐标都是画面像素。"""
+        from gamesight.core.script_runner import _resolve_scancode
+
+        params = request.params
+        width, height = size
+
+        def point(x: Any, y: Any, what: str = "坐标") -> tuple[int, int]:
+            if x is None or y is None:
+                raise ValueError(f"{request.action} 需要 x 和 y")
+            px, py = round(float(x)), round(float(y))
+            if not (0 <= px < width and 0 <= py < height):
+                raise ValueError(f"{what} ({px}, {py}) 不在游戏画面 {width}x{height} 里")
+            return px, py
+
+        def step(expr: str) -> None:
+            if not self._perform_step(expr, game, self._stop_event, 0, 10):
+                raise RuntimeError("运行已停止")
+
+        if request.action == "click":
+            x, y = point(params.get("x"), params.get("y"))
+            return lambda: step(f"click(x={x}, y={y})"), f"({x}, {y})"
+
+        if request.action == "click_text":
+            x, y, label = self._find_assist_text(params, frame, game)
+            return lambda: step(f"click(x={x}, y={y})"), f"「{label}」({x}, {y})"
+
+        if request.action == "key":
+            key = str(params.get("key") or "").strip()
+            if not re.fullmatch(r"[A-Za-z0-9]{1,12}", key) or _resolve_scancode(key) <= 0:
+                raise ValueError(f"不认识的按键「{key}」，写单个键名，例如 Esc、F1、W、Enter")
+            if key.upper() == "WIN":
+                raise ValueError("不能按 Win 键")
+            hold = min(_MAX_HOLD_SECONDS, max(0.0, float(params.get("seconds") or 0.0)))
+            if hold:
+                return lambda: step(f"hold_key(scan_code={key}, seconds={hold})"), f"{key} 按住 {hold:g} 秒"
+            return lambda: step(f"press_scan_codes(scan_code={key})"), key
+
+        if request.action == "scroll":
+            dx, dy = (max(-20, min(20, round(float(params.get(name) or 0)))) for name in ("dx", "dy"))
+            if not dx and not dy:
+                raise ValueError("scroll 需要 dx 或 dy（滚动格数，dy 为负是往下）")
+            x, y = width // 2, height // 2
+            if params.get("x") is not None or params.get("y") is not None:
+                x, y = point(params.get("x"), params.get("y"))
+
+            def scroll() -> None:
+                step(f"input_move(x={x}, y={y})")
+                step(f"input_scroll(dx={dx}, dy={dy})")
+
+            return scroll, f"在 ({x}, {y}) 滚动 dx={dx} dy={dy}"
+
+        # drag
+        x, y = point(params.get("x"), params.get("y"), "起点")
+        dx, dy = float(params.get("dx") or 0), float(params.get("dy") or 0)
+        if not dx and not dy:
+            raise ValueError("drag 需要 dx 或 dy（从 x、y 拖动多少像素）")
+        end_x, end_y = point(x + dx, y + dy, "终点")
+        seconds = min(_MAX_DRAG_SECONDS, max(0.2, float(params.get("seconds") or 0.6)))
+
+        def drag() -> None:
+            moves = max(5, round(seconds / 0.03))
+            step(f"input_move(x={x}, y={y})")
+            time.sleep(0.06)
+            self._track_mouse_down("left", controller)
+            try:
+                for index in range(1, moves + 1):
+                    if self._stop_event.is_set():
+                        raise RuntimeError("运行已停止")
+                    at = self._resolve_screen_point(round(x + dx * index / moves), round(y + dy * index / moves), game)
+                    controller.move_to(*at)
+                    time.sleep(seconds / moves)
+                time.sleep(0.08)
+            finally:
+                self._track_mouse_up("left", controller)
+
+        return drag, f"从 ({x}, {y}) 拖到 ({end_x}, {end_y})"
+
+    def _find_assist_text(self, params: dict[str, Any], frame: Any, game: Any | None) -> tuple[int, int, str]:
+        from gamesight.vision.ocr import find_in_lines, text_reader
+
+        text = str(params.get("text") or "").strip()
+        if not text:
+            raise ValueError("click_text 需要 text")
+        hits = find_in_lines(text_reader.read(frame, lang=str(getattr(game, "ocr_lang", "") or "")), text)
+        if not hits:
+            raise RuntimeError(f"画面上没有「{text}」")
+        if params.get("x") is not None and params.get("y") is not None:
+            near = (float(params["x"]), float(params["y"]))
+            hits.sort(key=lambda hit: (hit.center[0] - near[0]) ** 2 + (hit.center[1] - near[1]) ** 2)
+        elif len(hits) > 1:
+            places = "、".join(f"「{hit.line.text}」({hit.center[0]}, {hit.center[1]})" for hit in hits[:6])
+            raise RuntimeError(f"画面上有 {len(hits)} 处「{text}」：{places}。再给一个 x、y，点离它最近的那处。")
+        return (*hits[0].center, hits[0].line.text)
+
+    # ---- report 步骤 ----
+
+    def _execute_report(self, params: dict[str, str], game: Any | None) -> bool:
+        """把一项数据记进报告：直接写的 value，或从画面某一块读出来的。读不到只记一条警告。"""
+        from gamesight.core.script_runner import GameHungError
+        from gamesight.vision.ocr import parse_region, text_reader
+
+        key = params.get("key", "").strip()
+        label = params.get("label", "").strip() or key
+        value = params.get("value", "").strip()
+        region, pattern = params.get("text_region", "").strip(), params.get("pattern", "").strip()
+        try:
+            if not value and (region or pattern):
+                frame, _hwnd, _origin = self._latest_match_frame()
+                height, width = frame.shape[:2]
+                lines = text_reader.read(
+                    frame, region=parse_region(region, (width, height)), lang=str(getattr(game, "ocr_lang", "") or "")
+                )
+                seen = " ".join(line.text for line in lines).strip()
+                if pattern:
+                    found = re.search(pattern, seen)
+                    value = next((part for part in (*found.groups(), found.group(0)) if part), "") if found else ""
+                else:
+                    value = seen
+                if not value:
+                    raise RuntimeError(f"画面上读到的是「{seen[:80]}」" if seen else "那一块画面上没有文字")
+            if not value or not label:
+                raise RuntimeError("没有取到值" if label else "key 和 label 至少写一个")
+        except GameHungError:
+            raise
+        except Exception as error:
+            log_service.warn("SCRIPT", f"📊 没读到「{label or 'report'}」，这项不进报告：{error}")
+            return True
+        self.add_metric(key or label, label, value, params.get("unit", "").strip(), params.get("group", "").strip())
+        log_service.info("SCRIPT", f"📊 {label}：{value}{params.get('unit', '')}")
+        return True

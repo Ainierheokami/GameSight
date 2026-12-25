@@ -11,6 +11,9 @@ kind：
 - popup：盖在别的画面上的弹窗，脚本中途碰到也可以随手关掉；
 - wait：加载、过场，等它自己过去；
 - stop：自动处理不合适（例如账号在别处登录），说明原因后停下。
+
+``"forbidden": true``：付费、抽卡、账号设置、分解丢弃这类花钱或不可逆的画面。脚本求助时，agent 在这种画面上
+不能点击和按键。只要文字对得上就算，不管排在第几条。
 """
 
 from __future__ import annotations
@@ -34,6 +37,7 @@ class ScreenRule:
     none: tuple[tuple[str, str], ...]
     leave: tuple[str, ...]
     reason: str = ""
+    forbidden: bool = False
 
     def matches(self, lines: list[TextLine], frame_size: tuple[int, int]) -> bool:
         return all(_present(lines, text, region, frame_size) for text, region in self.all) and not any(
@@ -65,6 +69,7 @@ def parse_rules(data: dict[str, Any]) -> list[ScreenRule]:
             none=_pairs(item.get("none")),
             leave=tuple(str(step) for step in item.get("leave") or ()),
             reason=str(item.get("reason", "")),
+            forbidden=item.get("forbidden") is True,
         )
         if rule.kind not in KINDS:
             raise ValueError(f"画面「{rule.id}」的 kind 只能是 {', '.join(sorted(KINDS))}")
@@ -83,3 +88,8 @@ def load_rules(workspace_dir: Path, game_id: str) -> list[ScreenRule]:
 
 def recognize(rules: list[ScreenRule], lines: list[TextLine], frame_size: tuple[int, int]) -> ScreenRule | None:
     return next((rule for rule in rules if rule.matches(lines, frame_size)), None)
+
+
+def forbidden_screen(rules: list[ScreenRule], lines: list[TextLine], frame_size: tuple[int, int]) -> ScreenRule | None:
+    """画面上有没有不许协助操作的界面；弹窗盖在别的画面上时，两条都要看，所以不是只看第一条符合的。"""
+    return next((rule for rule in rules if rule.forbidden and rule.matches(lines, frame_size)), None)

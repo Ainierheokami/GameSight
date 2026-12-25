@@ -619,7 +619,7 @@ def test_launch_button_runs_the_launch_script_and_old_pages_do_not_clear_it(tmp_
     registry.upsert_game(GameProfile("demo", "Demo", process_name="demo.exe", launch_path="C:/L/Launcher.exe", launch_script="open_demo"))
     web_app.profile_registry = registry
     ran: list[str] = []
-    monkeypatch.setattr(web_app.script_runner, "run_script", lambda script, params=None: ran.append(script.id))
+    monkeypatch.setattr(web_app.script_runner, "run_script", lambda script, params=None, options=None: ran.append(script.id))
     try:
         assert client.post("/api/games/demo/launch").status_code == 422  # 脚本还不存在
         registry.upsert_script(ScriptProfile("open_demo", "demo", "打开 Demo", steps=("sleep(seconds=0)",)))
