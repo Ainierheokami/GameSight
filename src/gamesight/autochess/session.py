@@ -49,7 +49,7 @@ _MAX_GUIDE_TRIES = 6  # 读攻略要点几十下，用户一动键鼠就得重�
 _MAX_UNANSWERED = 2  # 连着这么多次没人回答，这次运行就不再问
 _MAX_DIFFICULTY_STEPS = 60
 _MAX_WAIT_SECONDS = 300  # 载入这类要等的画面最多等多久
-_HOME = {"armory", "prep", "shop", "detail", "guide", "guide_detail", "partners", "shop_odds", "equip_track", "bond_shop", "bond_tip"}
+_HOME = {"armory", "prep", "shop", "detail", "guide", "guide_detail", "partners", "shop_odds", "equip_track", "bond_shop", "bond_shop_card", "bond_tip"}
 _STANDING = {"rank": "职级", "promotion_level": "晋升等级", "promotion": "周额外晋升点"}
 _OUTSIDE = {"lobby", "modes", "difficulty"}
 _NOT_A_SIGN = {"result", "reward", "loading", "network", "season", "mode_rules", "leave", *_OUTSIDE}  # 看到这些不能说明在打一局
@@ -465,6 +465,8 @@ class ChessSession:
             self._click_point("exit", "不知道这局是哪种模式，先退到选模式的页面看看")
         elif screen == "bond_tip":
             self._click_point("tip_blank", "关掉羁绊说明")
+        elif screen == "bond_shop_card":
+            self._click_point("bond_shop_blank", "关掉商店里的角色卡片")
         elif screen == "unit_card":
             self._click_point("board_blank", "关掉角色卡片")
         elif screen == "prep_aura":
@@ -1303,6 +1305,8 @@ class ChessSession:
         value = self.see.read_region(frame, "bond_shop_saved").value if saved.get("calibrated") else None
         if isinstance(value, int) and value >= int(self.profile.strategy["bond_shop_from"]):
             self._click_point("bond_shop_open", f"羁绊商店的货币攒到 {value}，打开看看")
+            # 商店从旁边滑出来，没盖住棋盘前看着还是备战；这时去点角色会点到商店里的牌
+            self._until_left("prep")
             raise LookAgain("去看羁绊商店")
 
     # ---- 局外 ----
