@@ -14,7 +14,7 @@
   "boss_word": "首领",
   "result_words": {"win": "胜利|成功|职级提升", "lose": "失败"},
   "occupied_std": 40.0,
-  "timing": {"settle_seconds": 0.8, "action_timeout_seconds": 4, "screen_timeout_seconds": 40, "battle_poll_seconds": 4, "battle_stall_seconds": 60, "battle_minutes": 25, "new_node_seconds": 2.0},
+  "timing": {"settle_seconds": 0.8, "action_timeout_seconds": 4, "screen_timeout_seconds": 40, "battle_poll_seconds": 4, "battle_stall_seconds": 60, "battle_minutes": 25, "new_node_seconds": 2.0, "ask_seconds": 120},
   "screens": [
     {"id": "payment", "name": "付费或兑换界面", "kind": "stop", "all": ["星琼不足|充值|确认支付|古老梦华|购买确认"], "calibrated": false, "source": "guess", "reason": "停在要花付费货币的界面，不继续点"},
     {"id": "kicked", "name": "账号在别处登录", "kind": "stop", "all": ["其他设备登录|其他地方登录|登录已失效"], "calibrated": false, "source": "guess", "reason": "账号在别处登录，确认没人在用后再跑"},
@@ -111,19 +111,23 @@
     "board_blank": {"at": "0.5000 0.4819", "screens": ["prep", "detail"], "calibrated": true, "source": "4.7 真机截图", "note": "前后台之间的空地，点一下关掉角色详情"},
     "easier": {"at": "0.5000 0.7819", "screens": ["difficulty"], "calibrated": true, "source": "4.7 真机截图", "note": "往低一级难度的箭头"},
     "guide_book": {"at": "0.8383 0.0611", "screens": ["prep"], "calibrated": true, "source": "4.7 真机截图", "note": "棋盘右上角的攻略"},
-    "guide_back": {"at": "0.9695 0.0597", "screens": ["guide", "guide_detail"], "calibrated": true, "source": "4.7 真机截图", "note": "右上角返回"}
+    "guide_back": {"at": "0.9695 0.0597", "screens": ["guide", "guide_detail"], "calibrated": true, "source": "4.7 真机截图", "note": "右上角返回"},
+    "guide_blank": {"at": "0.5000 0.9583", "screens": ["guide_detail"], "calibrated": true, "source": "4.7 真机截图", "note": "页面底部的空地，点一下关掉角色卡片"}
   },
   "slots": {
     "shop": {"centers": ["0.2555 0.1528", "0.3957 0.1528", "0.5355 0.1528", "0.6750 0.1528", "0.8156 0.1528"], "size": "0.1203 0.2403", "screens": ["shop"], "calibrated": true, "source": "4.7 真机截图", "note": "商店五张牌。name/bonds/cost/position_* 是牌内部的相对位置", "center_y_note": "centers 是点击点；牌的上沿见 top", "top": "0.0611", "name": "0.00 0.85 0.62 0.15", "cost": "0.70 0.85 0.30 0.15", "bonds": "0.18 0.44 0.60 0.41", "trial": "0.80 0.20 0.20 0.13", "position_top": "0.902 0.064", "position_bottom": "0.902 0.133"},
     "bench": {"centers": ["0.2289 0.8431", "0.2938 0.8431", "0.3588 0.8431", "0.4237 0.8431", "0.4886 0.8431", "0.5535 0.8431", "0.6184 0.8431", "0.6834 0.8431", "0.7483 0.8431"], "size": "0.0547 0.1111", "screens": ["prep", "shop"], "calibrated": true, "source": "4.7 真机截图"},
     "front": {"centers": ["0.3883 0.3750", "0.4625 0.3750", "0.5375 0.3750", "0.6125 0.3750"], "size": "0.0594 0.1056", "screens": ["prep"], "calibrated": true, "source": "4.7 真机截图"},
     "back": {"centers": ["0.3148 0.6153", "0.3891 0.6153", "0.4625 0.6153", "0.5367 0.6153", "0.6117 0.6153", "0.6859 0.6153"], "size": "0.0594 0.1056", "screens": ["prep"], "calibrated": true, "source": "4.7 真机截图"},
-    "items": {"centers": ["0.9609 0.2528", "0.9609 0.3236", "0.9609 0.3944", "0.9609 0.4653", "0.9609 0.5361", "0.9609 0.6069"], "size": "0.0359 0.0639", "screens": ["prep", "shop"], "calibrated": true, "source": "4.7 真机截图", "note": "还没穿上的装备和星徽，从上往下连着排；最上面的扳手不算"}
+    "items": {"centers": ["0.9609 0.2528", "0.9609 0.3236", "0.9609 0.3944", "0.9609 0.4653", "0.9609 0.5361", "0.9609 0.6069"], "size": "0.0359 0.0639", "screens": ["prep", "shop"], "calibrated": true, "source": "4.7 真机截图", "note": "还没穿上的装备和星徽，从上往下连着排；最上面的扳手不算"},
+    "guide_front": {"centers": ["0.4562 0.3750", "0.5250 0.3750", "0.5938 0.3750", "0.6625 0.3750"], "size": "0.0594 0.1222", "screens": ["guide_detail"], "calibrated": false},
+    "guide_back": {"centers": ["0.2938 0.6014", "0.3602 0.6014", "0.4266 0.6014", "0.4930 0.6014", "0.5594 0.6014", "0.6258 0.6014", "0.6914 0.6014", "0.7578 0.6014", "0.8242 0.6014"], "size": "0.0594 0.1222", "screens": ["guide_detail"], "calibrated": false}
   },
   "default_mode": "standard",
   "modes": {
     "standard": {"name": "标准博弈", "ranked": true, "pick_level": false},
     "overclock": {"name": "超频博弈", "ranked": false, "pick_level": true}
   },
-  "promotion_text": "触发晋升赛"
+  "promotion_text": "触发晋升赛",
+  "guide_card": {"note": "攻略详情里点开头像弹出的卡片。横坐标从卡片左边算起，纵坐标从画面顶上算起；左边按「前台/后台」那行字的右端推算", "band": "0.0000 0.0194 1.0000 0.1694", "position_y": "0.1056 0.1444", "position_right": 0.0719, "char_width": 0.0109, "name": "0.0516 0.0667 0.1594 0.0417", "cost": "0.2266 0.0472 0.0219 0.0417", "bonds": "0.0063 0.1472 0.2391 0.0389", "stars": "0.0859 0.0194 0.0781 0.0319", "carry": "0.05 0.05 0.24 0.21"}
 }

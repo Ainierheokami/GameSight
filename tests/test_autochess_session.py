@@ -13,7 +13,9 @@ import numpy as np
 import pytest
 
 from gamesight.autochess import calibrate
-from gamesight.autochess.models import Action, Slot
+from gamesight.autochess.choices import score_options, unsure_why
+from gamesight.autochess.guides import UNKNOWN_UNIT, GuideStore
+from gamesight.autochess.models import Action, GameState, Slot
 from gamesight.autochess.perception import Perception
 from gamesight.autochess.profile import load_profile
 from gamesight.autochess.session import ChessSession, ChessStuck, LookAgain, Options, Stopped
@@ -51,6 +53,14 @@ class PlainPerception(Perception):
     _read_tight = Perception.read_lines
 
 
+GUIDES = {
+    "【没见过的】谁都不认识": {"front": ["甲甲甲", "乙乙乙"], "back": ["丙丙丙"]},
+    "【7追击2小小巨人】K！O！": {"front": ["飞霄", "托帕", "知更鸟", "缇宝"], "back": ["不死途", "三月七", "砂金", "藿藿"]},
+    "【1巡海游侠6击破】流萤主C": {"front": ["流萤", "花火", "雪衣", "波提欧"], "back": ["忘归人", "大丽花", "刻律德菈", "白露", "不死途"]},
+}
+LIKES = ("99.9K", "12.2K", "1.7万")
+
+
 class FakeGame:
     """按 ui.json 的位置把模拟对局画成画面，再把点击、拖动翻译回对局动作。"""
 
@@ -75,6 +85,8 @@ class FakeGame:
         self.points, self.unfinished = "0/18000", ""  # unfinished：没打完那局的标题
         self.mode, self.locked = "标准", ""
         self.level, self.applied = 40, ""
+        self.guide, self.card = "", None  # 正在看的攻略、点开的头像
+        self.misread: set[str] = set()
         self.sim.state.plane, self.sim.state.node = 1, 1
         self.see = PlainPerception(profile, reader=self)
 
@@ -121,10 +133,20 @@ class FakeGame:
         elif self.screen == "guide":
             self._write("攻略", "0.05 0.06 0.05 0.03")
             self._write("热门攻略", "0.36 0.10 0.08 0.03")
-            for index, title in enumerate(("【没见过的】", "【7追击2小小巨人】K！O！", "【1巡海游侠6击破】流萤")):
+            for index, title in enumerate(GUIDES):
                 y = 0.24 + 0.21 * index
                 self._write(title, f"0.10 {y} 0.20 0.02")
+                self._write("7级搜牌", f"0.40 {y} 0.06 0.02")
+                self._write(LIKES[index], f"0.92 {y} 0.04 0.02")
+                self._write("V4.7", f"0.03 {y + 0.04} 0.03 0.02")
                 self._write("应用中" if title == self.applied else "应用攻略", f"0.90 {y + 0.11} 0.06 0.02")
+        elif self.screen == "guide_detail":
+            self._write("攻略详情", "0.06 0.06 0.08 0.03")
+            for area, names in GUIDES[self.guide].items():
+                for index, name in enumerate(names):
+                    self._paint(frame, f"guide_{area}", index, name)
+            if self.card:
+                self._guide_card(*self.card)
         elif self.screen == "lobby":
             self._write("开始「货币战争」", buttons["begin"]["region"])
             self._write("数据银行", "0.75 0.50 0.08 0.06")
@@ -195,6 +217,21 @@ class FakeGame:
         self._write(" ".join(unit.info.bonds), regions["detail_bonds"]["box"])
         self._write(f"+{self.profile.sell_price(unit.info.cost, unit.star)} 出售", regions["detail_sell"]["box"])
 
+    def _guide_card(self, area: str, index: int) -> None:
+        layout, name = self.profile.ui["guide_card"], GUIDES[self.guide][area][index]
+        info, left = self.profile.units.get(name), 0.3
+
+        def put(text: str, key: str) -> None:
+            x, y, w, h = (float(value) for value in layout[key].split())
+            self._write(text, f"{left + x} {y} {w} {h}")
+
+        put("糊掉了" if name in self.misread else name, "name")
+        put(str(info.cost if info else 9), "cost")
+        for bond in info.bonds if info and name not in self.misread else ():
+            put(bond, "bonds")
+        right = round((left + float(layout["position_right"]) + 2 * float(layout["char_width"])) * WIDTH)
+        self.lines.append(TextLine("前台", 0.99, Rect(right - 30, round(0.12 * HEIGHT), 30, 12), ()))
+
     def _shop(self, frame) -> None:
         entry = self.profile.ui["slots"]["shop"]
         for index, info in enumerate(self.sim.state.shop):
@@ -222,7 +259,9 @@ class FakeGame:
     # ---- 键鼠 ----
 
     def _slot_at(self, x: int, y: int) -> tuple[str, int] | None:
-        groups = ("shop", "bench", "items") if self.screen == "shop" else ("front", "back", "bench", "items")
+        groups = {"shop": ("shop", "bench", "items"), "guide_detail": ("guide_front", "guide_back")}.get(
+            self.screen, ("front", "back", "bench", "items")
+        )
         for group in groups:
             for index in range(self.see.slot_count(group)):
                 box = self.see.slot_box(group, index, (WIDTH, HEIGHT))
@@ -248,10 +287,20 @@ class FakeGame:
             self.detail = None
         elif self.screen == "guide":
             if hit == "应用攻略":
-                self.applied = "【7追击2小小巨人】K！O！" if y < HEIGHT * 0.65 else "【1巡海游侠6击破】流萤"
-                assert y > HEIGHT * 0.45
+                self.applied = list(GUIDES)[int((y / HEIGHT - 0.24) / 0.21)]
+            elif hit in GUIDES:
+                self.guide, self.screen = hit, "guide_detail"
             else:
                 self.screen = "prep"
+        elif self.screen == "guide_detail":
+            spot = self._slot_at(x, y)
+            if self.card or y > HEIGHT * 0.9:
+                self.card = None
+            elif spot:
+                self.card = spot[0].removeprefix("guide_"), spot[1]
+                assert spot[1] < len(GUIDES[self.guide][self.card[0]])
+            else:
+                self.screen = "guide"
         elif self.screen == "prep" and y < HEIGHT * 0.1:
             self.screen = "guide"
         elif hit == "商店":
@@ -301,6 +350,8 @@ class FakeGame:
     def drag(self, start, end, reason: str) -> None:
         if not self._input():
             return
+        if self.screen == "guide":
+            return  # 列表就三条，翻不动
         source, target = self._slot_at(*start), self._slot_at(*end)
         assert source and target
         if source[0] == "items":
@@ -335,6 +386,12 @@ class FakeGame:
         self.asked.append(reason)
         return self.answers.pop(0) if self.answers else "unavailable"
 
+    def ask_choice(self, reason: str, options: list[str], seconds: float) -> tuple[str, int, str, str]:
+        assert seconds > 0
+        self.asked.append(reason)
+        answer = self.answers.pop(0) if self.answers else "unavailable"
+        return ("continue", int(answer), "agent", "听我的") if answer.isdigit() else (answer, 0, "", "")
+
     def metric(self, key, label, value, unit="") -> None:
         self.metrics[key] = value
 
@@ -362,11 +419,73 @@ def test_plays_a_whole_game_through_the_screen() -> None:
     assert game.metrics["chess_games"] == 1 and game.metrics["chess_reached"] == f"3-{ASSUMED['nodes'][3]}"
 
 
-def test_applies_a_known_guide_from_the_game_and_follows_it() -> None:
-    game = FakeGame(_profile(), nodes=2)
+def test_reads_guides_from_the_game_and_follows_the_best_one(tmp_path: Path) -> None:
+    game, store = FakeGame(_profile(), nodes=2), GuideStore(tmp_path / "guides.json")
+    session = ChessSession(game.profile, game, game.see, Options(), store)
+    session.run()
+    # 热度最高的那套一个角色都不认识，不用它
+    assert game.applied in list(GUIDES)[1:] and session.planner.followed.title == game.applied
+    guide = store.find(game.applied)
+    assert guide is not None
+    expected = GUIDES[game.applied]
+    assert [unit["name"] for unit in guide["units"] if unit["area"] == "front"] == expected["front"]
+    assert [unit["name"] for unit in guide["units"] if unit["area"] == "back"] == expected["back"]
+    assert guide["roll_level"] == 7 and guide["likes"] in {12200, 17000}
+    assert game.applied in str(game.metrics["chess_guide"])
+
+    # 存下来了，下一局不用再点头像
+    again = FakeGame(_profile(), nodes=1)
+    session = ChessSession(again.profile, again, again.see, Options(), GuideStore(tmp_path / "guides.json"))
+    session.run()
+    assert again.guide == "【没见过的】谁都不认识" or not again.guide
+    assert session.planner.followed is not None
+    store.open("别的版本")
+    assert store.guides == []
+
+
+def test_too_many_unknown_units_means_another_guide() -> None:
+    game = FakeGame(_profile(), nodes=1)
+    game.misread = set(GUIDES["【1巡海游侠6击破】流萤主C"]["back"][:2])
     session = _session(game)
     session.run()
-    assert game.applied and session.planner.followed.title in game.applied
+    assert game.applied == "【7追击2小小巨人】K！O！"
+    guide = session._guides.store.find("【1巡海游侠6击破】流萤主C")
+    assert [unit["name"] for unit in guide["units"]].count(UNKNOWN_UNIT) == 2
+    assert next(unit for unit in guide["units"] if unit["name"] == "流萤")["carry"]
+
+
+def test_stored_lineups_are_used_only_when_no_guide_can_be_read() -> None:
+    game = FakeGame(_profile(), nodes=1)
+    game.misread = {name for guide in GUIDES.values() for names in guide.values() for name in names}
+    session = _session(game)
+    session.run()
+    assert session.planner.followed is not None and "存着" in str(game.metrics["chess_guide"])
+
+
+def test_an_applied_guide_is_kept_in_the_middle_of_a_game() -> None:
+    game = FakeGame(_profile(), nodes=1)
+    game.screen, game.sim.state.node, game.applied = "prep", 5, "【7追击2小小巨人】K！O！"
+    session = _session(game)
+    session.run()
+    assert session.planner.followed.title == game.applied and "中途不换" in str(game.metrics["chess_guide"])
+
+
+def test_reading_a_guide_survives_interruptions() -> None:
+    game = FakeGame(_profile(), nodes=1)
+    original, cards = game.click, 0
+
+    def click(x, y, reason):
+        nonlocal cards
+        if game.screen == "guide_detail" and not game.card:
+            cards += 1
+            if cards in {4, 9}:
+                game.interrupt_next = 1
+        original(x, y, reason)
+
+    game.click = click
+    session = _session(game)
+    session.run()
+    assert session.planner.followed.title == game.applied and game.asked == []
 
 
 def test_picks_up_in_the_middle_of_a_game() -> None:
@@ -542,7 +661,53 @@ def test_agent_can_choose_and_silence_falls_back_to_local_rules() -> None:
     game = FakeGame(_profile(), nodes=1)
     game.answers = ["timeout"]
     assert _session(game, choices="agent").run().games == 1
-    assert len(game.asked) == 1 and "6 金币" in game.asked[0]
+    assert len(game.asked) == 1 and "选项 2：获得 6 金币" in game.asked[0]
+    assert "没等到有效回答" in str(game.metrics["chess_choice_1"])
+
+
+def test_agent_answers_with_a_number_and_the_script_clicks() -> None:
+    game = FakeGame(_profile(), nodes=1)
+    game.answers = ["2"]
+    assert _session(game, choices="agent").run().games == 1
+    assert "6 金币" in str(game.metrics["chess_choice_1"]) and "agent：听我的" in str(game.metrics["chess_choice_1"])
+
+
+def test_hybrid_asks_only_when_local_rules_are_unsure() -> None:
+    sure = FakeGame(_profile(), nodes=1)
+    _session(sure, choices="hybrid").run()
+    assert sure.asked == [] and "本地规则" in str(sure.metrics["chess_choice_1"])
+    unsure = FakeGame(_profile(), nodes=1)
+    unsure.profile.strategy["choices"]["unsure_gap"] = 50
+    unsure.answers = ["2"]
+    _session(unsure).run()
+    assert len(unsure.asked) == 1 and "分数接近" in unsure.asked[0]
+
+
+def test_an_answer_is_dropped_when_the_options_changed_meanwhile() -> None:
+    game = FakeGame(_profile(), nodes=1)
+    write, changed = game._write, []
+
+    def ask_choice(reason, options, seconds):
+        changed.append(True)
+        return "continue", 1, "agent", "选一"
+
+    def rewrite(text, box):
+        write("换成了完全不同的效果" if changed and text.startswith("失去") else text, box)
+
+    game.ask_choice, game._write = ask_choice, rewrite
+    session = _session(game, choices="agent")
+    look = session._look()
+    with pytest.raises(LookAgain):
+        session._choose("environment", look)
+    assert game.actions == 0
+
+
+def test_what_counts_as_unsure() -> None:
+    profile = _profile()
+    state = GameState()
+    assert unsure_why(score_options(profile, state, ["获得 6 金币", "失去 10 点生命"]), 1.0) == ""
+    assert "分数接近" in unsure_why(score_options(profile, state, ["获得 6 金币", "获得 8 金币"]), 1.0)
+    assert "看不懂" in unsure_why(score_options(profile, state, ["获得 6 金币", "星河倒转"]), 1.0)
 
 
 def test_frozen_battle_turns_on_auto_battle_once_then_asks() -> None:
@@ -595,7 +760,7 @@ class FakeController:
 
 class FakeRunner:
     def __init__(self, workspace: Path) -> None:
-        self._profile_registry = SimpleNamespace(paths=SimpleNamespace(workspace_dir=workspace))
+        self._profile_registry = SimpleNamespace(paths=SimpleNamespace(var_dir=workspace, workspace_dir=workspace))
         self.controller = FakeController()
         self.depth = 0
         self.waited = 0.0

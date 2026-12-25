@@ -54,12 +54,13 @@
     {
       "name": "choices",
       "type": "text",
-      "description": "几选一由谁决定：auto 按本地规则，agent 每次先问 agent",
-      "default": "auto",
-      "choices": [
-        "auto",
-        "agent"
-      ]
+      "description": "投资、补给这类几选一由谁定；没人接手或等不到回答时都按内置规则选",
+      "default": "hybrid",
+      "choices": {
+        "hybrid": "拿不准才问助手",
+        "auto": "只用内置规则",
+        "agent": "每次都问助手"
+      }
     },
     {
       "name": "skip_if_full",

@@ -82,6 +82,14 @@ class Planner:
             self.target = self.followed = found
         return found
 
+    def adopt(self, item: dict[str, Any]) -> Target:
+        """照刚从游戏里读到的这套凑。"""
+
+        found = _parse_target({**item, "units": [unit for unit in item["units"] if unit.get("cost", 1)]})
+        self.targets = [found, *(target for target in self.targets if target.title != found.title)]
+        self.target = self.followed = found
+        return found
+
     def closest(self, state: GameState, titles: Iterable[str] | None = None) -> Target | None:
         """手上的角色最接近哪一套；一样接近时取排在前面的。"""
 

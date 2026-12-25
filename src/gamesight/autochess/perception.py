@@ -56,6 +56,16 @@ class UnitDetail:
     price: int | None
 
 
+@dataclass(frozen=True, slots=True)
+class GuideCard:
+    """攻略里点开头像弹出的卡片；info 为空表示名字、费用、羁绊没能互相对上。"""
+
+    text: str
+    score: float
+    info: UnitInfo | None
+    star: int | None
+
+
 class Uncalibrated(RuntimeError):
     """要用到的界面项还没在真机上核对过。"""
 
@@ -325,6 +335,76 @@ class Perception:
         info = self.resolve_unit(name, cost, bonds, position)
         amount = price if isinstance(price, int) else None
         return UnitDetail(info, self.profile.star_from_price(cost, amount) if amount is not None else None, amount)
+
+    # ---- 攻略里的角色卡片 ----
+
+    def read_card(self, frame: np.ndarray) -> GuideCard | None:
+        """卡片贴着头像弹出，左右位置不固定，靠「前台 / 后台」那行字定位；没有卡片返回 None。"""
+
+        layout = self.ui["guide_card"]
+        height, width = frame.shape[:2]
+        lines = [line for line in self.read_lines(frame, layout["band"]) if line.score >= float(self.ui["min_text_score"])]
+        top, bottom = (float(value) for value in layout["position_y"].split())
+        mark = None
+        for line in lines:
+            word = re.search(r"(前后台|前台|后台)$", line.text.strip())
+            if word and top * height <= line.box.y + line.box.height / 2 <= bottom * height:
+                mark = line, word.group()
+        if mark is None:
+            return None
+        line, word = mark
+        left = (line.box.x + line.box.width) / width - float(layout["position_right"]) - len(word) * float(layout["char_width"])
+
+        def part(key: str) -> Rect:
+            x, y, w, h = (float(value) for value in layout[key].split())
+            return Rect(round((left + x) * width), round(y * height), round(w * width), round(h * height))
+
+        def inside(key: str) -> list[TextLine]:
+            return [item for item in lines if _center_in(item.box, part(key))]
+
+        named = inside("name")
+        name = "".join(item.text for item in named).strip()
+        cost = self._cost(inside("cost"))
+        if cost is None:
+            area = part("cost")
+            cost = self._cost(self._read_tight(frame, f"{area.x} {area.y} {area.width} {area.height}"))
+        bonds = self.profile.known_bonds([word for item in inside("bonds") for word in re.split(r"[\s|]+", item.text)])
+        info = self.profile.find_unit(name, cost=cost or 0, bonds=bonds) if name else None
+        # 名字认对了，费用或羁绊至少还得有一样对得上，另一样不能明着矛盾
+        if info is not None and not (cost in {None, info.cost} and (set(bonds) & set(info.bonds) or (cost and not bonds))):
+            info = None
+        score = min((item.score for item in named), default=0.0)
+        return GuideCard(name, score, info, self._count_stars(frame, part("stars")))
+
+    @staticmethod
+    def _count_stars(frame: np.ndarray, box: Rect) -> int | None:
+        crop = frame[max(0, box.y) : box.y + box.height, max(0, box.x) : box.x + box.width, :3]
+        if not crop.size:
+            return None
+        import cv2
+
+        hsv = cv2.cvtColor(crop, cv2.COLOR_BGR2HSV)
+        gold = cv2.inRange(hsv, (12, 60, 190), (32, 255, 255))
+        _count, _labels, stats, _centers = cv2.connectedComponentsWithStats(gold)
+        found = sum(int(item[4]) >= 0.012 * box.width * box.height for item in stats[1:])
+        return found if 1 <= found <= 4 else None
+
+    def carry_mark(self, frame: np.ndarray, group: str, index: int) -> bool:
+        """主力的头像左上角有个黑底金色的圆标。"""
+
+        box = self.slot_box(group, index, (frame.shape[1], frame.shape[0]))
+        x, y, w, h = (float(value) for value in self.ui["guide_card"]["carry"].split())
+        crop = frame[
+            box.y + round(y * box.height) : box.y + round((y + h) * box.height),
+            box.x + round(x * box.width) : box.x + round((x + w) * box.width),
+            :3,
+        ]
+        import cv2
+
+        hsv = cv2.cvtColor(crop, cv2.COLOR_BGR2HSV)
+        gold = float((cv2.inRange(hsv, (14, 110, 170), (34, 255, 255)) > 0).mean())
+        dark = float((hsv[..., 2] < 60).mean())
+        return gold > 0.05 and dark > 0.2
 
     # ---- 几选一 ----
 

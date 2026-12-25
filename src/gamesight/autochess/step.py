@@ -10,6 +10,7 @@ from typing import Any
 
 import numpy as np
 
+from gamesight.autochess.guides import GuideStore
 from gamesight.autochess.perception import Look, Perception
 from gamesight.autochess.profile import load_profile, profile_dir
 from gamesight.autochess.session import ChessSession, ChessStuck, LookAgain, Options, Stopped
@@ -62,6 +63,11 @@ class RunnerDevice:
         if answer == "skip_script":
             raise SkipScriptException(reason)
         return answer
+
+    def ask_choice(self, reason: str, options: list[str], seconds: float) -> tuple[str, int, str, str]:
+        return self._runner.ask_choice(
+            reason, options, seconds=seconds, step="auto_chess", game=self._game, stop_event=self._stop
+        )
 
     @contextmanager
     def _input(self, reason: str) -> Iterator[Any]:
@@ -130,11 +136,11 @@ def _options(params: dict[str, str]) -> Options:
         max_minutes=number("max_minutes", 0),
         difficulty=int(number("difficulty", 0)),
         mode=params.get("mode", "").strip().lower(),
-        choices=params.get("choices", "").strip().lower() or "auto",
+        choices=params.get("choices", "").strip().lower() or "hybrid",
         skip_if_full=_flag(params, "skip_if_full", True),
     )
-    if options.choices not in {"auto", "agent"}:
-        raise ValueError("auto_chess 的 choices 只能是 auto 或 agent")
+    if options.choices not in {"hybrid", "auto", "agent"}:
+        raise ValueError("auto_chess 的 choices 只能是 hybrid、auto 或 agent")
     return options
 
 
@@ -150,10 +156,12 @@ def execute_auto_chess(
     if paths is None:
         from gamesight.storage import app_paths as paths
     options = _options(params)
-    profile = load_profile(profile_dir(Path(paths.workspace_dir), game_id, params.get("profile", "").strip()))
+    name = params.get("profile", "").strip()
+    profile = load_profile(profile_dir(Path(paths.workspace_dir), game_id, name))
+    guides = GuideStore(Path(paths.var_dir) / "autochess" / game_id / f"{name or 'default'}-guides.json")
     see = Perception(profile, lang=str(getattr(game, "ocr_lang", "") or ""), trial=_flag(params, "trial", False))
     device = RunnerDevice(runner, game, stop_event, runner._screen_rules(game), depth, max_depth)
-    session = ChessSession(profile, device, see, options)
+    session = ChessSession(profile, device, see, options, guides)
     log_service.info("SCRIPT", f"♟️ 开始自走棋：打 {options.runs} 局" + ("（试运行）" if see.trial else ""))
     try:
         summary = session.run()

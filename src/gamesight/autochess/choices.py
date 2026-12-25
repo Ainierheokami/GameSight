@@ -53,6 +53,18 @@ def score_options(profile: ChessProfile, state: GameState, options: list[str], t
     return sorted(result, key=lambda item: (-item.score, item.index))
 
 
+def unsure_why(ranked: list[Scored], gap: float) -> str:
+    """本地规则拿不准的原因；有把握时返回空。"""
+
+    if len(ranked) < 2:
+        return ""
+    if odd := [item for item in ranked if not item.reasons]:
+        return f"看不懂「{odd[0].text[:30]}」的效果"
+    if ranked[0].score - ranked[1].score < gap:
+        return f"前两个分数接近（{ranked[0].score:.1f} 和 {ranked[1].score:.1f}）"
+    return ""
+
+
 def pick_encounter(options: list[str]) -> int | None:
     """遭遇节点选难度最低的；读不出难度就不替用户选。"""
 

@@ -19,6 +19,7 @@ from gamesight.core.assist import (
     AssistDesk,
     AssistRequest,
     AssistSession,
+    picked_option,
 )
 from gamesight.core.logging_service import log_service
 from gamesight.core.run_reports import RunOptions, RunRecorder, new_run_id, run_reports
@@ -344,9 +345,32 @@ class RunSupportMixin:
                 log_service.warn("SCRIPT", f"这次运行已经求助 {run.assists} 次，到上限了，之后的失败按原来的失败策略处理。")
             return "unavailable"
         run.assists += 1
+        resolution = self._hold_for_answer(run, reason, step, game, stop_event, run.options.assist_timeout_seconds)[0]
+        if resolution in {"skip_script", "abort", "timeout"}:
+            run.declined += 1
+        return resolution
+
+    def ask_choice(
+        self, reason: str, options: list[str], *, seconds: float, step: str = "", game: Any | None = None, stop_event: Any = None
+    ) -> tuple[str, int, str, str]:
+        """请接手的 agent 或用户几选一，返回（结果, 选项编号, 谁选的, 说明）；编号从 1 开始，没选出来是 0。
+
+        不占求助次数，等的时间单独给。没开协助的运行没有人接手，直接返回 unavailable，不等。
+        """
+        run = self._active_run
+        if run is None or run.thread_id != threading.get_ident() or not run.options.assist:
+            return "unavailable", 0, "", ""
+        resolution, by, note = self._hold_for_answer(run, reason, step, game, stop_event, seconds, options)
+        picked = picked_option(note, len(options)) if resolution in {"retry", "continue"} else None
+        return resolution, picked or 0, by, note
+
+    def _hold_for_answer(
+        self, run: _ActiveRun, reason: str, step: str, game: Any | None, stop_event: Any, seconds: float, options: list[str] | None = None
+    ) -> tuple[str, str, str]:
+        """停住等处理，返回（处理结果, 谁处理的, 备注）。"""
         game = game or self._step_game
         evt = stop_event or self._stop_event
-        timeout = min(MAX_TIMEOUT_SECONDS, max(MIN_TIMEOUT_SECONDS, float(run.options.assist_timeout_seconds)))
+        timeout = min(MAX_TIMEOUT_SECONDS, max(MIN_TIMEOUT_SECONDS, float(seconds)))
 
         # 等人的时候不能一直按着键；处理完再按回去，后面的步骤才接得上
         with self._lock:
@@ -365,6 +389,7 @@ class RunSupportMixin:
             script_id=run.script_id,
             script_name=run.script_name,
             goal=self._script_goal(run.script_id),
+            options=list(options or ()),
         )
         self._look_for_assist(session, game)
         session.deadline = clock() + timeout
@@ -372,7 +397,10 @@ class RunSupportMixin:
         with self._lock:
             if self._current_status.is_running and not self._current_status.is_paused:
                 self._current_status.status = "needs_help"
-        log_service.warn("SCRIPT", f"🆘 卡在「{step or reason}」，等待协助（最多 {timeout:.0f} 秒）：{reason}")
+        if options:
+            log_service.info("SCRIPT", f"🙋 请人选一个（最多等 {timeout:.0f} 秒）：{reason}")
+        else:
+            log_service.warn("SCRIPT", f"🆘 卡在「{step or reason}」，等待协助（最多 {timeout:.0f} 秒）：{reason}")
         if self._overlay:
             self._overlay.write("等待协助处理")
 
@@ -391,9 +419,9 @@ class RunSupportMixin:
         with self._lock:
             if self._current_status.is_running and self._current_status.status == "needs_help":
                 self._current_status.status = "running"
-        if resolution in {"skip_script", "abort", "timeout"}:
-            run.declined += 1
-        if resolution != "stopped":
+        if options:
+            log_service.info("SCRIPT", f"🙋 收到回复：{note or resolution}" if by in {"agent", "user"} else "🙋 没有等到选择")
+        elif resolution != "stopped":
             who = {"agent": "agent", "user": "用户"}.get(by, "")
             result = {
                 "retry": "重试这一步",
@@ -405,7 +433,7 @@ class RunSupportMixin:
             log_service.info("SCRIPT", f"🆘 求助结束：{who}{result}" + (f"（{note}）" if note else ""))
         if resolution in {"retry", "continue"}:
             if not self._wait_if_paused(evt):
-                return "stopped"
+                return "stopped", by, note
             if held_keys or held_buttons:
                 controller = self._get_controller()
                 with self._open_input_session("tap", "恢复求助前按住的键"):
@@ -413,7 +441,7 @@ class RunSupportMixin:
                         self._track_key_down(scan_code, controller)
                     for button in held_buttons:
                         self._track_mouse_down(button, controller)
-        return resolution
+        return resolution, by, note
 
     # ---- 协助动作 ----
 

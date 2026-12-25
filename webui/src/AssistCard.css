@@ -111,3 +111,16 @@
   grid-template-columns: 1fr 1fr;
   gap: 8px;
 }
+.assist-question {
+  max-height: 220px;
+  overflow-y: auto;
+  white-space: pre-line;
+}
+.assist-options {
+  display: grid;
+  gap: 8px;
+}
+.assist-options button {
+  text-align: left;
+  white-space: normal;
+}

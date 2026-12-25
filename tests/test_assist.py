@@ -694,3 +694,56 @@ def test_click_by_number_uses_the_picture_the_caller_saw(play, monkeypatch) -> N
     shown["frame"] = _icon_frame((60, 60, 60))[::-1].copy()  # 换了画面，原来的编号不算数
     assert "已经变了" in play.runner.assist_act("run-1", asked["id"], "click", mark=2)["error"]
     assert play.pad.calls == []
+
+
+# ---- 请人几选一 ----
+
+
+@pytest.fixture
+def pick(play, monkeypatch):
+    before = play.runner._perform_step
+    play.picked = []
+
+    def perform(expr, *args, **kwargs):
+        if expr != "pick()":
+            return before(expr, *args, **kwargs)
+        play.picked.append(play.runner.ask_choice("选哪个", ["金币", "装备"], seconds=play.seconds, step="pick()"))
+        return True
+
+    monkeypatch.setattr(play.runner, "_perform_step", perform)
+    play.seconds = 20
+    return play
+
+
+def test_a_choice_is_answered_with_a_number_and_never_touches_the_screen(pick) -> None:
+    pick.start("pick()", assist_limit=0)  # 不占求助次数
+    asked = pick.wait_help()
+    assert asked["options"] == ["金币", "装备"]
+    with pytest.raises(assist_module.AssistError) as refused:
+        pick.runner.assist_act("run-1", asked["id"], "click", x=500, y=300)
+    assert refused.value.code == 409
+    for note in ("", "金币", "3 都要"):
+        with pytest.raises(assist_module.AssistError):
+            pick.runner.assist_finish(asked["id"], "continue", note=note, run_id="run-1")
+    pick.runner.assist_finish(asked["id"], "continue", note="2 缺装备", run_id="run-1")
+    report = pick.finish()
+    assert pick.picked == [("continue", 2, "agent", "2 缺装备")] and report["outcome"] == "succeeded"
+    assert not any(call[0] == "mouse_down" for call in pick.pad.calls)
+
+
+def test_nobody_to_ask_means_no_waiting(pick) -> None:
+    pick.start("pick()", assist=False)
+    report = pick.finish()
+    assert pick.picked == [("unavailable", 0, "", "")] and report["assists"] == []
+
+
+def test_an_unanswered_choice_times_out_and_later_failures_can_still_ask(pick) -> None:
+    pick.seconds = 0.1
+    pick.fail["b"] = (1, None)
+    pick.start("pick()", "do(b)")
+    asked = pick.wait_help()
+    if asked.get("options"):
+        asked = pick.wait_help(asked["id"])
+    pick.runner.assist_finish(asked["id"], "retry", run_id="run-1")
+    pick.finish()
+    assert pick.picked[0][:2] == ("timeout", 0) and pick.done == ["b"]

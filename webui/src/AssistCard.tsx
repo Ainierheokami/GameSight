@@ -16,6 +16,8 @@ export type AssistStatus = {
   screenshot_url?: string | null;
   /** 停在付费、抽卡这类画面时是画面名，助手不能在这里操作 */
   forbidden?: string | null;
+  /** 不是卡住，是请人几选一；选项从 1 编号 */
+  options?: string[] | null;
 };
 
 const failureText = (error: unknown): string => {
@@ -52,11 +54,13 @@ export default function AssistCard({
   const expired = left !== null && left <= 0;
   const shot = assist.screenshot_url || "";
 
-  const finish = async (resolution: Resolution) => {
+  const options = assist.options ?? [];
+
+  const finish = async (resolution: Resolution, text = note.trim()) => {
     setSending(resolution);
     setProblem("");
     try {
-      await sendJson(`/api/execution/assist/${encodeURIComponent(assist.id)}/finish`, "POST", { resolution, note: note.trim() });
+      await sendJson(`/api/execution/assist/${encodeURIComponent(assist.id)}/finish`, "POST", { resolution, note: text });
       setSent(true);
     } catch (error) {
       setProblem(failureText(error));
@@ -71,7 +75,7 @@ export default function AssistCard({
     <section className={`assist-card ${folded ? "folded" : ""}`} role="region" aria-label="脚本求助">
       <div className="assist-head">
         <div>
-          <strong>脚本卡住了，需要帮忙</strong>
+          <strong>{options.length ? "请选一个" : "脚本卡住了，需要帮忙"}</strong>
           <span>{[runName, assist.script_name].filter((name, i, all) => name && all.indexOf(name) === i).join(" › ")}</span>
         </div>
         {timer && <b className="assist-timer">{timer}</b>}
@@ -89,11 +93,15 @@ export default function AssistCard({
             <p className="assist-noshot">{shot ? "截图没载入出来" : "这次没有截图"}</p>
           )}
           <dl>
-            <dt>卡在</dt>
-            <dd>{assist.step || "没读到是哪一步"}</dd>
-            <dt>原因</dt>
-            <dd>{assist.reason || "没读到原因"}</dd>
-            {!!assist.seen_text?.length && (
+            {!options.length && (
+              <>
+                <dt>卡在</dt>
+                <dd>{assist.step || "没读到是哪一步"}</dd>
+              </>
+            )}
+            <dt>{options.length ? "情况" : "原因"}</dt>
+            <dd className={options.length ? "assist-question" : undefined}>{assist.reason || "没读到原因"}</dd>
+            {!options.length && !!assist.seen_text?.length && (
               <>
                 <dt>画面文字</dt>
                 <dd className="assist-seen">{assist.seen_text.slice(0, 12).join(" · ")}</dd>
@@ -102,6 +110,25 @@ export default function AssistCard({
           </dl>
           {sent ? (
             <p className="assist-sent" role="status">已经告诉脚本了，正在继续…</p>
+          ) : options.length ? (
+            <>
+              <p className="assist-tip">
+                {expired ? "等待时间到了，脚本会按自己的规则选。" : "点一个，脚本会替你在游戏里选。不选的话，时间到了它按自己的规则选。"}
+              </p>
+              <div className="assist-options">
+                {options.map((text, index) => (
+                  <button
+                    type="button"
+                    key={index}
+                    className="secondary"
+                    disabled={sending !== null || expired}
+                    onClick={() => void finish("continue", `${index + 1}`)}
+                  >
+                    {index + 1}. {text}
+                  </button>
+                ))}
+              </div>
+            </>
           ) : (
             <>
               <p className="assist-tip">

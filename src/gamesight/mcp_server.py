@@ -375,7 +375,7 @@ def _new_run_id(target_id: str) -> str:
 
 
 def _async_continuation(
-    state: str, run_id: str, *, terminal: bool, assist: bool = False, attention_id: str = ""
+    state: str, run_id: str, *, terminal: bool, assist: bool = False, attention_id: str = "", choice: bool = False
 ) -> dict[str, object]:
     """Build the async_continuation block for a run observation.
 
@@ -396,7 +396,7 @@ def _async_continuation(
         # 还没结束，但需要调用方现在就看一眼；同一个 id 是同一件事
         payload["attention"] = True
         payload["attention_id"] = attention_id
-        payload["attention_tools"] = ["assist_act", "assist_finish"]
+        payload["attention_tools"] = ["assist_finish"] if choice else ["assist_act", "assist_finish"]
     elif assist and not terminal:
         # 随时可能求助：调用方看到这个字段就别把查询间隔拉得太长。没开求助的运行不带它
         payload["attention"] = False
@@ -557,7 +557,7 @@ _STEP_REFERENCE: dict[str, object] = {
         },
         "auto_chess": {
             "params": "profile=（空=游戏的 autochess 目录）, runs=1（打几局）, max_rounds=（最多出战几次）, max_minutes=（最多多少分钟）, "
-            "mode=（ui.json 的 modes 里的一种，空=default_mode；影响职级的模式和不影响的在那里写明）, difficulty=（敌人难度上限，空=已解锁的最高难度；难度由职级定的模式不起作用）, choices=auto|agent, "
+            "mode=（ui.json 的 modes 里的一种，空=default_mode；影响职级的模式和不影响的在那里写明）, difficulty=（敌人难度上限，空=已解锁的最高难度；难度由职级定的模式不起作用）, choices=hybrid|auto|agent（几选一谁定：本地拿不准才问 / 只用本地规则 / 每次都问，空=hybrid；没开求助时都用本地规则）, "
             "skip_if_full=true, trial=false, on_failure=abort",
             "use": "自动打自走棋类玩法：认画面、读金币和角色、买卖升级站位、选投资、战斗中只看不动，从当前画面接着打。"
             "choices=agent 时每次几选一先求助。位置数据没在真机上校准过会直接停下说明缺哪些；"
@@ -2820,6 +2820,13 @@ _ASSIST_NEXT = (
 )
 
 
+_CHOICE_NEXT = (
+    "脚本没有卡住，是拿不准选哪个，请你定。按 assist.reason 里的阵容、金币和各选项的效果选一个，"
+    "只调用一次 assist_finish：resolution 写 continue，note 开头写选项编号，后面一句话说理由，比如「2 正好补上羁绊」。"
+    "不用点画面，脚本自己会点。过了 expires_at 没回，脚本就按本地规则选。之后接着用 get_run_result 等结果。"
+)
+
+
 def _needs_help(run_id: str, base: dict[str, object], status: ExecutionStatus) -> dict[str, object]:
     assist = _absolute_assist(status.assist)
     return {
@@ -2830,8 +2837,10 @@ def _needs_help(run_id: str, base: dict[str, object], status: ExecutionStatus) -
         "step_index": status.current_step_index,
         "elapsed_seconds": status.elapsed_seconds,
         "assist": assist,
-        "next": _ASSIST_NEXT,
-        "async_continuation": _async_continuation("needs_help", run_id, terminal=False, attention_id=str(assist.get("id", ""))),
+        "next": _CHOICE_NEXT if assist.get("options") else _ASSIST_NEXT,
+        "async_continuation": _async_continuation(
+            "needs_help", run_id, terminal=False, attention_id=str(assist.get("id", "")), choice=bool(assist.get("options"))
+        ),
     }
 
 
@@ -3728,6 +3737,7 @@ async def _mcp_assist_act(
         "求助处理完，告诉脚本接下来怎么办；不调用它脚本会一直等到超时。resolution："
         "retry 重做失败的那一步（画面已经弄好时用，最常用）；continue 这一步的目的已经达到，直接做下一步（要在截图上确认过，别用来掩盖没做成）；"
         "skip_script 跳过任务里的当前脚本，结果算没做成；abort 中断整个运行。note 写清你做了什么、看到什么，会写进运行报告。"
+        "assist 里带 options 时是请你几选一：resolution 写 continue，note 开头写选项编号（从 1 开始），再说一句理由。"
         "子脚本或循环里失败时，retry / continue 只针对里面失败的那一步，不会从头重来。之后接着用 get_run_result 等结果。"
     ),
 )

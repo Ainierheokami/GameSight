@@ -7,6 +7,7 @@
 
 from __future__ import annotations
 
+import re
 import threading
 import time
 import uuid
@@ -36,6 +37,15 @@ _RESOLUTION_TEXT = {
     "timeout": "没等到处理，已超时",
     "stopped": "运行已停止",
 }
+_HOW_TO_PICK = "用 assist_finish，resolution 写 continue，note 开头写选项编号，后面简单说理由，比如「2 正好补上羁绊」。"
+
+
+def picked_option(note: str, count: int) -> int | None:
+    """回复开头的选项编号（从 1 开始）；没写或超出范围返回 None。"""
+
+    found = re.match(r"\s*(?:我?选择?|选项|第)*\s*(\d{1,2})(?!\d)", note)
+    number = int(found.group(1)) if found else 0
+    return number if 1 <= number <= count else None
 
 
 class AssistError(RuntimeError):
@@ -78,6 +88,8 @@ class AssistSession:
     opened_at: float = field(default_factory=lambda: round(time.time(), 3))
     actions_left: int = MAX_ACTIONS
     request: AssistRequest | None = None
+    # 不是卡住，是请对方几选一：只收编号，不许动画面
+    options: list[str] = field(default_factory=list)
     resolution: str = ""
     by: str = ""
     note: str = ""
@@ -118,6 +130,7 @@ class AssistDesk:
                 "expires_at": round(time.time() + max(0.0, session.deadline - self._clock()), 1),
                 "actions_left": session.actions_left,
                 "forbidden": session.forbidden,
+                **({"options": list(session.options)} if session.options else {}),
                 "screenshot_url": (
                     f"/api/execution/assist/{session.id}/screenshot?v={session.screenshot_version}" if session.screenshot else None
                 ),
@@ -214,6 +227,8 @@ class AssistDesk:
             raise AssistError(422, f"action 只能是 {' / '.join(ACTIONS)}")
         with self._cond:
             session = self._require_locked(assist_id, run_id)
+            if session.options:
+                raise AssistError(409, f"这次只是请你选一个，不用动画面。{_HOW_TO_PICK}")
             if self._paused():
                 raise AssistError(409, "运行已被用户暂停，恢复后才能操作。")
             if session.request is not None:
@@ -243,6 +258,8 @@ class AssistDesk:
             raise AssistError(422, f"resolution 只能是 {' / '.join(RESOLUTIONS)}")
         with self._cond:
             session = self._require_locked(assist_id, run_id)
+            if session.options and resolution in {"retry", "continue"} and picked_option(note, len(session.options)) is None:
+                raise AssistError(422, f"没看到有效的编号。{_HOW_TO_PICK}")
             session.resolution, session.by, session.note = resolution, by, note
             # 还没真正发出的动作不再执行
             if session.request is not None and session.request.state in {"queued", "running"}:

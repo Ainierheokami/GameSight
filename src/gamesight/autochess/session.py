@@ -9,13 +9,16 @@ from __future__ import annotations
 from collections import Counter
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass, replace
+import difflib
 import re
+import time
 from typing import Any, Protocol
 
 import numpy as np
 
-from gamesight.autochess.choices import pick_encounter, score_options
+from gamesight.autochess.choices import pick_encounter, score_options, unsure_why
 from gamesight.autochess.engine import Planner
+from gamesight.autochess.guides import UNKNOWN_UNIT, GuideReader, GuideStore
 from gamesight.autochess.models import Action, GameState, Slot, Unit, UnitInfo, merge_units
 from gamesight.autochess.perception import Look, Perception, Uncalibrated
 from gamesight.autochess.profile import ChessProfile, clean_name
@@ -40,6 +43,8 @@ _MAX_VISITS = 4
 _MAX_FAILURES = 4
 _MAX_RELOOKS = 12
 _MAX_ORBS = 14
+_MAX_GUIDE_TRIES = 6  # 读攻略要点几十下，用户一动键鼠就得重来，多给几次
+_MAX_UNANSWERED = 2  # 连着这么多次没人回答，这次运行就不再问
 _MAX_DIFFICULTY_STEPS = 60
 _HOME = {"armory", "prep", "shop", "detail", "guide", "guide_detail", "partners", "shop_odds", "equip_track"}
 _STANDING = {"rank": "职级", "promotion_level": "晋升等级", "promotion": "周额外晋升点"}
@@ -71,6 +76,7 @@ class Device(Protocol):
     def key(self, name: str, reason: str) -> None: ...
     def steps(self, steps: Iterable[str]) -> None: ...
     def ask(self, reason: str) -> str: ...
+    def ask_choice(self, reason: str, options: list[str], seconds: float) -> tuple[str, int, str, str]: ...
     def metric(self, key: str, label: str, value: Any, unit: str = "") -> None: ...
     def wait(self, seconds: float) -> bool: ...
     def clock(self) -> float: ...
@@ -84,7 +90,7 @@ class Options:
     max_minutes: float = 0.0
     difficulty: int = 0  # 敌人难度最高多少；0 表示打已解锁的最高难度
     mode: str = ""  # ui.json 的 modes 里的一种；空就用它的 default_mode
-    choices: str = "auto"  # auto 本地规则；agent 先问 agent
+    choices: str = "hybrid"  # hybrid 本地拿不准才问；auto 只用本地规则；agent 每次都问
     skip_if_full: bool = True
 
 
@@ -107,7 +113,9 @@ class _Known:
 
 
 class ChessSession:
-    def __init__(self, profile: ChessProfile, device: Device, perception: Perception, options: Options) -> None:
+    def __init__(
+        self, profile: ChessProfile, device: Device, perception: Perception, options: Options, guides: GuideStore | None = None
+    ) -> None:
         self.profile = profile
         self.device = device
         self.see = perception
@@ -132,6 +140,11 @@ class ChessSession:
         self._failures = 0
         self._relooks = 0
         self._asked_choice = ""
+        self._answer: tuple[str, int, str, str] = ("unavailable", 0, "", "")
+        self._unanswered = self._choices_made = self._guide_tries = 0
+        self._last_choice: tuple[Any, ...] = ()
+        self._seen: GameState | None = None  # 最近一次读到的棋盘，几选一时拿来参考
+        self._guides = GuideReader(self, guides or GuideStore())
         self._guide_checked = self._equip_failed = False
         self._chose_difficulty = False
         self._fresh_node = True
@@ -220,6 +233,7 @@ class ChessSession:
         came_from = ""
         self._stage, self._last_hp, self._lost = None, None, False
         self._chose_difficulty = self._guide_checked = False
+        self._guide_tries, self._seen = 0, None
         self.planner.followed = None
         self._board.clear()
         while True:
@@ -229,7 +243,7 @@ class ChessSession:
             if screen != self._last_screen:
                 log_service.info("SCRIPT", f"♟️ 现在是：{rule.name if rule else '不认识的画面'}", {"seen_text": look.seen[:40]})
                 self._visits.clear()
-                self._last_screen = screen
+                self._last_screen, self._asked_choice = screen, ""
             if rule is None:
                 now = self.device.clock()
                 unknown_since = now if unknown_since is None else unknown_since
@@ -394,8 +408,8 @@ class ChessSession:
             self._collect_orbs(look.frame)
         state.last_fight_lost = self._lost
         self._sync_board(state)
+        self._seen = state
         if not self._guide_checked:
-            self._guide_checked = True
             self._follow_guide(state)
         opened = False
         for _ in range(3 * int(self.profile.strategy["max_actions_per_phase"])):
@@ -428,40 +442,37 @@ class ChessSession:
         self._help("这个备战阶段做了太多动作还没出战")
 
     def _follow_guide(self, state: GameState) -> None:
-        """在游戏自带的攻略里应用一套有数据的阵容；没有认识的就按手上的角色自己凑。"""
+        """从游戏自带的攻略里挑一套应用；攻略读不出来就用数据文件里存的几套，再没有就按手上的角色自己凑。"""
 
-        if not self.planner.targets or not self.see.item("points", "guide_book").get("calibrated"):
+        ready = self.see.item("points", "guide_book").get("calibrated")
+        if not ready or self._guide_tries >= _MAX_GUIDE_TRIES:
+            self._guide_checked = True
             return
+        self._guide_tries += 1
         self._click_point("guide_book", "看攻略")
-        for _ in range(3):
-            self._pause(float(self.timing["settle_seconds"]))
-            look = self._look()
-            if look.screen_id == "guide":
-                break
+        self._pause(float(self.timing["settle_seconds"]))
+        guide, why = self._guides.choose(state)
+        if guide is not None:
+            target = self.planner.adopt(guide)
+            unknown = sum(unit["name"] == UNKNOWN_UNIT for unit in guide["units"])
+            note = f"，{unknown} 个角色没认出来" if unknown else ""
         else:
-            raise LookAgain("攻略没有打开")
-        rows = {}
-        for target in self.planner.targets:
-            row = next((line for line in look.lines if clean_name(target.title) in clean_name(line.text)), None)
-            if row is not None:
-                rows[target.title] = row.box
-        height = look.size[1]
-
-        def below(text: str, title: Rect) -> Rect | None:
-            """标题所在那一条里的文字。"""
-            hits = find_in_lines(look.lines, text)
-            return next((hit.box for hit in hits if -0.02 * height < hit.box.y - title.y < 0.16 * height), None)
-
-        applied = next((title for title, box in rows.items() if below("应用中", box) or below("取消应用", box)), "")
-        wanted = self.planner.closest(state, rows)
-        if applied:
-            self.planner.follow(applied)
-        elif wanted is not None and (button := below("应用攻略", rows[wanted.title])) is not None:
-            self.device.click(button.x + button.width // 2, button.y + button.height // 2, f"应用攻略「{wanted.title}」")
-            self.planner.follow(wanted.title)
-        chosen = self.planner.followed
-        log_service.info("SCRIPT", f"♟️ 阵容：{chosen.title if chosen else '攻略里没有认识的，按手上的角色凑'}")
+            target, note = self._stored_guide(state), ""
+            why = "攻略读不出来，用存着的这套" if target else ""
+        self._guide_checked = True
+        text = f"{target.title}（{'、'.join(target.carries) or '主力没认出'} 主C；{why}{note}）" if target else "按手上的角色凑"
+        log_service.info("SCRIPT", f"♟️ 阵容：{text}")
+        self.device.metric("chess_guide", "照着打的攻略", text)
         raise LookAgain("看完攻略，回到棋盘")
+
+    def _stored_guide(self, state: GameState) -> Any:
+        """数据文件里存的阵容，列表里还找得到的才算。"""
+
+        known = [target.title for target in self.planner.targets if self._guides.find(target.title) is not None]
+        target = self.planner.closest(state, known)
+        if target is not None and self._guides.apply(target.title):
+            return self.planner.follow(target.title)
+        return None
 
     def _toggle_shop(self, look: Look, *, want_open: bool) -> Look:
         wanted, words = ("shop", "打开商店") if want_open else ("prep", "收起商店")
@@ -784,38 +795,90 @@ class ChessSession:
             if len(options) < 2:
                 raise ValueError(f"「{name}」只认出 {len(options)} 个选项")
         texts = [text for text, _box in options]
+        local, why, doubt, scores = self._local_choice(screen, texts)
+        picked, by, seconds = local, "本地规则", 0.0
         mark = clean_name("".join(texts))
-        if self.options.choices == "agent" and mark != self._asked_choice:
-            self._asked_choice = mark
-            listed = "；".join(f"{index + 1}. {text[:80]}" for index, text in enumerate(texts))
-            answer = self.device.ask(f"{name}：请选好并确认，再继续。选项：{listed}")
-            if answer == "stopped":
-                raise Stopped
-            if answer in {"abort", "skip_script"}:
-                raise ChessStuck(f"在「{name}」被要求停下", aborted=answer == "abort", expected=True)
-            if answer in {"retry", "continue"}:
-                return
-            log_service.info("SCRIPT", "♟️ 没有等到选择，按本地规则选。")
-            look = self._look()
-            if look.screen_id != screen:
-                return
-        if screen == "encounter":
-            picked = pick_encounter(texts)
-            if picked is None:
-                raise ValueError(f"看不出哪个遭遇难度最低：{'；'.join(texts)[:120]}")
-            why = "难度最低"
-        else:
-            state = GameState(bench=[item.unit for item in self._board.values()])
-            ranked = score_options(self.profile, state, texts, self.planner.followed or self.planner.closest(state))
-            picked, why = ranked[0].index, "、".join(ranked[0].reasons[:4]) or "没有更好的，选最左边的"
+        if self.options.choices == "agent" or (self.options.choices == "hybrid" and doubt):
+            if not _same_text(mark, self._asked_choice):  # 同一批选项只问一次，画面变动后接着用问来的答案
+                began = time.monotonic()
+                self._answer = self._ask_choice(name, texts, scores, doubt)
+                self._asked_choice, seconds = mark, time.monotonic() - began
+            answer, number, who, note = self._answer
+            if number:
+                # 等的这阵子画面可能变了：同一个编号还得是同一段文字
+                look = self._look()
+                fresh = self.see.read_options(look) if look.screen_id == screen else []
+                if len(fresh) != len(options) or not _same_text(fresh[number - 1][0], texts[number - 1]):
+                    raise LookAgain("等回答时选项变了")
+                options, picked, by, why = fresh, number - 1, {"user": "用户"}.get(who, who), note
+            elif answer != "unavailable":
+                why = f"问了没等到有效回答；{why}"
+                look = self._look()
+                if look.screen_id != screen:
+                    return
+        if picked is None:
+            raise ValueError(f"看不出哪个遭遇难度最低：{'；'.join(texts)[:120]}")
         text, box = options[picked]
-        log_service.info("SCRIPT", f"♟️ {name}：选「{text[:40]}」（{why}）", {"options": texts})
+        waited = f"，等了 {seconds:.0f} 秒" if seconds >= 1 else ""
+        log_service.info("SCRIPT", f"♟️ {name}：选「{text[:40]}」（{by}：{why}{waited}）", {"options": texts})
         self.device.click(box.x + box.width // 2, box.y + box.height // 2, f"选「{text[:20]}」")
         self._pause(float(self.timing["settle_seconds"]))
         after = self._look()
         if after.screen_id == screen and screen != "armory":
-            name = f"confirm_{screen}"
-            self._press(name if name in self.profile.ui["buttons"] else "confirm_choice", after, "确认选择")
+            button = f"confirm_{screen}"
+            self._press(button if button in self.profile.ui["buttons"] else "confirm_choice", after, "确认选择")
+        self._note_choice(name, text, by, f"{why}{waited}")
+
+    def _note_choice(self, name: str, text: str, by: str, why: str) -> None:
+        """每次选择都进报告；确认没生效、又选了一遍的不重复记。"""
+
+        entry = (self._stage, name, clean_name(text)[:20])
+        if entry != self._last_choice:
+            self._last_choice = entry
+            self._choices_made += 1
+        where = f"{self._stage[0]}-{self._stage[1]} 之后 " if self._stage else "开局 "
+        self.device.metric(f"chess_choice_{self._choices_made}", f"{where}{name}", f"{text[:60]}（{by}：{why[:160]}）")
+
+    def _local_choice(self, screen: str, texts: list[str]) -> tuple[int | None, str, str, str]:
+        """本地规则的选择：（第几个，理由，拿不准的原因，给 agent 看的打分）。"""
+
+        if screen == "encounter":
+            picked = pick_encounter(texts)
+            return picked, "难度最低", "" if picked is not None else "看不出哪个难度最低", ""
+        state = self._seen or GameState(bench=[item.unit for item in self._board.values()])
+        ranked = score_options(self.profile, state, texts, self.planner.followed or self.planner.closest(state))
+        if not ranked:
+            raise ValueError("选项的文字都是空的")
+        scores = "\n".join(
+            f"{item.index + 1}：{item.score:.1f} 分（{'、'.join(item.reasons[:4]) or '没有对得上的规则'}）"
+            for item in sorted(ranked, key=lambda item: item.index)
+        )
+        why = "、".join(ranked[0].reasons[:4]) or "没有更好的，选最左边的"
+        return ranked[0].index, why, unsure_why(ranked, float(self.profile.strategy["choices"]["unsure_gap"])), scores
+
+    def _ask_choice(self, name: str, texts: list[str], scores: str, doubt: str) -> tuple[str, int, str, str]:
+        if self._unanswered >= _MAX_UNANSWERED:
+            return "unavailable", 0, "", ""
+        state, target = self._seen, self.planner.followed
+        lines = [f"{name}，请选一个。" + (f"本地规则拿不准：{doubt}。" if doubt else "")]
+        lines += [f"选项 {index + 1}：{text}" for index, text in enumerate(texts)]
+        if scores:
+            lines.append(f"本地打分（仅供参考）：\n{scores}")
+        if state is not None:
+            lines.append(f"现在 {state.plane}-{state.node}，小队生命 {state.hp}，金币 {state.gold}，等级 {state.level}。")
+            for area, label in _AREA_NAMES.items():
+                units = [f"{unit.name}{unit.star}星" for unit in state.area(area) if unit]
+                lines.append(f"{label}：{'、'.join(units) or '空'}")
+        if target is not None:
+            wanted = "、".join(f"{unit}{'（主C）' if unit in target.carries else ''}" for unit in target.areas)
+            lines.append(f"照着打的攻略：{target.title}，要凑 {wanted}")
+        reply = answer, number, _who, _note = self.device.ask_choice("\n".join(lines), texts, float(self.timing["ask_seconds"]))
+        if answer == "stopped":
+            raise Stopped
+        if answer in {"abort", "skip_script"}:
+            raise ChessStuck(f"在「{name}」被要求停下", aborted=answer == "abort", expected=True)
+        self._unanswered = 0 if number else self._unanswered + (answer != "unavailable")
+        return reply
 
     def _pick_partners(self, look: Look) -> None:
         """羁绊凑够人数时弹出来，让从场上选几个角色：先选攻略主力，再选投入最多的。"""
@@ -980,6 +1043,13 @@ class ChessSession:
             look = self._look()
         if look.screen_id in {"result", "reward"}:
             self._help("结算画面没能退出来")
+
+
+def _same_text(left: str, right: str) -> bool:
+    """同一段文字两次认出来会差一两个字。"""
+
+    a, b = clean_name(left), clean_name(right)
+    return bool(a) and difflib.SequenceMatcher(None, a, b).ratio() >= 0.85
 
 
 def _slot_name(slot: Slot) -> str:
