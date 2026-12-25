@@ -1936,3 +1936,43 @@ def test_red_numbers_are_read_by_their_colour(monkeypatch) -> None:
     monkeypatch.setattr(see, "_read_tight", read)
     monkeypatch.setattr(see, "read_lines", lambda *_a: [])
     assert see.read_region(frame, "team").value == (7, 7) and len(seen) == 4
+
+
+def test_the_result_page_is_given_time_to_show_its_button() -> None:
+    """评价和职级的动画放完，「下一步」才出来；早几秒没看到不用叫人。"""
+
+    game = FakeGame(_profile())
+    game.screen = "result"
+    write, seen = game._write, []
+
+    def late(text, *args, **kwargs):
+        if text == "下一步" and game.screen == "result":
+            seen.append(text)
+            if len(seen) <= 4:
+                return None
+        return write(text, *args, **kwargs)
+
+    game._write = late
+    session = _session(game)
+    asked = []
+    session._help = asked.append
+    session._finish_game(session._look())
+    assert asked == [] and len(seen) > 4 and game.screen != "result"
+
+
+def test_the_report_uses_the_health_and_rank_shown_at_the_very_end() -> None:
+    """最后一战扣的生命、刚升的职级只在结算页上；报告不能停在战前的数。"""
+
+    game = FakeGame(_profile())
+    game.screen = "result"
+    session = _session(game)
+    session.summary.hp = 56
+    session._standing["rank"] = ["A6 投资大师1"]
+    look = session._look()
+    for text, box in (("小队生命值 31", "0.45 0.262 0.10 0.025"), ("职级晋升+1", "0.35 0.68 0.08 0.03"), ("投资大师2", "0.58 0.68 0.06 0.03")):
+        game._write(text, box)
+    look.lines = list(game.lines)
+    session._note_standing(look)
+    session._report()
+    assert game.metrics["chess_hp"] == 31 and game.metrics["chess_rank"] == "A6 投资大师1 → 投资大师2"
+    assert game.metrics["chess_promoted"] == "投资大师2"

@@ -1841,9 +1841,15 @@ class ChessSession:
         for _ in range(6):  # 结算可能有好几页
             try:
                 if look.screen_id in {"result", "result_sum"}:
+                    self._note_standing(look)
                     self._note_gains(look)
                     if not self._press("finish", look, "离开结算"):
-                        self._press_blank(look)
+                        # 评价和职级先放一段动画，「下一步」最后才出来
+                        self._until(lambda image: self._can_leave_result(self.see.look(image)), 8.0)
+                        look = self._look()
+                        self._note_standing(look)
+                        if not self._press("finish", look, "离开结算"):
+                            self._press_blank(look)
                 elif look.screen_id == "reward":
                     self._press_blank(look)
                 elif look.screen_id:
@@ -1856,6 +1862,25 @@ class ChessSession:
             look = self._look()
         if look.screen_id in {"result", "result_sum", "reward"}:
             self._help("结算画面没能退出来")
+
+    def _result_lines(self, look: Look, region: str) -> list[Any]:
+        return self.see.lines_in(look, region) if region in self.see.ui["regions"] else []
+
+    def _note_standing(self, look: Look) -> None:
+        """结算第一页：打完剩多少生命、现在是什么职级。最后一战扣的生命和刚升的职级只有这里看得到。"""
+
+        if look.screen_id != "result":
+            return
+        left = re.search(r"\d+", " ".join(line.text for line in self._result_lines(look, "result_hp")))
+        if left:
+            self.summary.hp = int(left.group())
+        rank = "".join(line.text for line in self._result_lines(look, "result_standing"))
+        if rank and any(re.search(r"职级晋升\s*\+\s*[1-9]", line.text) for line in look.lines):
+            self._standing.setdefault("rank", []).append(rank)
+            self.device.metric("chess_promoted", "职级提升到", rank)
+
+    def _can_leave_result(self, look: Look) -> bool:
+        return self.see.find_button(look, "finish") is not None or bool(find_in_lines(look.lines, _BLANK_TEXT))
 
     def _note_gains(self, look: Look) -> None:
         """结算页左边一栏：打的是哪种模式和难度，拿了多少积分、晋升点。"""
