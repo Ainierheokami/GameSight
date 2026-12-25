@@ -133,6 +133,11 @@ class Perception:
                 return reading
         return self._interpret(entry, self._read_tight(frame, entry["box"]))
 
+    def lines_in(self, look: Look, name: str) -> list[TextLine]:
+        area = parse_region(self.item("regions", name)["box"], look.size)
+        good = float(self.ui["min_text_score"])
+        return [line for line in look.lines if line.score >= good and _center_in(line.box, area)]
+
     def _interpret(self, entry: dict[str, Any], lines: list[TextLine]) -> Reading:
         text = " ".join(line.text for line in lines).strip()
         if not text:

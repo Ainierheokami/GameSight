@@ -160,6 +160,12 @@ class Planner:
             return self.target.areas.get(unit.name) or unit.info.position
         return unit.info.position
 
+    def _front_need(self, size: int) -> int:
+        """上这么多人时前台至少站几个。"""
+
+        steps = self.settings.get("front_by_capacity", {})
+        return max((int(count) for least, count in steps.items() if size >= int(least)), default=1)
+
     def _place(self, chosen: list[tuple[Slot, Unit]], front_size: int, back_size: int) -> Lineup:
         """把选好的人分到前后台，并给整套阵容打分。"""
 
@@ -185,6 +191,12 @@ class Planner:
                 back.append(item)
             elif len(front) < front_size:
                 front.append(item)
+        # 前台太薄扛不住：不够时把两边都能站的挪上来，再不够就算缺口，让选人时偏向能站前台的
+        need = min(self._front_need(len(chosen)), front_size)
+        movable = [item for item in reversed(back) if item[1].info.position in {BOTH, ""}]
+        for item in movable[: max(0, need - len(front))]:
+            back.remove(item)
+            front.append(item)
         if not front and back:
             front.append(back.pop())
         score = 0.0
@@ -192,6 +204,7 @@ class Planner:
             score += self.power(item[1]) * (float(table["back_in_front"]) if item[1].info.position == BACK else 1.0)
         for item in back:
             score += self.power(item[1]) * (float(table["front_in_back"]) if item[1].info.position == FRONT else 1.0)
+        score -= float(table["missing_front"]) * max(0, need - len(front))
         placed = [unit for _slot, unit in front + back]
         score += self.bond_score(placed)
         sustain = set(self.settings["sustain_bonds"])
@@ -244,6 +257,8 @@ class Planner:
         limit = int(self.settings["danger_reserve"]) if self.in_danger(state) else int(
             self.settings["reserve_by_plane"].get(str(state.plane), step * self.profile.interest_cap)
         )  # fmt: skip
+        if state.last_node_of_plane:  # 首领战前舍得花，输了比少拿利息亏
+            limit = min(limit, int(self.settings["boss_reserve"]))
         return min(limit, state.gold // step * step)
 
     def wanted_level(self, state: GameState) -> int:
@@ -306,6 +321,12 @@ class Planner:
         if state.level >= self.profile.max_level or state.gold - self.reserve(state) < cost or self.is_final(state):
             return None
         rich = state.gold - cost >= int(self.settings["rich_gold"])
+        missing = max(0, (state.exp_need or 0) - state.exp)
+        if missing:
+            total = -(-missing // self.profile.exp_gain) * cost  # 升到下一级还要花多少
+            left = state.gold - total
+            # 首领战前升得上去才升；平时只差一次、又不伤利息就顺手升了
+            rich = rich or (left >= self.reserve(state) if state.last_node_of_plane else total == cost and left >= 20)
         if state.level < self.wanted_level(state) or rich:
             return Action("buy_exp", reason=f"升级到 {state.level + 1} 级，多上一个人")
         return None
@@ -317,7 +338,7 @@ class Planner:
             return None
         if state.free_refresh > 0:
             return Action("refresh", reason="有免费刷新")
-        cost, urgent = self.profile.refresh_cost, self.in_danger(state) or self.is_final(state)
+        cost, urgent = self.profile.refresh_cost, self.in_danger(state) or state.last_node_of_plane
         spendable = state.gold - self.reserve(state)
         roll_level = min(self.target.roll_level if self.target else 9, 7) or int(self.settings["refresh_from_level"])
         if not urgent and state.level < roll_level:

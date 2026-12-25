@@ -14,6 +14,7 @@ from gamesight.autochess.perception import Look, Perception
 from gamesight.autochess.profile import load_profile, profile_dir
 from gamesight.autochess.session import ChessSession, ChessStuck, LookAgain, Options, Stopped
 from gamesight.core.logging_service import log_service
+from gamesight.core.managed import NotManagedError
 from gamesight.input.quiet import InputAbandoned, InputCancelled, InputInterrupted, InputWaitTimeout
 from gamesight.vision.screens import forbidden_screen
 
@@ -72,6 +73,8 @@ class RunnerDevice:
                     raise LookAgain("等用户停手期间画面可能变了")
                 yield self._runner._get_controller()
         except (InputInterrupted, InputAbandoned) as error:
+            raise LookAgain(str(error)) from error
+        except NotManagedError as error:  # 别的窗口正好挡在上面，没有点下去
             raise LookAgain(str(error)) from error
         except InputCancelled as error:
             raise Stopped from error

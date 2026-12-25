@@ -34,13 +34,14 @@ ESSENTIAL = {
     "buttons": ("fight", "open_shop", "close_shop", "refresh", "buy_exp", "sell"),
     "points": ("board_blank",),
 }  # fmt: skip
-_CHOICES = {"environment", "strategy", "supply", "protagonist", "escapade"}
+_CHOICES = {"armory", "environment", "strategy", "supply", "protagonist", "escapade"}
 _BLANK_TEXT = "点击空白处|点击任意位置"
 _MAX_VISITS = 4
 _MAX_FAILURES = 4
 _MAX_RELOOKS = 12
 _MAX_ORBS = 14
 _MAX_DIFFICULTY_STEPS = 60
+_HOME = {"armory", "prep", "shop", "detail", "guide", "guide_detail", "partners", "shop_odds", "equip_track"}
 _STANDING = {"rank": "职级", "promotion_level": "晋升等级", "promotion": "周额外晋升点"}
 _AREA_NAMES = {"front": "前台", "back": "后台", "bench": "备战席"}
 
@@ -133,6 +134,7 @@ class ChessSession:
         self._asked_choice = ""
         self._guide_checked = self._equip_failed = False
         self._chose_difficulty = False
+        self._fresh_node = True
 
     # ---- 入口 ----
 
@@ -239,6 +241,7 @@ class ChessSession:
                 self._pause(1.5)
                 continue
             unknown_since, came_from = None, screen
+            self._fresh_node = self._fresh_node or screen not in _HOME
             if rule.kind == "stop":
                 raise ChessStuck(f"停在「{rule.name}」：{rule.reason or '需要人来处理'}", expected=True)
             try:
@@ -275,6 +278,8 @@ class ChessSession:
             self._prepare(look)
         elif screen == "encounter" or screen in _CHOICES:
             self._choose(screen, look)
+        elif screen == "partners":
+            self._pick_partners(look)
         elif screen in {"guide", "guide_detail"}:
             self._click_point("guide_back", "离开攻略")
         elif screen == "boss_preview":
@@ -342,16 +347,16 @@ class ChessSession:
         return self.see.slot_center(slot.area, slot.index, (frame.shape[1], frame.shape[0]))
 
     def _number(self, name: str, frame: np.ndarray, *, needed: bool = True) -> Any:
-        """读一个数；读不清就换一帧再读，三次都不行：必须有的求助，可有可无的返回 None。"""
+        """读一个数；读不清就换一帧再读，几次都不行：必须有的求助，可有可无的返回 None。"""
 
         if not needed and not self.see.item("regions", name).get("calibrated"):
             return None
         self.see.require("regions", name)
         reading = self.see.read_region(frame, name)
-        for _ in range(2):
+        for _ in range(5):  # 数字变化时有滚动和闪光
             if reading.value is not None or not needed:
                 return reading.value
-            self._pause(0.4)
+            self._pause(0.5)
             reading = self.see.read_region(self.device.frame(), name)
         if reading.value is None:
             screen = self._look().screen_id
@@ -366,6 +371,12 @@ class ChessSession:
     # ---- 备战 ----
 
     def _prepare(self, look: Look) -> None:
+        if self._fresh_node:  # 刚进节点时商店、补给会自己弹出来，等它弹完再动手，免得点到别的按钮
+            self._pause(float(self.timing["new_node_seconds"]))
+            self._fresh_node = False
+            look = self._look()
+            if look.screen_id not in {"prep", "shop"}:
+                raise LookAgain("进节点时弹出了别的画面")
         if look.screen_id == "shop":
             look = self._toggle_shop(look, want_open=False)
         state = self._read_state(look.frame)
@@ -422,9 +433,12 @@ class ChessSession:
         if not self.planner.targets or not self.see.item("points", "guide_book").get("calibrated"):
             return
         self._click_point("guide_book", "看攻略")
-        self._pause(float(self.timing["settle_seconds"]))
-        look = self._look()
-        if look.screen_id != "guide":
+        for _ in range(3):
+            self._pause(float(self.timing["settle_seconds"]))
+            look = self._look()
+            if look.screen_id == "guide":
+                break
+        else:
             raise LookAgain("攻略没有打开")
         rows = {}
         for target in self.planner.targets:
@@ -529,6 +543,8 @@ class ChessSession:
         self.device.click(*self._slot_point(slot, self.device.frame()), reason)
         shown = self._until(lambda image: self.see.read_region(image, "detail_cost").value is not None)
         if shown is None:
+            if self._look().screen_id not in {"prep", "detail"}:
+                raise LookAgain("点开后弹出了别的画面")
             raise ValueError(f"点开{_slot_name(slot)}后没看到角色详情")
         for _ in range(3):  # 面板展开时字还没出全
             try:
@@ -539,6 +555,8 @@ class ChessSession:
                 pass
             self._pause(0.4)
             shown = self.device.frame()
+        if self._look().screen_id != "detail":  # 备战席上也会放武装箱，点开是选装备
+            raise LookAgain("点开的不是角色")
         return self.see.read_detail(shown)
 
     def _inspect(self, slot: Slot) -> Unit:
@@ -671,6 +689,8 @@ class ChessSession:
             self._board.pop(slot, None)
             if unit is not None:
                 self._board[slot] = _Known(self.see.signature(after, slot.area, slot.index), unit)
+        if self._number("team", after, needed=False) is None and self._look().screen_id != "prep":
+            raise LookAgain("上阵后弹出了别的画面")  # 羁绊凑够人数时会让选角色
         return True
 
     def _do_equip(self, action: Action, state: GameState) -> bool:
@@ -699,10 +719,13 @@ class ChessSession:
     def _fight(self, state: GameState) -> None:
         if not state.units("front"):
             raise ValueError("前台一个人都没有，没有出战")
+        look = self._look()
+        if self._press("protagonist", look, "首领战前先选主角"):
+            return
         limit = self.options.max_rounds
         if limit and self.summary.fights >= limit:
             raise ChessStuck(f"到了这次设的出战次数上限 {limit} 次，对局留在备战画面，再启动会接着打", limit=True)
-        if not self._press("fight", self._look(), "出战"):
+        if not self._press("fight", look, "出战"):
             raise ValueError("没找到出战按钮")
         for seconds in (1.5, 2.0):
             self._pause(seconds)
@@ -790,9 +813,31 @@ class ChessSession:
         self.device.click(box.x + box.width // 2, box.y + box.height // 2, f"选「{text[:20]}」")
         self._pause(float(self.timing["settle_seconds"]))
         after = self._look()
-        if after.screen_id == screen:
+        if after.screen_id == screen and screen != "armory":
             name = f"confirm_{screen}"
             self._press(name if name in self.profile.ui["buttons"] else "confirm_choice", after, "确认选择")
+
+    def _pick_partners(self, look: Look) -> None:
+        """羁绊凑够人数时弹出来，让从场上选几个角色：先选攻略主力，再选投入最多的。"""
+
+        count = self._number("partners_hint", look.frame)
+        lines = self.see.lines_in(look, "partners")
+        worth = {item.unit.name: item.unit.info.cost * item.unit.star for item in self._board.values()}
+        target = self.planner.target or self.planner.followed
+        carries = target.carries if target else frozenset()
+        found = []
+        for line in lines:
+            info = self.profile.find_unit(line.text)
+            name = info.name if info else line.text
+            found.append((name in carries, worth.get(name, 0), line))
+        if len(found) < count:
+            raise ValueError(f"要选 {count} 个角色，只认出 {len(found)} 个")
+        for _carry, _worth, line in sorted(found, key=lambda item: item[:2], reverse=True)[:count]:
+            box = line.box
+            self.device.click(box.x + box.width // 2, box.y + box.height // 2, f"选「{line.text}」")
+            self._pause(0.5)
+        if not self._press("confirm_partners", self._look(), "确认选择"):
+            raise ValueError("没找到「确认选择」")
 
     # ---- 局外 ----
 
