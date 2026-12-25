@@ -726,10 +726,18 @@ def test_a_choice_is_answered_with_a_number_and_never_touches_the_screen(pick) -
         with pytest.raises(assist_module.AssistError) as refused:
             pick.runner.assist_finish(asked["id"], "continue", note=note, run_id="run-1", choice=choice)
         assert refused.value.code == 422
-    pick.runner.assist_finish(asked["id"], "continue", note="缺装备", run_id="run-1", choice=2)
+    pick.runner.assist_finish(asked["id"], "choice", note="缺装备", run_id="run-1", choice=2)  # 编号对了就行
     report = pick.finish()
     assert pick.picked == [("continue", 2, "agent", "缺装备")] and report["outcome"] == "succeeded"
     assert not any(call[0] == "mouse_down" for call in pick.pad.calls)
+
+
+def test_abort_is_still_abort_with_a_number(pick) -> None:
+    pick.start("pick()")
+    asked = pick.wait_help()
+    pick.runner.assist_finish(asked["id"], "abort", run_id="run-1", choice=2)
+    pick.finish()
+    assert pick.picked[0][:2] == ("abort", 0)
 
 
 def test_the_number_may_also_lead_the_note(pick) -> None:

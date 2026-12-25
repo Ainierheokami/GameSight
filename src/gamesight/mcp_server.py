@@ -3746,7 +3746,7 @@ async def _mcp_assist_act(
 async def _mcp_assist_finish(
     run_id: str,
     assist_id: str,
-    resolution: Annotated[str, Field(description="retry | continue | skip_script | abort")],
+    resolution: Annotated[str, Field(description="retry | continue | skip_script | abort；填了 choice 时可以不写")] = "",
     note: str = "",
     choice: Annotated[int, Field(description="只在 assist 带 options（请你几选一）时填：选第几个，从 1 开始")] = 0,
 ) -> dict[str, object]:

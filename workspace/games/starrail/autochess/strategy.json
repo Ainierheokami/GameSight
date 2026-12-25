@@ -90,13 +90,14 @@
   "pair_progress": 0.45,
   "bench_keep": 7,
   "choices": {
-    "note": "按文字打分。先看能不能多给钱、经验、刷新和角色，再看和现有羁绊合不合；会扣血、失去东西的减分。",
+    "note": "按文字打分。先看能不能多给钱、经验、刷新和角色，再看和现有羁绊合不合；会失去东西的减分；扣血按占现有生命的比例乘 hp_loss 减分，会扣光的不选。",
     "bond_base": 0.4,
     "bond_per_member": 0.7,
     "held_unit": 1.0,
     "new_unit": 0.2,
     "lineup_unit": 2.0,
     "unsure_gap": 1.0,
+    "hp_loss": 12.0,
     "keywords": [
       {"pattern": "金币", "score": 2.0, "why": "给金币"},
       {"pattern": "利息", "score": 1.5, "why": "利息更多"},

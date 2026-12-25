@@ -263,10 +263,12 @@ class AssistDesk:
     def finish(
         self, assist_id: str, resolution: str, *, note: str = "", by: str = "agent", run_id: str = "", choice: int = 0
     ) -> dict[str, Any]:
-        if resolution not in RESOLUTIONS:
-            raise AssistError(422, f"resolution 只能是 {' / '.join(RESOLUTIONS)}")
         with self._cond:
             session = self._require_locked(assist_id, run_id)
+            if session.options and choice and resolution not in {"abort", "skip_script"}:
+                resolution = "continue"  # 编号都给了，别的写错了不用退回去重来
+            if resolution not in RESOLUTIONS:
+                raise AssistError(422, f"resolution 只能是 {' / '.join(RESOLUTIONS)}")
             if session.options and resolution in {"retry", "continue"}:
                 session.choice = _picked_option(choice, note, len(session.options))
             session.resolution, session.by, session.note = resolution, by, note

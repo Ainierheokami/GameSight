@@ -13,7 +13,7 @@ import numpy as np
 import pytest
 
 from gamesight.autochess import calibrate
-from gamesight.autochess.choices import score_options, unsure_why
+from gamesight.autochess.choices import hp_loss, score_options, unsure_why
 from gamesight.autochess.guides import UNKNOWN_UNIT, GuideStore
 from gamesight.autochess.models import Action, GameState, Slot, Unit
 from gamesight.autochess.perception import Perception
@@ -709,10 +709,10 @@ def test_an_answer_is_dropped_when_the_options_changed_meanwhile() -> None:
 
     def ask_choice(reason, options, seconds):
         changed.append(True)
-        return "continue", 1, "agent", "选一"
+        return "continue", 3, "agent", "选三"
 
     def rewrite(text, box):
-        write("换成了完全不同的效果" if changed and text.startswith("失去") else text, box)
+        write("换成了完全不同的效果" if changed and text == "随机装备" else text, box)
 
     game.ask_choice, game._write = ask_choice, rewrite
     session = _session(game, choices="agent")
@@ -722,10 +722,44 @@ def test_an_answer_is_dropped_when_the_options_changed_meanwhile() -> None:
     assert game.actions == 0
 
 
+@pytest.mark.parametrize(("text", "hp", "loss"), [
+    ("失去 25 点生命，获得 30 金币", 22, 25), ("小队生命值降低10%", 55, 6), ("获得 6 金币", 22, 0),
+    ("使敌人失去 30 点生命", 22, 0), ("恢复 10 点生命值", 22, 0), ("每次战败多扣除生命", 22, None), ("失去 10% 生命", None, None),
+])  # fmt: skip
+def test_hp_cost_is_read_from_the_option(text, hp, loss) -> None:
+    assert hp_loss(text, hp) == loss
+
+
+def test_low_hp_makes_losing_hp_costlier_and_deadly_ones_impossible() -> None:
+    profile, texts = _profile(), ["失去 25 点生命，获得 30 金币", "随机装备"]
+
+    def score(hp):
+        return {item.index: item.score for item in score_options(profile, GameState(), texts, hp=hp)}
+
+    assert score(100)[0] > score(40)[0] > score(30)[0]
+    assert set(score(22)) == set(score(25)) == set(score(None)) == {1}
+
+
+def test_a_deadly_answer_from_the_agent_is_not_followed() -> None:
+    game = FakeGame(_profile(), nodes=1)
+    game.answers = ["1"]  # 开局还没读到生命，扣生命的当成危险
+    _session(game, choices="agent").run()
+    assert "6 金币" in str(game.metrics["chess_choice_1"]) and "没听" in str(game.metrics["chess_choice_1"])
+
+
+def test_all_options_deadly_means_asking_for_help() -> None:
+    game = FakeGame(_profile(), nodes=1)
+    write = game._write
+    game._write = lambda text, box: write("失去 200 点生命" if text in {"获得 6 金币", "随机装备"} else text, box)
+    with pytest.raises(ChessStuck):
+        _session(game).run()
+    assert game.actions == 0 and "扣光生命" in game.asked[-1]
+
+
 def test_what_counts_as_unsure() -> None:
     profile = _profile()
     state = GameState()
-    assert unsure_why(score_options(profile, state, ["获得 6 金币", "失去 10 点生命"]), 1.0) == ""
+    assert unsure_why(score_options(profile, state, ["获得 6 金币", "失去 10 点生命"], hp=100), 1.0) == ""
     assert "分数接近" in unsure_why(score_options(profile, state, ["获得 6 金币", "获得 8 金币"]), 1.0)
     assert "看不懂" in unsure_why(score_options(profile, state, ["获得 6 金币", "星河倒转"]), 1.0)
 

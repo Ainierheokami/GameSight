@@ -16,7 +16,7 @@ from typing import Any, Protocol
 
 import numpy as np
 
-from gamesight.autochess.choices import pick_encounter, score_options, unsure_why
+from gamesight.autochess.choices import is_deadly, pick_encounter, score_options, unsure_why
 from gamesight.autochess.engine import Planner
 from gamesight.autochess.guides import UNKNOWN_UNIT, GuideReader, GuideStore
 from gamesight.autochess.models import Action, GameState, Slot, Unit, UnitInfo, merge_units
@@ -147,6 +147,7 @@ class ChessSession:
         self._board: dict[Slot, _Known] = {}
         self._stage: tuple[int, int] | None = None
         self._last_hp: int | None = None
+        self._hp: int | None = None  # 刚读到的生命；一出战就作废
         self._lost = False
         self._watch: _Watch | None = None
         self._visits: Counter[str] = Counter()
@@ -245,7 +246,7 @@ class ChessSession:
 
         unknown_since: float | None = None
         came_from, waiting = "", 0.0
-        self._stage, self._last_hp, self._lost = None, None, False
+        self._stage, self._last_hp, self._hp, self._lost = None, None, None, False
         self._chose_difficulty = self._guide_checked = False
         self._guide_tries, self._seen = 0, None
         self.planner.followed = None
@@ -536,7 +537,7 @@ class ChessSession:
         if self.see.item("slots", "items").get("calibrated") and not self._equip_failed:
             count = self.see.slot_count("items")  # 从上往下连着排，遇到空的就到头了
             state.spare_items = next((i for i in range(count) if not self.see.occupied(frame, "items", i)), count)
-        self.summary.hp = hp
+        self.summary.hp = self._hp = hp
         return state
 
     def _read_exp(self, state: GameState, frame: np.ndarray) -> None:
@@ -780,6 +781,7 @@ class ChessSession:
             self._pause(seconds)
             if self._look().screen_id not in {"prep", "shop"}:
                 self.summary.fights += 1
+                self._hp = None
                 return
         # 没点上，主循环会再来；次数由反复处理的上限管着
 
@@ -838,16 +840,23 @@ class ChessSession:
             if len(options) < 2:
                 raise ValueError(f"「{name}」只认出 {len(options)} 个选项")
         texts = [text for text, _box in options]
-        local, why, doubt, scores = self._local_choice(screen, texts)
+        hp = self._hp_now(look)
+        choice = self._local_choice(screen, texts, hp)
+        if choice is None:
+            self._help(f"「{name}」每个选项都可能扣光生命（现在 {hp if hp is not None else '没读到'}）：{'；'.join(texts)[:200]}")
+            return
+        local, why, doubt, scores = choice
         picked, by, seconds = local, "本地规则", 0.0
         mark = clean_name("".join(texts))
         if self.options.choices == "agent" or (self.options.choices == "hybrid" and doubt):
             if not _same_text(mark, self._asked_choice):  # 同一批选项只问一次，画面变动后接着用问来的答案
                 began = time.monotonic()
-                self._answer = self._ask_choice(name, texts, scores, doubt)
+                self._answer = self._ask_choice(name, texts, scores, doubt, hp)
                 self._asked_choice, seconds = mark, time.monotonic() - began
             answer, number, who, note = self._answer
-            if number:
+            if number and is_deadly(texts[number - 1], hp):
+                why = f"{who}选了第 {number} 个，会扣光生命，没听；{why}"
+            elif number:
                 # 等的这阵子画面可能变了：同一个编号还得是同一段文字
                 look = self._look()
                 fresh = self.see.read_options(look) if look.screen_id == screen else []
@@ -880,8 +889,14 @@ class ChessSession:
         where = f"{self._stage[0]}-{self._stage[1]} 之后 " if self._stage else "开局 "
         self.device.metric(f"chess_choice_{self._choices_made}", f"{where}{name}", f"{text[:60]}（{by}：{why[:160]}）")
 
-    def _local_choice(self, screen: str, texts: list[str]) -> tuple[int, str, str, str]:
-        """本地规则的选择：（第几个，理由，拿不准的原因，给 agent 看的打分）。"""
+    def _hp_now(self, look: Look) -> int | None:
+        """小队现在的生命。画面上有就看画面；没有就用最近读到的，中间打过一场的不算数。"""
+
+        value = self.see.read_region(look.frame, "hp").value
+        return value if isinstance(value, int) else self._hp
+
+    def _local_choice(self, screen: str, texts: list[str], hp: int | None) -> tuple[int, str, str, str] | None:
+        """本地规则的选择：（第几个，理由，拿不准的原因，给 agent 看的打分）；每个都可能输掉整局时返回 None。"""
 
         if screen == "encounter":
             picked = pick_encounter(texts)
@@ -889,17 +904,20 @@ class ChessSession:
                 return 0, "难度读不出来，选最左边的（一般左边最低）", "看不出哪个难度最低", ""
             return picked, "难度最低", "", ""
         state = self._seen or GameState(bench=[item.unit for item in self._board.values()])
-        ranked = score_options(self.profile, state, texts, self.planner.followed or self.planner.closest(state))
+        ranked = score_options(self.profile, state, texts, self.planner.followed or self.planner.closest(state), hp)
         if not ranked:
-            raise ValueError("选项的文字都是空的")
+            return None
         scores = "\n".join(
             f"{item.index + 1}：{item.score:.1f} 分（{'、'.join(item.reasons[:4]) or '没有对得上的规则'}）"
             for item in sorted(ranked, key=lambda item: item.index)
         )
+        for index, text in enumerate(texts):
+            if is_deadly(text, hp):
+                scores += f"\n{index + 1}：不能选，会扣光生命或说不准扣多少"
         why = "、".join(ranked[0].reasons[:4]) or "没有更好的，选最左边的"
         return ranked[0].index, why, unsure_why(ranked, float(self.profile.strategy["choices"]["unsure_gap"])), scores
 
-    def _ask_choice(self, name: str, texts: list[str], scores: str, doubt: str) -> tuple[str, int, str, str]:
+    def _ask_choice(self, name: str, texts: list[str], scores: str, doubt: str, hp: int | None) -> tuple[str, int, str, str]:
         if self._unanswered >= _MAX_UNANSWERED:
             return "unavailable", 0, "", ""
         state, target = self._seen, self.planner.followed
@@ -908,7 +926,7 @@ class ChessSession:
         if scores:
             lines.append(f"本地打分（仅供参考）：\n{scores}")
         if state is not None:
-            lines.append(f"现在 {state.plane}-{state.node}，小队生命 {state.hp}，金币 {state.gold}，等级 {state.level}。")
+            lines.append(f"现在 {state.plane}-{state.node}，小队生命 {hp if hp is not None else '没读到'}，金币 {state.gold}，等级 {state.level}。")
             for area, label in _AREA_NAMES.items():
                 units = [f"{unit.name}{unit.star}星" for unit in state.area(area) if unit]
                 lines.append(f"{label}：{'、'.join(units) or '空'}")

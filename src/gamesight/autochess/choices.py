@@ -4,11 +4,13 @@ from __future__ import annotations
 
 from collections import Counter
 from dataclasses import dataclass, field
+import math
 import re
 from typing import Any
 
 from gamesight.autochess.models import GameState
 from gamesight.autochess.profile import ChessProfile, clean_name
+from gamesight.vision.ocr import normalize_text
 
 
 @dataclass(slots=True)
@@ -19,8 +21,41 @@ class Scored:
     reasons: list[str] = field(default_factory=list)
 
 
-def score_options(profile: ChessProfile, state: GameState, options: list[str], target: Any = None) -> list[Scored]:
-    """从高到低排好；分数相同时靠左的在前。空选项不会被选。target 是正在凑的攻略阵容。"""
+_LOSE = "失去|扣除|扣|减少|降低|损失|消耗|流失|下降"
+_HP_LOSS = (
+    re.compile(rf"(?:{_LOSE})[^\d，。；]{{0,8}}(\d+)\s*(%?)[^\d，。；]{{0,4}}(?:生命|血量)"),
+    re.compile(rf"(?:生命|血量)[^\d，。；]{{0,6}}(?:{_LOSE}|-|－|−)[^\d，。；]{{0,4}}(\d+)\s*(%?)"),
+)
+_HP_LOSS_WORDS = re.compile(rf"(?:{_LOSE})[^，。；]{{0,10}}(?:生命|血量)|(?:生命|血量)[^，。；]{{0,6}}(?:{_LOSE})")
+_ENEMY = re.compile(r"[^，。；]{0,12}(?:敌人|敌方|敌军|怪物)[^，。；]{0,16}")
+
+
+def hp_loss(text: str, hp: int | None) -> int | None:
+    """选了会扣小队多少生命；不扣是 0，看得出会扣但说不准扣多少是 None。"""
+
+    plain = _ENEMY.sub("", normalize_text(text))  # 扣敌人生命的不算
+    amounts = [match.groups() for pattern in _HP_LOSS for match in pattern.finditer(plain)]
+    if not amounts:
+        return None if _HP_LOSS_WORDS.search(plain) else 0
+    if any(percent for _amount, percent in amounts) and hp is None:
+        return None
+    return max(math.ceil((hp or 0) * int(amount) / 100) if percent else int(amount) for amount, percent in amounts)
+
+
+def is_deadly(text: str, hp: int | None) -> bool:
+    """选了会输掉整局，或者没法确定不会。"""
+
+    loss = hp_loss(text, hp)
+    return loss is None or (loss > 0 and (hp is None or loss >= hp))
+
+
+def score_options(
+    profile: ChessProfile, state: GameState, options: list[str], target: Any = None, hp: int | None = None
+) -> list[Scored]:
+    """从高到低排好；分数相同时靠左的在前。空选项和会扣光生命的不会被选。
+
+    target 是正在凑的攻略阵容；hp 是现在的小队生命，不知道就留空，会扣生命的都当成危险的。
+    """
 
     rules = profile.strategy["choices"]
     held: Counter[str] = Counter()
@@ -30,13 +65,16 @@ def score_options(profile: ChessProfile, state: GameState, options: list[str], t
     result = []
     for index, text in enumerate(options):
         plain = clean_name(re.sub(r"(刷新|剩余)次数\D{0,2}\d*", "", text))
-        if not plain:
+        if not plain or is_deadly(text, hp):
             continue
         item = Scored(index, text)
         for rule in rules["keywords"]:
             if re.search(rule["pattern"], plain):
                 item.score += float(rule["score"])
                 item.reasons.append(rule.get("why") or rule["pattern"])
+        if hp and (loss := hp_loss(text, hp)):
+            item.score -= float(rules["hp_loss"]) * loss / hp
+            item.reasons.append(f"扣 {loss} 生命，现在 {hp}")
         for bond in profile.bonds:
             if clean_name(bond) in plain:
                 gain = float(rules["bond_base"]) + float(rules["bond_per_member"]) * held[bond]

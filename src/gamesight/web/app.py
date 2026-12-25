@@ -1477,7 +1477,7 @@ class AssistActRequest(BaseModel):
 
 
 class AssistFinishRequest(BaseModel):
-    resolution: str
+    resolution: str = ""
     note: str = ""
     run_id: str = ""
     by: Literal["user", "agent"] = "user"

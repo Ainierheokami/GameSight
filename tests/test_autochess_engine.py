@@ -136,7 +136,7 @@ def test_options_prefer_held_bonds_and_avoid_costs(profile) -> None:
     state = GameState()
     state.bench[0] = Unit(held)
     options = ["失去 20 点小队生命，此后无法刷新", f"获得一名{held.bonds[0]}角色", ""]
-    ranked = score_options(profile, state, options)
+    ranked = score_options(profile, state, options, hp=100)
     assert ranked[0].index == 1 and ranked[-1].index == 0 and len(ranked) == 2
 
 
