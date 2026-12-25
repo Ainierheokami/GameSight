@@ -405,6 +405,15 @@ def test_ambiguous_text_needs_a_position(play) -> None:
     assert ("move_to", 150, 160) in play.pad.calls
 
 
+def test_a_line_that_is_exactly_the_text_wins_over_one_that_mentions_it(play) -> None:
+    play.texts = ["请谨慎选择", "选择"]
+    play.fail["b"] = (1, None)
+    play.start("do(b)")
+    asked = play.wait_help()
+    done = play.runner.assist_act("run-1", asked["id"], "click_text", text="选择")
+    assert done["ok"] and done["detail"].startswith("「选择」")
+
+
 def test_stop_in_the_middle_of_a_drag_releases_the_mouse(play) -> None:
     play.fail["b"] = (1, None)
     play.start("do(b)")

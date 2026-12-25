@@ -707,6 +707,9 @@ class RunSupportMixin:
             near = (float(params["x"]), float(params["y"]))
             hits.sort(key=lambda hit: (hit.center[0] - near[0]) ** 2 + (hit.center[1] - near[1]) ** 2)
         elif len(hits) > 1:
+            whole = [hit for hit in hits if hit.line.text.strip() == text]
+            if len(whole) == 1:  # 整行就是这几个字的是按钮，其余是说明里提到的
+                return (*whole[0].center, whole[0].line.text)
             places = "、".join(f"「{hit.line.text}」({hit.center[0]}, {hit.center[1]})" for hit in hits[:6])
             raise RuntimeError(f"画面上有 {len(hits)} 处「{text}」：{places}。再给一个 x、y，点离它最近的那处。")
         return (*hits[0].center, hits[0].line.text)
