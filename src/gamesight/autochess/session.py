@@ -55,7 +55,7 @@ _MAX_WAIT_SECONDS = 300  # 载入这类要等的画面最多等多久
 _HOME = {"armory", "chimera", "prep", "shop", "detail", "guide", "guide_detail", "partners", "shop_odds", "equip_track", "bond_shop", "bond_shop_card", "bond_tip"}
 _STANDING = {"rank": "职级", "promotion_level": "晋升等级", "promotion": "周额外晋升点"}
 _OUTSIDE = {"lobby", "modes", "difficulty"}
-_NOT_A_SIGN = {"result", "result_sum", "reward", "loading", "network", "season", "mode_rules", "leave", *_OUTSIDE}  # 看到这些不能说明在打一局
+_NOT_A_SIGN = {"rank_up", "result", "result_sum", "reward", "loading", "network", "season", "mode_rules", "leave", *_OUTSIDE}  # 看到这些不能说明在打一局
 _MAX_BREAKS = 3  # 一局里最多接回几次
 _LEFT_LOOKS = 3  # 连着几眼都在局外才算断开
 _AREA_NAMES = {"front": "前台", "back": "后台", "bench": "备战席"}
@@ -185,6 +185,7 @@ class ChessSession:
         self._stage: tuple[int, int] | None = None
         self._last_hp: int | None = None
         self._hp: int | None = None  # 刚读到的生命；一出战就作废
+        self._promoted = ""
         self._just_fought = False  # 打完了、还没回到备战：节点和金币还是打之前的
         self._lost = False
         self._watch: _Watch | None = None
@@ -513,6 +514,14 @@ class ChessSession:
                 raise ValueError("战斗结束页里没找到继续的按钮")
         elif screen == "detail":
             self._close_detail()
+        elif screen == "rank_up":
+            names = [line.text for line in look.lines if not re.search(r"职级提升|下一步|UID", line.text)]
+            if names and self._promoted != names[0]:
+                self._promoted = names[0]
+                log_service.info("SCRIPT", f"♟️ 职级提升：{names[0]}")
+                self.device.metric("chess_promoted", "职级提升到", names[0])
+            if not self._press("rank_up_next", look, "看完职级提升，下一步"):
+                raise ValueError("职级提升里没找到「下一步」")
         elif screen in {"result", "result_sum"}:
             self._finish_game(look)
             return True
@@ -1622,6 +1631,8 @@ class ChessSession:
             self.summary.wins += won
             self.summary.losses += lost
         outcome = "结束了，没看清胜负" if won == lost else "通关了" if won else "没有通关"
+        if self._promoted:  # 首领没打死、撑到最后也算打完，照样晋升
+            outcome, self._promoted = f"打完了，职级升到 {self._promoted}", ""
         log_service.info("SCRIPT", f"♟️ {'上' if leftover else '这'}一局{outcome}")
         if grade := next((line.text.strip() for line in look.lines if re.fullmatch(r"S{1,3}|[A-D]", line.text.strip())), ""):
             self.device.metric("chess_grade", "对局评价", grade)

@@ -136,6 +136,10 @@ class FakeGame:
             self._write("投资环境", "0.40 0.02 0.20 0.06")
             for index, text in enumerate(("失去 10 点生命", "获得 6 金币", "随机装备")):
                 self._write(text, f"{0.15 + 0.3 * index} 0.40 0.10 0.10")
+        elif self.screen == "rank_up":
+            self._write("职级提升", "0.45 0.16 0.10 0.04")
+            self._write("投资大师1", "0.46 0.70 0.08 0.03")
+            self._write("下一步", "0.48 0.86 0.04 0.03")
         elif self.screen == "result":
             self._write("挑战成功", "0.43 0.19 0.14 0.06")
             self._write("对局评价", "0.47 0.33 0.06 0.03")
@@ -1318,6 +1322,21 @@ def test_items_go_to_someone_else_when_the_first_choice_is_full() -> None:
     assert game.sim.state.spare_items == 0 and dressed and not game.full & set(dressed)
     game, dressed, _tries = dress(useless=1)  # 第一件谁都穿不上，后面的照样给
     assert game.sim.state.spare_items < 3 and dressed
+
+
+def test_a_promotion_is_reported_and_passed() -> None:
+    """首领没打死但撑到了最后：先弹职级提升，再是写着「挑战结束」的结算。"""
+
+    game = FakeGame(_profile())
+    game.screen = "rank_up"
+    session = _session(game)
+    pressed, metrics = [], {}
+    session._press = lambda key, *_a: pressed.append(key) or True
+    game.metric = lambda key, _label, value: metrics.__setitem__(key, value)
+    look = session._look()
+    assert look.screen_id == "rank_up"
+    assert session._handle("rank_up", look) is None
+    assert pressed == ["rank_up_next"] and metrics == {"chess_promoted": "投资大师1"} and session._promoted == "投资大师1"
 
 
 def test_chimeras_are_remembered_with_the_match(tmp_path) -> None:
