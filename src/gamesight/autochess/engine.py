@@ -371,9 +371,13 @@ class Planner:
             for slot, unit in state.slots("bench")
             if slot not in needed and not self._phase.blocked[Action("sell", source=slot).key()]
         ]
-        if not spare:
+        singles = [item for item in spare if item[2].star < 2]
+        if not singles:  # 合成过的只在没有别的可卖、阵容里也不要它时才卖
+            wanted = self.target.areas if self.target else {}
+            singles = [item for item in spare if item[2].name not in wanted]
+        if not singles:
             return None
-        value, index, unit = min(spare, key=lambda item: item[:2])
+        value, index, unit = min(singles, key=lambda item: item[:2])
         if value >= below:
             return None
         return Action("sell", source=Slot("bench", index), reason=f"卖掉用不上的 {unit.name}")

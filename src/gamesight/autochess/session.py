@@ -93,7 +93,7 @@ class Options:
     mode: str = ""  # ui.json 的 modes 里的一种；空就用它的 default_mode
     choices: str = "hybrid"  # hybrid 本地拿不准才问；auto 只用本地规则；agent 每次都问
     ask_seconds: float = 240.0  # 请人选时最多等多久；本地模型和游戏抢显卡，一轮就要一两分钟
-    skip_if_full: bool = True
+    skip_if_full: bool | None = None  # None：只管不影响职级的模式，影响职级的积分满了也接着打
 
 
 @dataclass(slots=True)
@@ -393,7 +393,13 @@ class ChessSession:
         self.device.click(round(x * width), round(y * height), reason)
 
     def _close_detail(self) -> None:
-        self._click_point("board_blank", "关掉角色详情")
+        """关掉详情并等它真的消失：面板没关时，备战席最后一格正压在它的按钮上。"""
+
+        for _ in range(3):
+            self._click_point("board_blank", "关掉角色详情")
+            if self._until(lambda image: self.see.read_region(image, "detail_cost").value is None, 2.0) is not None:
+                return
+        raise LookAgain("角色详情没关掉")
 
     def _slot_point(self, slot: Slot, frame: np.ndarray) -> tuple[int, int]:
         self.see.require("slots", slot.area)
@@ -1071,7 +1077,10 @@ class ChessSession:
             points = self._number("points", look.frame)
             if isinstance(points, tuple) and len(points) == 2:
                 self.summary.points = points[0]
-                if self.options.skip_if_full and points[0] >= points[1]:
+                skip = self.options.skip_if_full
+                if skip is None:
+                    skip = not self._mode_entry().get("ranked")
+                if skip and points[0] >= points[1]:
                     self.summary.note = f"本周期积分已满（{points[0]}/{points[1]}），不用再打"
                     log_service.info("SCRIPT", f"♟️ {self.summary.note}")
                     return True

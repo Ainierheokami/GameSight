@@ -680,7 +680,7 @@ def test_shipped_task_declares_both_modes_and_checks_values() -> None:
 def test_full_points_end_the_run_before_starting() -> None:
     game = FakeGame(_profile())
     game.screen, game.points = "lobby", "18000/18000"
-    summary = _session(game).run()
+    summary = _session(game, mode="overclock").run()
     assert summary.games == 0 and "已满" in summary.note and game.actions == 0
 
 
@@ -1076,3 +1076,29 @@ def test_calibration_reads_marks_and_only_accepts_what_was_read(tmp_path: Path) 
     assert saved["regions.gold"]["box"] == "0.1 0.2 0.3 0.4" and not saved["regions.gold"]["calibrated"]
     assert saved["slots.bench"]["centers"][1] == "0.5 0.6"
     assert calibrate.main([str(folder), "--set", "regions.gold=2 0 0 0"]) == 2
+
+
+def test_full_points_only_stop_the_mode_that_does_not_rank() -> None:
+    def full(**options):
+        game = FakeGame(_profile(), nodes=1)
+        game.screen, game.points = "lobby", "18000/18000"
+        return _session(game, **options).run()
+
+    assert full(mode="standard").games == 1
+    assert full(mode="overclock").games == 0
+    assert full(mode="standard", skip_if_full=True).games == 0
+
+
+def test_a_detail_panel_that_stays_open_is_closed_again() -> None:
+    game, original, dropped = FakeGame(_profile(), nodes=2), None, []
+    original = game.click
+
+    def click(x, y, reason):
+        if reason == "关掉角色详情" and len(dropped) < 3 and (not dropped or dropped[-1] != game.now):
+            dropped.append(game.now)
+            if len(dropped) % 2:
+                return
+        original(x, y, reason)
+
+    game.click = click
+    assert _session(game).run().games == 1 and dropped and game.asked == []
