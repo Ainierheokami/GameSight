@@ -16,7 +16,7 @@ from typing import Any, Protocol
 
 import numpy as np
 
-from gamesight.autochess.choices import is_deadly, pick_encounter, score_options, unsure_why
+from gamesight.autochess.choices import fits_aura, is_deadly, pick_encounter, score_options, unsure_why
 from gamesight.autochess.engine import Planner
 from gamesight.autochess.guides import UNKNOWN_UNIT, GuideReader, GuideStore
 from gamesight.autochess.models import Action, GameState, Slot, Unit, UnitInfo, merge_units
@@ -876,7 +876,41 @@ class ChessSession:
 
     # ---- 几选一 ----
 
+    def _aura_unit(self, text: str) -> tuple[Slot, Unit] | None:
+        """主角光环给谁：用得上的人里，主 C 优先，再看战力和身上的装备。"""
+
+        state = self._seen
+        units = [(slot, unit) for area in ("front", "back") for slot, unit in state.slots(area)] if state else []
+        target = self.planner.followed or self.planner.target
+        carries = target.carries if target else frozenset()
+        fits = [item for item in units if fits_aura(text, item[1], item[0].area)]
+        return max(fits, key=lambda item: (item[1].name in carries, self.planner.power(item[1]) * (2 + item[1].items)), default=None)
+
+    def _place_protagonist(self, text: str) -> None:
+        """光环选好后，把角色拖到中间的空位。"""
+
+        chosen = self._aura_unit(text) or self._aura_unit("")
+        if chosen is None:
+            raise ValueError("场上没有可以当主角的角色")
+        slot, unit = chosen
+        frame = self.device.frame()
+        size = (frame.shape[1], frame.shape[0])
+        start = self.see.slot_center(f"protagonist_{slot.area}", slot.index, size)
+        self.see.require("points", "protagonist_spot")
+        spot = (float(value) for value in self.see.item("points", "protagonist_spot")["at"].split())
+        end = tuple(round(value * side) for value, side in zip(spot, size, strict=True))
+        self.device.drag(start, end, f"让 {unit.name} 当主角")
+        self._until(lambda image: not self.see.read_region(image, "protagonist_hint").text, 2.0)
+        if self.see.read_region(self.device.frame(), "protagonist_hint").text:
+            raise LookAgain("主角没放上去")
+        log_service.info("SCRIPT", f"♟️ 主角是 {unit.name}")
+        self.device.metric(f"chess_protagonist_{self._choices_made + 1}", "主角", unit.name)
+
     def _choose(self, screen: str, look: Look) -> None:
+        if screen == "protagonist" and self._seen is None:  # 从这里开始的，还不知道场上有谁
+            if not self._press("back_to_prep", look, "先回去看看场上有谁"):
+                raise ValueError("没找到「返回备战界面」")
+            return
         name = look.screen.name if look.screen else screen
         options = self.see.read_options(look)
         if len(options) < 2:
@@ -921,6 +955,8 @@ class ChessSession:
         log_service.info("SCRIPT", f"♟️ {name}：选「{text[:40]}」（{by}：{why}{waited}）", {"options": texts})
         self.device.click(box.x + box.width // 2, box.y + box.height // 2, f"选「{text[:20]}」")
         self._pause(float(self.timing["settle_seconds"]))
+        if screen == "protagonist":
+            self._place_protagonist(text)
         after = self._look()
         if after.screen_id == screen and screen != "armory":
             button = f"confirm_{screen}"
@@ -955,6 +991,12 @@ class ChessSession:
         ranked = score_options(self.profile, state, texts, self.planner.followed or self.planner.closest(state), hp)
         if not ranked:
             return None
+        if screen == "protagonist":
+            for item in ranked:
+                found = self._aura_unit(item.text)
+                item.score += self.planner.power(found[1]) if found else -5.0
+                item.reasons.append(f"给 {found[1].name}" if found else "场上没人用得上")
+            ranked.sort(key=lambda item: (-item.score, item.index))
         scores = "\n".join(
             f"{item.index + 1}：{item.score:.1f} 分（{'、'.join(item.reasons[:4]) or '没有对得上的规则'}）"
             for item in sorted(ranked, key=lambda item: item.index)
