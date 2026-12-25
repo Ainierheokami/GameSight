@@ -179,6 +179,7 @@ class ChessSession:
         # 备战做到一半被打断时的局面：回来对得上就接着做，不用收起商店从头读一遍
         self._halfway: GameState | None = None
         self._protagonist = ""  # 刚放上去当主角的人
+        self._partial = False  # 场上的人是选主角途中临时看的：星数可能不准，没看备战席
         self._stage: tuple[int, int] | None = None
         self._last_hp: int | None = None
         self._hp: int | None = None  # 刚读到的生命；一出战就作废
@@ -644,7 +645,7 @@ class ChessSession:
             self._open_bond_shop(look.frame)
         state.last_fight_lost = self._lost
         self._sync_board(state)
-        self._seen = state
+        self._seen, self._partial = state, False
         self._remember()
         if not self._guide_checked:
             self._follow_guide(state)
@@ -830,10 +831,13 @@ class ChessSession:
     def _survey_fielded(self, frame: np.ndarray) -> None:
         """选主角途中看看场上有谁。这时商店和经验锁着、点角色弹出的是小卡片，没法按平常的备战来读。"""
 
+        if self._recall_fielded(frame):
+            return
         state = GameState(level=0)
-        for name, field_name in (("hp", "hp"), ("gold", "gold"), ("level", "level")):
+        for name in ("hp", "gold", "level"):
             if isinstance(value := self.see.read_region(frame, name).value, int):
-                setattr(state, field_name, value)
+                setattr(state, name, value)
+        self._partial = True
         if isinstance(value := self.see.read_region(frame, "stage").value, tuple):
             state.plane, state.node = value
         for area in ("front", "back"):
@@ -858,6 +862,27 @@ class ChessSession:
         if not state.units():
             raise ValueError("场上的角色一个都没认出来")
         self._seen = state
+
+    def _recall_fielded(self, frame: np.ndarray) -> bool:
+        """存着的就是这个节点备战做完的样子，场上有人的格子也一样：直接用，不用一个个点开。"""
+
+        memory = self.memory
+        stage = self.see.read_region(frame, "stage").value
+        if not memory.numbers or stage is None or stage != memory.stage or memory.mode != self.mode:
+            return False
+        state = GameState(plane=stage[0], node=stage[1], last_node_of_plane=True, **memory.numbers)
+        for item in memory.board:
+            if (info := self.profile.units.get(item["name"])) is None:
+                return False
+            slot = Slot(item["area"], int(item["index"]))
+            state.put(slot, Unit(replace(info, trial=bool(item["trial"])), int(item["star"]), int(item["items"])))
+        areas = ("front", "back")
+        there = {Slot(area, i) for area in areas for i in range(len(state.area(area))) if self.see.occupied(frame, area, i)}
+        if not there or there != {slot for slot, _unit in state.slots(*areas)}:
+            return False
+        self._seen, self._hp = state, state.hp
+        log_service.info("SCRIPT", "♟️ 场上和存着的一样，不用再一个个看")
+        return True
 
     def _known(self, frame: np.ndarray, slot: Slot, unit: Unit) -> _Known:
         place = (frame, slot.area, slot.index)
@@ -1081,6 +1106,9 @@ class ChessSession:
             raise ValueError(f"还能再上 {full - state.fielded} 个人，但一直没摆上去，没有出战")
         look = self._look()
         if self._press("protagonist", look, "首领战前先选主角"):
+            self._seen = state
+            self.memory.numbers = {"hp": state.hp, "gold": state.gold, "level": state.level, "streak": state.streak}
+            self._remember()
             return
         limit = self.options.max_rounds
         if limit and self.summary.fights >= limit:
@@ -1325,6 +1353,8 @@ class ChessSession:
             for area, label in _AREA_NAMES.items():
                 units = [f"{unit.name}{unit.star}星" for unit in state.area(area) if unit]
                 lines.append(f"{label}：{'、'.join(units) or '空'}")
+            if self._partial:
+                lines.append("注意：这是从选主角途中接上的，上面的星数可能偏低，备战席和金币没有读到，以截图为准。")
             if screen != "encounter":  # 选难度时已经写在打分里了
                 lines.append(self._stakes(state))
             fielded = {unit.name: unit for area in ("front", "back") for unit in state.area(area) if unit}

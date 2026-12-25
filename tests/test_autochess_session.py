@@ -189,6 +189,7 @@ class FakeGame:
             self._write("返回备战界面", buttons["back_to_prep"]["region"])
         elif self.screen == "prep_aura":
             self._write("返回主角选择", "0.88 0.045 0.08 0.03")
+            self._write(f"{state.plane}-{state.node}", regions["stage"]["box"])
             for slot, unit in ((slot, unit) for area in ("front", "back") for slot, unit in state.slots(area)):
                 self._paint(frame, slot.area, slot.index, f"{unit.name}{unit.star}{unit.items}")
             if self.card:
@@ -1314,6 +1315,35 @@ def test_a_second_aura_goes_to_someone_who_has_none(alone) -> None:
         session._handle(look.screen_id, look)
     assert game.screen == "prep" and len(game.asked) == 1
     assert session.memory.auras == ([units[0].name] if alone else [units[0].name, units[1].name])
+
+
+def test_coming_back_while_picking_the_protagonist_uses_what_was_saved(tmp_path: Path) -> None:
+    game, path = FakeGame(_profile(), nodes=9), tmp_path / "match.json"
+    game.sim.state.last_node_of_plane = True
+    game.auras = ("聚光灯 输出 该角色获得40%强度", "独角戏 输出 该角色获得50%强度")
+
+    def stop(reason: str = "主角", *_a):
+        if "主角" not in reason:
+            return "continue", 2, "agent", ""
+        raise ChessStuck("断了")
+
+    game.ask_choice = stop
+    with pytest.raises(ChessStuck):
+        _session(game, MatchMemory(path, "s"), choices="agent").run()
+    assert game.screen == "protagonist"
+    asked: list[str] = []
+    game.ask_choice = lambda reason, *_a: asked.append(reason) or stop()
+    looked: list[str] = []
+    click = game.click
+    game.click = lambda x, y, reason: looked.append(reason) or click(x, y, reason)
+    session = _session(game, MatchMemory.load(path, "s"), choices="agent")
+    session._mode_seen = True
+    with pytest.raises(ChessStuck):
+        session.run()
+    state = game.sim.state
+    assert f"小队生命 {state.hp}，金币 {state.gold}，等级 {state.level}" in asked[0] and "可能偏低" not in asked[0]
+    assert all(f"{unit.name}{unit.star}星" in asked[0] for unit in state.units())
+    assert not any(reason.startswith("看看") for reason in looked)
 
 
 def test_full_points_only_stop_the_mode_that_does_not_rank() -> None:
