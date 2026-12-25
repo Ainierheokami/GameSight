@@ -530,6 +530,11 @@ class ChessSession:
             if self.device.clock() >= limit:
                 return None
 
+    def _until_left(self, screen: str) -> None:
+        """确认后窗口淡出要一会儿，没等它关完会再选一遍，把刚选好的点掉。"""
+
+        self._until(lambda image: self.see.look(image).screen_id != screen, 5.0)
+
     def _press(self, name: str, look: Look, reason: str) -> bool:
         box = self.see.find_button(look, name)
         if box is None:
@@ -698,8 +703,12 @@ class ChessSession:
                 raise LookAgain("不在备战画面了")
             elif not self._press("open_shop" if want_open else "close_shop", look, words):
                 raise ValueError(f"没找到「{words}」的按钮")
-            self._pause(float(self.timing["settle_seconds"]))
-            look = self._look()
+            before = look.screen_id
+            for _ in range(3):  # 收放有动画；没等它动完就再点，会又切回去
+                self._pause(float(self.timing["settle_seconds"]))
+                look = self._look()
+                if look.screen_id != before:
+                    break
         if look.screen_id == wanted:
             return look
         raise ValueError(f"没能{words}")
@@ -1162,6 +1171,7 @@ class ChessSession:
         if after.screen_id == screen and screen != "armory":
             button = f"confirm_{screen}"
             self._press(button if button in self.profile.ui["buttons"] else "confirm_choice", after, "确认选择")
+            self._until_left(screen)
         self._note_choice(name, text, by, f"{why}{waited}")
 
     def _note_choice(self, name: str, text: str, by: str, why: str) -> None:
@@ -1258,8 +1268,7 @@ class ChessSession:
             raise LookAgain("选角色的窗口已经关了")
         if not self._press("confirm_partners", after, "确认选择"):
             raise ValueError("没找到「确认选择」")
-        # 窗口淡出要一会儿，没等它关完会再选一遍，把刚选好的点掉
-        self._until(lambda image: self.see.look(image).screen_id != "partners", 5.0)
+        self._until_left("partners")
 
     def _bond_shop(self, look: Look) -> None:
         """羁绊自带的小商店，用它自己的货币：买得起就挑最贵的买，买不起就关掉。"""
