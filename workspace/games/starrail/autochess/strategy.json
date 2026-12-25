@@ -40,7 +40,7 @@
   "lineups": [
     {"title": "1巡海游侠6击破", "pace": "6级搜牌", "roll_level": 6, "units": [
       {"name": "流萤", "area": "front", "star": 3, "carry": true},
-      {"name": "花火", "area": "front", "star": 2},
+      {"name": "花火", "area": "front", "star": 1},
       {"name": "雪衣", "area": "front", "star": 2},
       {"name": "波提欧", "area": "front", "star": 3},
       {"name": "忘归人", "area": "back", "star": 3},
@@ -55,7 +55,7 @@
       {"name": "托帕", "area": "front", "star": 3},
       {"name": "知更鸟", "area": "front", "star": 2},
       {"name": "缇宝", "area": "front", "star": 2},
-      {"name": "不死途", "area": "back", "star": 2},
+      {"name": "不死途", "area": "back", "star": 2, "carry": true},
       {"name": "三月七", "area": "back", "star": 2},
       {"name": "砂金", "area": "back", "star": 2},
       {"name": "藿藿", "area": "back", "star": 2}

@@ -401,10 +401,11 @@ class Perception:
         info = self.profile.find_unit(name, cost=cost or 0, bonds=bonds) if name else None
         score = min((item.score for item in named), default=0.0)
         if info is not None:
-            # 费用、羁绊都不能和数据矛盾；两样都没读到时，名字得一字不差
+            # 名字一字不差时，费用和羁绊里有一样对得上就行（或都没读到）；名字有出入时，两样都不能矛盾
             exact = score >= 0.9 and clean_name(name) in {clean_name(text) for text in (info.name, *info.aliases)}
-            clash = cost not in {None, info.cost} or (bonds and not set(bonds) & set(info.bonds))
-            if clash or not (cost or bonds or exact):
+            same = [cost == info.cost] if cost else []
+            same += [bool(set(bonds) & set(info.bonds))] if bonds else []
+            if not (any(same) or not same if exact else same and all(same)):
                 info = None
         return GuideCard(name, score, info, self._count_stars(frame, part("stars")))
 
