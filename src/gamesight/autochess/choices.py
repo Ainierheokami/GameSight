@@ -41,6 +41,8 @@ def hp_loss(text: str, hp: int | None) -> int | None:
 
     plain = _ENEMY.sub("", normalize_text(text))  # 扣敌人生命的不算
     plain = _NOT_LOST.sub("", plain)  # 「若未损失生命」说的是没扣
+    if re.search(r"(交换|互换|对调).{0,10}生命.{0,8}金币|(交换|互换|对调).{0,10}金币.{0,8}生命", plain):
+        return None  # 金币一般比生命少得多，换完就剩一点命
     if _HP_LEFT_MARK.search(plain) and (left := _HP_LEFT.search(plain)):
         if hp is None:
             return None
