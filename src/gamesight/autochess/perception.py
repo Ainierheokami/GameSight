@@ -364,10 +364,13 @@ class Perception:
 
     # ---- 攻略里的角色卡片 ----
 
-    def read_card(self, frame: np.ndarray) -> GuideCard | None:
-        """卡片贴着头像弹出，左右位置不固定，靠「前台 / 后台」那行字定位；没有卡片返回 None。"""
+    def read_card(self, frame: np.ndarray, *, board: bool = False) -> GuideCard | None:
+        """卡片贴着头像弹出，左右位置不固定，靠「前台 / 后台」那行字定位；没有卡片返回 None。
 
-        layout = self.ui["guide_card"]
+        board：棋盘上弹出的同一种卡片，上下位置也不固定，卡片上没有星级。
+        """
+
+        layout = self.ui["guide_card"] | (self.ui["board_card"] if board else {})
         height, width = frame.shape[:2]
         lines = [line for line in self.read_lines(frame, layout["band"]) if line.score >= float(self.ui["min_text_score"])]
         top, bottom = (float(value) for value in layout["position_y"].split())
@@ -379,11 +382,12 @@ class Perception:
         if mark is None:
             return None
         line, word = mark
+        shift = (line.box.y + line.box.height / 2) / height - float(layout["position_at"]) if board else 0.0
         left = (line.box.x + line.box.width) / width - float(layout["position_right"]) - len(word) * float(layout["char_width"])
 
         def part(key: str) -> Rect:
             x, y, w, h = (float(value) for value in layout[key].split())
-            return Rect(round((left + x) * width), round(y * height), round(w * width), round(h * height))
+            return Rect(round((left + x) * width), round((y + shift) * height), round(w * width), round(h * height))
 
         def inside(key: str) -> list[TextLine]:
             return [item for item in lines if _center_in(item.box, part(key))]
@@ -407,7 +411,7 @@ class Perception:
             same += [bool(set(bonds) & set(info.bonds))] if bonds else []
             if not (any(same) or not same if exact else same and all(same)):
                 info = None
-        return GuideCard(name, score, info, self._count_stars(frame, part("stars")))
+        return GuideCard(name, score, info, None if board else self._count_stars(frame, part("stars")))
 
     @staticmethod
     def _count_stars(frame: np.ndarray, box: Rect) -> int | None:

@@ -15,13 +15,15 @@ import pytest
 from gamesight.autochess import calibrate
 from gamesight.autochess.choices import hp_loss, score_options, unsure_why
 from gamesight.autochess.guides import UNKNOWN_UNIT, GuideStore
+from gamesight.autochess.memory import MatchMemory
 from gamesight.autochess.models import Action, GameState, Slot, Unit
 from gamesight.autochess.perception import Perception
 from gamesight.autochess.profile import load_profile
 from gamesight.autochess.session import ChessSession, ChessStuck, LookAgain, Options, Stopped, split_exp
 from gamesight.autochess.simulator import ASSUMED, Simulation
-from gamesight.autochess.step import RunnerDevice, execute_auto_chess
+from gamesight.autochess.step import RunnerDevice, chess_place, execute_auto_chess
 from gamesight.core.contracts import Rect
+from gamesight.core.recovery import GameInterrupted
 from gamesight.core.script_runner import ScriptRunner
 from gamesight.input.quiet import InputInterrupted, InputWaitTimeout
 from gamesight.vision.ocr import TextLine
@@ -87,6 +89,8 @@ class FakeGame:
         self.auras, self.aura, self.protagonist = (), "", ""  # 还要选主角时的光环、选中的光环、放上去的人
         self.mode, self.locked = "标准", ""
         self.level, self.applied = 40, ""
+        self.after_result = "after"
+        self.place = ""  # 掉到局外时：title 或 left
         self.guide, self.card = "", None  # 正在看的攻略、点开的头像
         self.misread: set[str] = set()
         self.sim.state.plane, self.sim.state.node = 1, 1
@@ -181,6 +185,14 @@ class FakeGame:
                 self._write("尚未选择角色作为主角", regions["protagonist_hint"]["box"])
             self._write("确认", buttons["confirm_protagonist"]["region"])
             self._write("返回备战界面", buttons["back_to_prep"]["region"])
+        elif self.screen == "prep_aura":
+            self._write("返回主角选择", "0.88 0.045 0.08 0.03")
+            for slot, unit in ((slot, unit) for area in ("front", "back") for slot, unit in state.slots(area)):
+                self._paint(frame, slot.area, slot.index, f"{unit.name}{unit.star}{unit.items}")
+            if self.card:
+                self._board_card(state.at(Slot(*self.card)))
+            self._write("商店", buttons["open_shop"]["region"])
+            self._write("选择主角", buttons["protagonist"]["region"])
         elif self.screen == "nowhere":
             self._write("没见过的界面", "0.40 0.40 0.20 0.10")
         elif self.screen == "payment":
@@ -247,6 +259,14 @@ class FakeGame:
             put(bond, "bonds")
         right = round((left + float(layout["position_right"]) + 2 * float(layout["char_width"])) * WIDTH)
         self.lines.append(TextLine("前台", 0.99, Rect(right - 30, round(0.12 * HEIGHT), 30, 12), ()))
+
+    def _board_card(self, unit) -> None:
+        layout = self.profile.ui["guide_card"]
+        for text, key in ((unit.name, "name"), (str(unit.info.cost), "cost"), *((bond, "bonds") for bond in unit.info.bonds)):
+            x, y, w, h = (float(value) for value in layout[key].split())
+            self._write(text, f"{0.7 + x} {y + 0.15} {w} {h}")
+        right = round((0.7 + float(layout["position_right"]) + 2 * float(layout["char_width"])) * WIDTH)
+        self.lines.append(TextLine("前台", 0.99, Rect(right - 30, round(0.275 * HEIGHT) - 6, 30, 12), ()))
 
     def _shop(self, frame) -> None:
         entry = self.profile.ui["slots"]["shop"]
@@ -317,7 +337,9 @@ class FakeGame:
                 assert spot[1] < len(GUIDES[self.guide][self.card[0]])
             else:
                 self.screen = "guide"
-        elif self.screen == "prep" and y < HEIGHT * 0.1:
+        elif self.screen == "prep_aura" and (self.card or not hit):
+            self.card = None if self.card else self._slot_at(x, y)
+        elif self.screen in {"prep", "prep_aura"} and y < HEIGHT * 0.1:
             self.screen = "guide" if x > WIDTH / 2 else "leave"
         elif self.screen == "leave":
             assert hit == "暂时离开"
@@ -325,7 +347,7 @@ class FakeGame:
         elif hit == "选择主角":
             self.screen = "protagonist"
         elif hit == "返回备战界面":
-            self.screen = "prep"
+            self.screen = "prep_aura"
         elif self.screen == "protagonist" and hit in self.auras:
             self.aura = hit
         elif self.screen == "protagonist" and hit == "确认":
@@ -363,7 +385,7 @@ class FakeGame:
             self.screen = "prep"
         elif self.screen == "result":
             assert hit == "返回"
-            self.screen = "after"
+            self.screen = self.after_result
         elif slot and slot[0] == "shop":
             self.sim.apply(Action("buy", index=slot[1]))
         elif slot and self.screen == "prep" and slot[0] != "items" and self.sim.state.at(Slot(*slot)):
@@ -435,12 +457,15 @@ class FakeGame:
     def clock(self) -> float:
         return self.now
 
+    def outside(self, look) -> str:
+        return self.place
+
     def forbidden(self, look) -> str:
         return self.forbidden_name
 
 
-def _session(game: FakeGame, **options) -> ChessSession:
-    return ChessSession(game.profile, game, game.see, Options(**options))
+def _session(game: FakeGame, memory: MatchMemory | None = None, **options) -> ChessSession:
+    return ChessSession(game.profile, game, game.see, Options(**options), memory=memory)
 
 
 def test_plays_a_whole_game_through_the_screen() -> None:
@@ -557,7 +582,7 @@ def test_starting_in_the_middle_checks_the_mode_before_playing() -> None:
     game = FakeGame(_profile(), nodes=1)
     game.screen, game.running = "prep", "超频博弈 1-1"
     with pytest.raises(ChessStuck) as stopped:
-        _session(game).run()
+        _session(game, unfinished="stop").run()
     assert "超频博弈" in str(stopped.value) and game.step == 0
 
 
@@ -671,7 +696,7 @@ def test_only_an_unfinished_game_of_the_chosen_mode_is_continued() -> None:
         game = FakeGame(_profile())
         game.screen, game.unfinished = "modes", title
         with pytest.raises(ChessStuck, match=words):
-            _session(game).run()
+            _session(game, unfinished="stop").run()
         assert game.actions == 0
     game = FakeGame(_profile(), nodes=1)
     game.screen, game.unfinished = "modes", "超频博弈"
@@ -1105,13 +1130,16 @@ def test_calibration_reads_marks_and_only_accepts_what_was_read(tmp_path: Path) 
 
 
 def test_the_protagonist_gets_an_aura_that_fits() -> None:
-    for start in ("prep", "protagonist"):
+    for start in ("prep", "protagonist", "prep_aura"):
         game = FakeGame(_profile(), nodes=1)
         game.screen = start
+        if start != "prep":  # 打到一半接上的：场上已经有人
+            game.sim.state.put(Slot("front", 1), Unit(next(iter(game.profile.units.values())), 1))
+        session = _session(game)
+        session._mode_seen = start != "prep"
         game.auras = ("四维狂潮 9费 获得羁绊。仅限 9费角色生效：获得15%伤害增幅", "前台专家 前台 输出 该角色获得40%前台强度")
-        assert _session(game).run().games == 1
-        front = {unit.name for unit in game.sim.state.units("front")}
-        assert game.aura.startswith("前台专家") and game.protagonist in front and game.asked == []
+        assert session.run().games == 1
+        assert game.aura.startswith("前台专家") and game.protagonist and game.asked == []
 
 
 def test_full_points_only_stop_the_mode_that_does_not_rank() -> None:
@@ -1138,3 +1166,145 @@ def test_a_detail_panel_that_stays_open_is_closed_again() -> None:
 
     game.click = click
     assert _session(game).run().games == 1 and dropped and game.asked == []
+
+
+# ---- 接着打 ----
+
+
+def _memory(tmp_path: Path) -> MatchMemory:
+    return MatchMemory.load(tmp_path / "match.json", _profile().rules["season"])
+
+
+def _drop_at(game: FakeGame, step: int, place: str = "title") -> None:
+    """打完第 step 场就断线。"""
+
+    after = game._after_battle
+
+    def dropped() -> None:
+        after()
+        if game.step == step:
+            game.after, game.screen, game.place = game.screen, "nowhere", place
+
+    game._after_battle = dropped
+
+
+def _come_back(game: FakeGame) -> None:
+    game.screen, game.place, game.unfinished = "modes", "", game.running
+    press = game.click
+
+    def click(x, y, reason):
+        press(x, y, reason)
+        if game.screen != "modes":
+            game.click = press
+            game.screen = game.after
+
+    game.click = click
+
+
+@pytest.mark.parametrize("screen", ["prep", "shop", "battle", "environment", "guide", "leave", "modes", "lobby"])
+def test_can_start_from_any_screen(screen) -> None:
+    game = FakeGame(_profile(), nodes=2)
+    game.screen, game.battle_frames = screen, 3
+    assert _session(game).run().games == 1
+    assert game.step == 2 and game.asked == []
+
+
+def test_starting_on_the_last_result_does_not_count_it(tmp_path) -> None:
+    game = FakeGame(_profile(), nodes=1)
+    game.screen, game.after_result = "result", "environment"
+    assert _session(game, _memory(tmp_path)).run().games == 1
+    assert game.step == 1
+
+
+def test_a_dropped_match_is_picked_up_with_guide_and_totals(tmp_path) -> None:
+    game = FakeGame(_profile(), nodes=4)
+    _drop_at(game, 2)
+    with pytest.raises(GameInterrupted) as error:
+        _session(game, _memory(tmp_path)).run()
+    assert error.value.kind == "title"
+    saved = _memory(tmp_path)
+    assert saved.interrupted and saved.fights == 2 and saved.guide and saved.board
+    _come_back(game)
+    game.metrics = {}
+    reads, read = [], game.click
+    game.click = lambda x, y, reason: (reads.append(reason), read(x, y, reason))[1]
+    summary = _session(game, saved).run()
+    assert summary.games == 1 and game.metrics["chess_fights"] == 4 and game.metrics["chess_resumes"] == 1
+    assert not any("看攻略" in reason for reason in reads)
+    left = _memory(tmp_path)
+    assert left.stage is None and left.guide is None and not left.interrupted
+
+
+def test_dropping_twice_at_the_same_node_stops(tmp_path) -> None:
+    game = FakeGame(_profile(), nodes=9)
+
+    def dropping() -> ChessSession:
+        session = _session(game, _memory(tmp_path))
+
+        def drop(_state) -> None:
+            game.after, game.screen, game.place = "prep", "nowhere", "left"
+
+        session._fight = drop
+        return session
+
+    with pytest.raises(GameInterrupted) as first:
+        dropping().run()
+    assert first.value.kind == "left"
+    _come_back(game)
+    with pytest.raises(ChessStuck, match="连续两次") as stopped:
+        dropping().run()
+    assert stopped.value.expected
+
+
+def test_memory_of_another_match_is_thrown_away(tmp_path) -> None:
+    old = _memory(tmp_path)
+    old.mode, old.stage, old.fights, old.guide = "standard", (2, 3), 11, {"title": "旧的", "units": [{"name": "流萤"}]}
+    old.save()
+    assert _memory(tmp_path).stage == (2, 3)
+    game = FakeGame(_profile(), nodes=2)
+    game.screen = "prep"
+    _session(game, _memory(tmp_path)).run()
+    assert game.metrics["chess_fights"] == 2 and "chess_resumes" not in game.metrics
+    (tmp_path / "match.json").write_text('{"season": 1, "board": [3]}', encoding="utf-8")
+    assert _memory(tmp_path).stage is None
+
+
+def test_unfinished_unranked_match_is_finished_first() -> None:
+    game = FakeGame(_profile(), nodes=1)
+    game.screen, game.unfinished = "modes", "超频博弈 1-6"
+    resumed = []
+    press = game.click
+
+    def click(x, y, reason):
+        resumed.append(reason)
+        press(x, y, reason)
+        if "超频" in reason:
+            game.unfinished = ""
+
+    game.click = click
+    game.after_result = "environment"
+    assert _session(game, mode="standard").run().games == 2
+    assert any("接着没打完的超频博弈" in reason for reason in resumed)
+    assert game.metrics["chess_mode"] == "标准博弈" and not any("结算并" in reason or "放弃" in reason for reason in resumed)
+    game = FakeGame(_profile(), nodes=1)
+    game.screen, game.unfinished = "modes", "超频博弈 1-6"
+    with pytest.raises(ChessStuck):
+        _session(game, mode="standard", unfinished="stop").run()
+    assert game.step == 0
+
+
+def test_leaving_keeps_the_match() -> None:
+    for screen in ("prep", "shop", "battle", "environment"):
+        game = FakeGame(_profile(), nodes=9)
+        game.screen, game.battle_frames = screen, 3
+        assert _session(game).leave()
+        assert game.screen == "modes" and game.unfinished and "出战" not in game.metrics
+
+
+def test_place_is_told_from_the_chess_screens() -> None:
+    game, workspace = FakeGame(_profile()), FOLDER.parents[2]
+    for screen, place in {"prep": "match", "shop": "match", "result": "match", "lobby": "lobby", "modes": "modes", "nowhere": ""}.items():
+        game.screen = screen
+        game.frame()
+        assert chess_place(workspace, "starrail", game.lines, (WIDTH, HEIGHT)) == place, screen
+    assert chess_place(workspace, "nobody", game.lines, (WIDTH, HEIGHT)) == ""

@@ -7,7 +7,7 @@
   "enabled": true,
   "steps": [
     "foreground_window",
-    "auto_chess(runs=\"{runs}\", max_rounds=\"{max_rounds}\", max_minutes=\"{max_minutes}\", difficulty=\"{difficulty}\", mode=\"{mode}\", choices=\"{choices}\", ask_seconds=\"{ask_seconds}\", skip_if_full=\"{skip_if_full}\", trial=\"{trial}\", on_failure=\"abort\")"
+    "auto_chess(runs=\"{runs}\", max_rounds=\"{max_rounds}\", max_minutes=\"{max_minutes}\", difficulty=\"{difficulty}\", mode=\"{mode}\", choices=\"{choices}\", ask_seconds=\"{ask_seconds}\", skip_if_full=\"{skip_if_full}\", unfinished=\"{unfinished}\", trial=\"{trial}\", on_failure=\"abort\")"
   ],
   "scope": "game",
   "params": [
@@ -79,6 +79,16 @@
         "auto": "超频不打，标准接着打",
         "true": "都不打",
         "false": "都接着打"
+      }
+    },
+    {
+      "name": "unfinished",
+      "type": "text",
+      "description": "没打完的是另一种模式时怎么办；没打完的标准博弈影响职级，选了超频时总会停下",
+      "default": "continue",
+      "choices": {
+        "continue": "先打完超频，再打标准",
+        "stop": "停下问我"
       }
     },
     {

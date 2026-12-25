@@ -19,11 +19,13 @@ import numpy as np
 from gamesight.autochess.choices import fits_aura, is_deadly, pick_encounter, score_options, unsure_why
 from gamesight.autochess.engine import Planner
 from gamesight.autochess.guides import UNKNOWN_UNIT, GuideReader, GuideStore
+from gamesight.autochess.memory import MatchMemory
 from gamesight.autochess.models import Action, GameState, Slot, Unit, UnitInfo, merge_units
 from gamesight.autochess.perception import Look, Perception, Uncalibrated
 from gamesight.autochess.profile import ChessProfile, clean_name
 from gamesight.core.logging_service import log_service
 from gamesight.core.contracts import Rect
+from gamesight.core.recovery import GameInterrupted
 from gamesight.vision.ocr import find_in_lines
 
 # 没有这些就没法打，启动时先查
@@ -47,8 +49,12 @@ _MAX_GUIDE_TRIES = 6  # 读攻略要点几十下，用户一动键鼠就得重�
 _MAX_UNANSWERED = 2  # 连着这么多次没人回答，这次运行就不再问
 _MAX_DIFFICULTY_STEPS = 60
 _MAX_WAIT_SECONDS = 300  # 载入这类要等的画面最多等多久
-_HOME = {"armory", "prep", "shop", "detail", "guide", "guide_detail", "partners", "shop_odds", "equip_track", "bond_shop"}
+_HOME = {"armory", "prep", "shop", "detail", "guide", "guide_detail", "partners", "shop_odds", "equip_track", "bond_shop", "bond_tip"}
 _STANDING = {"rank": "职级", "promotion_level": "晋升等级", "promotion": "周额外晋升点"}
+_OUTSIDE = {"lobby", "modes", "difficulty"}
+_NOT_A_SIGN = {"result", "reward", "loading", "network", "season", "mode_rules", "leave", *_OUTSIDE}  # 看到这些不能说明在打一局
+_MAX_BREAKS = 3  # 一局里最多接回几次
+_LEFT_LOOKS = 3  # 连着几眼都在局外才算断开
 _AREA_NAMES = {"front": "前台", "back": "后台", "bench": "备战席"}
 
 
@@ -82,6 +88,7 @@ class Device(Protocol):
     def wait(self, seconds: float) -> bool: ...
     def clock(self) -> float: ...
     def forbidden(self, look: Look) -> str: ...
+    def outside(self, look: Look) -> str: ...  # 在标题是 title，在大世界是 left，看不出来是空
 
 
 @dataclass(slots=True)
@@ -93,6 +100,7 @@ class Options:
     mode: str = ""  # ui.json 的 modes 里的一种；空就用它的 default_mode
     choices: str = "hybrid"  # hybrid 本地拿不准才问；auto 只用本地规则；agent 每次都问
     ask_seconds: float = 240.0  # 请人选时最多等多久；本地模型和游戏抢显卡，一轮就要一两分钟
+    unfinished: str = "continue"  # 没打完的是另一种模式：continue 不影响职级的先打完它，stop 一律停下问人
     skip_if_full: bool | None = None  # None：只管不影响职级的模式，影响职级的积分满了也接着打
 
 
@@ -127,7 +135,13 @@ class _Watch:
 
 class ChessSession:
     def __init__(
-        self, profile: ChessProfile, device: Device, perception: Perception, options: Options, guides: GuideStore | None = None
+        self,
+        profile: ChessProfile,
+        device: Device,
+        perception: Perception,
+        options: Options,
+        guides: GuideStore | None = None,
+        memory: MatchMemory | None = None,
     ) -> None:
         self.profile = profile
         self.device = device
@@ -143,6 +157,22 @@ class ChessSession:
         self.summary = Summary()
         self.timing = profile.ui["timing"]
         self.started = device.clock()
+        self.memory = memory or MatchMemory(season=str(profile.rules.get("season") or ""))
+        self._attached = self._leaving = False
+        self._touched = True  # 这一局里做过事；一上来就停在上一局的结算上时不算
+        self._detour = ""  # 先把没打完的另一种模式打完时，记着本来要打的
+        self._extra = self._outside = 0
+        self._carried = 0  # 这一局在接回之前已经打了几场
+        self._own_match = False  # 存着的这一局就是这次运行里打的
+        self._counted_at = self.started
+        if self.memory.interrupted:  # 上次是断线停的，接着算
+            tally = self.memory.tally
+            self.summary.games, self.summary.wins = tally.get("games", 0), tally.get("wins", 0)
+            self.summary.losses, self._extra = tally.get("losses", 0), tally.get("extra", 0)
+            self.started -= tally.get("seconds", 0)
+        else:
+            self.memory.breaks = []
+        self.memory.interrupted = False
         # 已经点开看过的格子；缩略图没变就不用再点一次
         self._board: dict[Slot, _Known] = {}
         self._stage: tuple[int, int] | None = None
@@ -186,12 +216,97 @@ class ChessSession:
                 f"这些界面项还没在真机上校准，没有开始：{'、'.join(missing)}。先抓图用校准工具核对", expected=True
             )
         try:
-            for _ in range(max(1, self.options.runs)):
+            while self.summary.games < max(1, self.options.runs) + self._extra:
                 if not self._play_one():
                     break
+                if self._detour:
+                    self.mode, self._detour = self._detour, ""
+                    self._extra += 1
+                    self._mode_seen = self._left_to_check = False
         finally:
             self._report()
+            self._remember()
         return self.summary
+
+    def leave(self) -> bool:
+        """保留进度退到选模式的页面。战斗等它打完，几选一按本地规则选完；绝不结算、不放弃。"""
+
+        self._leaving, self.options = True, replace(self.options, choices="auto")
+        try:
+            return not self._play_one()
+        finally:
+            self._remember()
+
+    # ---- 断开后接回 ----
+
+    def _remember(self) -> None:
+        memory, done = self.memory, self.summary
+        if self._attached and self._stage:
+            memory.mode, memory.stage = self.mode, max(self._stage, memory.stage or self._stage)
+            memory.board = [
+                {
+                    "area": slot.area, "index": slot.index, "name": item.unit.name, "star": item.unit.star, "items": item.unit.items,
+                    "trial": item.unit.info.trial, "stars": item.stars, "signature": item.signature.round().astype(int).tolist(),
+                }
+                for slot, item in self._board.items()
+            ]  # fmt: skip
+        elapsed = round(self.device.clock() - self.started)
+        memory.tally = {"games": done.games, "wins": done.wins, "losses": done.losses, "extra": self._extra, "seconds": elapsed}
+        now = self.device.clock()
+        memory.minutes += (now - self._counted_at) / 60 if self._attached else 0.0
+        self._counted_at = now
+        memory.save()
+
+    def _attach(self, stage: tuple[int, int]) -> None:
+        """第一次读到打到哪：和存着的是同一局就接着用，不是就作废。"""
+
+        memory, self._attached = self.memory, True
+        if not memory.fits(self.mode, stage):
+            memory.forget_match()
+            memory.choices, self._own_match = self._choices_made, True
+            return
+        memory.resumes += 1
+        if not self._own_match:
+            self._carried, self._own_match = memory.fights, True
+            self._choices_made += memory.choices
+        for item in memory.board:
+            info = self.profile.units.get(item["name"])
+            if info is not None:
+                unit = Unit(replace(info, trial=bool(item["trial"])), int(item["star"]), int(item["items"]))
+                shot = np.array(item["signature"], dtype=np.float32)
+                self._board.setdefault(Slot(item["area"], int(item["index"])), _Known(shot, unit, item["stars"]))
+        if memory.guide and not self._guide_checked:
+            self.planner.adopt(memory.guide)
+            self._guide_checked = True
+        note = f"，照着「{memory.guide['title']}」" if memory.guide else ""
+        log_service.info("SCRIPT", f"♟️ 接回 {memory.stage[0]}-{memory.stage[1]} 的那一局{note}，第 {memory.resumes} 次接回")
+
+    def _broke(self, where: str) -> None:
+        """对局中途出来了：记下断在哪。反复断在同一个节点，或断得太多，就停下。"""
+
+        breaks = self.memory.breaks
+        if self._stage is None:
+            return
+        breaks.append(self._stage)
+        node = f"{self._stage[0]}-{self._stage[1]}"
+        log_service.warn("SCRIPT", f"♟️ 打到 {node} 时对局断了，现在在{where}，第 {len(breaks)} 次")
+        if len(breaks) >= 2 and breaks[-1] == breaks[-2]:
+            raise ChessStuck(f"连续两次断在 {node}，没有再接", expected=True)
+        if len(breaks) > _MAX_BREAKS:
+            raise ChessStuck(f"这一局已经断了 {len(breaks)} 次，没有再接", expected=True)
+
+    def _check_outside(self, look: Look) -> None:
+        """认不出的画面如果是标题或大世界，就是对局断了：交给上层重新登录、进来。"""
+
+        kind = self.device.outside(look)
+        self._outside = self._outside + 1 if kind else 0
+        if self._outside < _LEFT_LOOKS:
+            return
+        self._outside = 0
+        where = "标题界面" if kind == "title" else "对局外面"
+        self._broke(where)
+        self.memory.interrupted = True
+        raise GameInterrupted(f"对局中断：现在在{where}", kind=kind)
 
     def _report(self) -> None:
         done, metric = self.summary, self.device.metric
@@ -203,15 +318,23 @@ class ChessSession:
         if done.wins + done.losses:
             metric("chess_wins", "通关", done.wins, "局")
             metric("chess_losses", "没通关", done.losses, "局")
-        if done.fights:
-            metric("chess_fights", "出战次数", done.fights, "次")
+        if fights := done.fights + self._carried:
+            metric("chess_fights", "出战次数", fights, "次")
+        self._report_match()
         if done.reached != (0, 0):
             metric("chess_reached", "最远到达", f"{done.reached[0]}-{done.reached[1]}")
         if done.hp is not None:
             metric("chess_hp", "最后看到的小队生命", done.hp)
         if done.points is not None:
             metric("chess_points", "本周期积分", done.points)
-        metric("chess_minutes", "自走棋用时", round((self.device.clock() - self.started) / 60, 1), "分钟")
+        minutes = (self.device.clock() - self.started) / 60
+        metric("chess_minutes", "自走棋用时", round(minutes, 1), "分钟")
+
+    def _report_match(self) -> None:
+        if self.memory.resumes:
+            whole = self.memory.minutes + (self.device.clock() - self._counted_at) / 60
+            self.device.metric("chess_resumes", "接回次数", self.memory.resumes, "次")
+            self.device.metric("chess_match_minutes", "这一局总用时（含接回前）", round(whole, 1), "分钟")
 
     # ---- 主循环 ----
 
@@ -247,6 +370,8 @@ class ChessSession:
         unknown_since: float | None = None
         came_from, waiting = "", 0.0
         self._stage, self._last_hp, self._hp, self._lost = None, None, None, False
+        self._attached = self._touched = False
+        self._outside, self._counted_at = 0, self.device.clock()
         self._chose_difficulty = self._guide_checked = False
         self._guide_tries, self._seen = 0, None
         self.planner.followed = None
@@ -260,6 +385,7 @@ class ChessSession:
                 self._visits.clear()
                 self._last_screen, self._asked_choice = screen, ""
             if rule is None:
+                self._check_outside(look)
                 now = self.device.clock()
                 unknown_since = now if unknown_since is None else unknown_since
                 # 战斗里放大招、进出场时会有一阵认不出来
@@ -269,7 +395,12 @@ class ChessSession:
                     unknown_since = None
                 self._pause(1.5)
                 continue
-            unknown_since, came_from = None, screen
+            unknown_since, came_from, self._outside = None, screen, 0
+            self._touched = self._touched or screen not in _NOT_A_SIGN
+            if screen in _OUTSIDE and self._attached:
+                self._broke(f"「{rule.name}」")
+                self._attached, self._stage, self._seen, self._last_hp, self._hp = False, None, None, None, None
+                self._board.clear()
             if screen != "battle":
                 self._watch = None
             if rule.kind == "wait" and screen != "battle":
@@ -309,6 +440,13 @@ class ChessSession:
     def _handle(self, screen: str, look: Look) -> bool | None:
         rule = look.screen
         assert rule is not None
+        if self._leaving and screen in _OUTSIDE:
+            return False
+        if self._leaving and screen in {"prep", "shop", "prep_aura"}:
+            if screen == "shop":
+                self._toggle_shop(look, want_open=False)
+            self._click_point("exit", "先存进度退出去")
+            return None
         if screen == "battle":
             self._battle()
         elif rule.kind == "wait":
@@ -316,9 +454,19 @@ class ChessSession:
         elif screen == "leave":
             if not self._press("leave_for_now", look, "暂时离开，回去看是哪种模式"):
                 raise ValueError("没找到「暂时离开」")
-        elif screen in {"prep", "shop"} and self._leave_to_check():
+        elif screen in {"prep", "shop", "prep_aura"} and self._leave_to_check():
             self._left_to_check = True
             self._click_point("exit", "不知道这局是哪种模式，先退到选模式的页面看看")
+        elif screen == "bond_tip":
+            self._click_point("tip_blank", "关掉羁绊说明")
+        elif screen == "unit_card":
+            self._click_point("board_blank", "关掉角色卡片")
+        elif screen == "prep_aura":
+            if self._seen is None:
+                self._survey_fielded(look.frame)
+                look = self._look()
+            if not self._press("protagonist", look, "回去选主角"):
+                raise ValueError("没找到「选择主角」")
         elif screen in {"prep", "shop"}:
             self._prepare(look)
         elif screen == "encounter" or screen in _CHOICES:
@@ -447,6 +595,8 @@ class ChessSession:
             self._failures = self._relooks = 0
             self._equip_failed = False
             self.planner.begin_phase()
+            if not self._attached:
+                self._attach(self._stage)
             log_service.info(
                 "SCRIPT", f"♟️ 备战 {state.plane}-{state.node}：生命 {state.hp}，金币 {state.gold}，等级 {state.level}"
             )
@@ -455,6 +605,7 @@ class ChessSession:
         state.last_fight_lost = self._lost
         self._sync_board(state)
         self._seen = state
+        self._remember()
         if not self._guide_checked:
             self._follow_guide(state)
         opened = False
@@ -506,6 +657,7 @@ class ChessSession:
             target, note = self._stored_guide(state), ""
             why = "攻略读不出来，用存着的这套" if target else ""
         self._guide_checked = True
+        self.memory.guide = guide
         text = f"{target.title}（{'、'.join(target.carries) or '主力没认出'} 主C；{why}{note}）" if target else "按手上的角色凑"
         log_service.info("SCRIPT", f"♟️ 阵容：{text}")
         self.device.metric("chess_guide", "照着打的攻略", text)
@@ -599,6 +751,33 @@ class ChessSession:
                     frame = self.device.frame()
                 self._board[slot] = self._known(seen, slot, unit)
                 state.put(slot, unit)
+
+    def _survey_fielded(self, frame: np.ndarray) -> None:
+        """选主角途中看看场上有谁。这时商店和经验锁着、点角色弹出的是小卡片，没法按平常的备战来读。"""
+
+        state = GameState()
+        for area in ("front", "back"):
+            self.see.require("slots", area)
+            for index in range(len(state.area(area))):
+                slot = Slot(area, index)
+                if not self.see.occupied(frame, area, index):
+                    continue
+                self.device.click(*self._slot_point(slot, frame), f"看看{_slot_name(slot)}是谁")
+                cards: list[Any] = []
+
+                def opened(image: np.ndarray, cards: list[Any] = cards) -> bool:
+                    if (card := self.see.read_card(image, board=True)) is not None and card.info is not None:
+                        cards.append(card)
+                    return bool(cards)
+
+                self._until(opened, 3.0)
+                self._click_point("board_blank", "关掉角色卡片")
+                self._until(lambda image: self.see.read_card(image, board=True) is None, 2.0)
+                if cards:
+                    state.put(slot, Unit(cards[-1].info, self.see.slot_stars(frame, area, index) or 1, 0))
+        if not state.units():
+            raise ValueError("场上的角色一个都没认出来")
+        self._seen = state
 
     def _known(self, frame: np.ndarray, slot: Slot, unit: Unit) -> _Known:
         place = (frame, slot.area, slot.index)
@@ -829,7 +1008,9 @@ class ChessSession:
             self._pause(seconds)
             if self._look().screen_id not in {"prep", "shop"}:
                 self.summary.fights += 1
+                self.memory.fights += 1
                 self._hp = None
+                self._remember()
                 return
         # 没点上，主循环会再来；次数由反复处理的上限管着
 
@@ -970,6 +1151,7 @@ class ChessSession:
         if entry != self._last_choice:
             self._last_choice = entry
             self._choices_made += 1
+            self.memory.choices = self._choices_made
         where = f"{self._stage[0]}-{self._stage[1]} 之后 " if self._stage else "开局 "
         self.device.metric(f"chess_choice_{self._choices_made}", f"{where}{name}", f"{text[:60]}（{by}：{why[:160]}）")
 
@@ -1059,14 +1241,19 @@ class ChessSession:
         money = self.see.read_region(look.frame, "bond_shop_money").value
         width, height = look.size
         offers = []
-        for line in self.see.lines_in(look, "bond_shop_prices"):
+        wanted = self.planner.followed.areas if self.planner.followed else {}
+        lines = self.see.lines_in(look, "bond_shop_prices")
+        for line in lines:
             if price := re.search(r"(\d{1,4})$", line.text.strip()):
-                offers.append((int(price.group(1)), line))
+                left = [item for item in lines if item is not line and item.box.x < line.box.x]
+                unit = self.profile.find_unit(max(left, key=lambda item: item.box.x).text) if left else None
+                useful = unit is None or unit.name in wanted  # 用不上的角色只会占备战席
+                offers.append((int(price.group(1)), useful, line))
         cheap = [offer for offer in offers if offer[0] <= (money if isinstance(money, int) else 0)]
         if not cheap or self._visits["bond_shop"] >= _MAX_VISITS:
             self._click_point("bond_shop", "关掉羁绊商店")
             return
-        price, line = max(cheap, key=lambda offer: offer[0])
+        price, _useful, line = max(cheap, key=lambda offer: (offer[1], offer[0]))
         # 价格在卡片右下角，卡片中间在它左上方
         self.device.click(line.box.x + line.box.width - round(0.045 * width), round(0.25 * height), f"羁绊商店里拿一个（{price}）")
 
@@ -1076,7 +1263,7 @@ class ChessSession:
         saved = self.see.item("regions", "bond_shop_saved")
         value = self.see.read_region(frame, "bond_shop_saved").value if saved.get("calibrated") else None
         if isinstance(value, int) and value >= int(self.profile.strategy["bond_shop_from"]):
-            self._click_point("bond_shop", f"羁绊商店的货币攒到 {value}，打开看看")
+            self._click_point("bond_shop_open", f"羁绊商店的货币攒到 {value}，打开看看")
             raise LookAgain("去看羁绊商店")
 
     # ---- 局外 ----
@@ -1089,9 +1276,22 @@ class ChessSession:
 
         if self.see.find_button(look, "resume") is None:
             return False
-        name, title = self._mode_entry()["name"], self.see.read_region(look.frame, "mode_title").text
+        name, names = self._mode_entry()["name"], [item["name"] for item in self.profile.ui["modes"].values()]
+        title = self.see.read_region(look.frame, "mode_title").text
+        for _ in range(5):  # 刚打开时标题还在淡入
+            if any(item in title for item in names):
+                break
+            self._pause(0.6)
+            title = self.see.read_region(self.device.frame(), "mode_title").text
         if name not in title:
-            other = next((item["name"] for item in self.profile.ui["modes"].values() if item["name"] in title), "")
+            modes = self.profile.ui["modes"]
+            key = next((key for key, item in modes.items() if item["name"] in title), "")
+            other = modes[key]["name"] if key else ""
+            if key and self.options.unfinished == "continue" and not modes[key].get("ranked") and not self._leaving:
+                log_service.info("SCRIPT", f"♟️ 有一局{other}没打完，先接着打完它，再打{name}")
+                self.device.metric("chess_detour", "先打完的", f"没打完的{other}")
+                self.mode, self._detour = key, self._detour or self.mode
+                return self._resume(look)
             what = f"有一局「{other}」没打完" if other else "有一局没打完，看不出是哪种模式"
             raise ChessStuck(f"{what}，这次选的是「{name}」，没有接着打，也没有改打别的模式", expected=True)
         self._read_standing(look)
@@ -1160,7 +1360,8 @@ class ChessSession:
                 raise LookAgain("选难度时换了画面")
         if not self._press("start", look, f"开始{name}"):
             raise ValueError("没找到开始对局的按钮")
-        self._mode_seen = True
+        self._mode_seen = self._own_match = True
+        self.memory.forget_match()
 
     def _badge(self, frame: np.ndarray) -> str:
         self.see.require("regions", "mode_badge")
@@ -1202,12 +1403,17 @@ class ChessSession:
         words, texts = self.profile.ui["result_words"], [clean_name(line.text) for line in look.lines]
         lost = any(re.fullmatch(words["lose"], text) for text in texts)
         won = not lost and any(re.fullmatch(words["win"], text) for text in texts)
-        self.summary.games += 1
-        if won != lost:
+        leftover = not self._touched and self.memory.stage is None
+        self.summary.games += not leftover
+        if won != lost and not leftover:
             self.summary.wins += won
             self.summary.losses += lost
         outcome = "结束了，没看清胜负" if won == lost else "通关了" if won else "没有通关"
-        log_service.info("SCRIPT", f"♟️ 这一局{outcome}")
+        log_service.info("SCRIPT", f"♟️ {'上' if leftover else '这'}一局{outcome}")
+        self._report_match()
+        self.memory.forget_match()
+        self._attached = self._own_match = False
+        self._remember()
         for _ in range(6):  # 结算可能有好几页
             try:
                 if look.screen_id == "result":
