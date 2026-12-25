@@ -1237,6 +1237,12 @@ class ChessSession:
             for area, label in _AREA_NAMES.items():
                 units = [f"{unit.name}{unit.star}星" for unit in state.area(area) if unit]
                 lines.append(f"{label}：{'、'.join(units) or '空'}")
+            fielded = {unit.name: unit for area in ("front", "back") for unit in state.area(area) if unit}
+            bonds = Counter(bond for unit in fielded.values() for bond in unit.info.bonds)
+            if bonds:
+                counts = "、".join(f"{bond} {count}" for bond, count in bonds.most_common(8))
+                lines.append(f"场上羁绊人数（同名角色只算 1 人，备战席不算）：{counts}")
+        lines.append("比较数值时看实际多出来多少（16%→32% 是多 16%），以及加成对主力的伤害类型有没有用。")
         if target is not None:
             wanted = "、".join(f"{unit}{'（主C）' if unit in target.carries else ''}" for unit in target.areas)
             lines.append(f"照着打的攻略：{target.title}，要凑 {wanted}")

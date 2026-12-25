@@ -28,7 +28,7 @@
     {"id": "cw_match", "name": "货币战争：备战", "all": [["商店|收起", "0.80 0.86 0.12 0.10"], ["备战阶段", "0.10 0.0 0.22 0.09"]], "leave": ["auto_chess(action=\"leave\")", "sleep(seconds=2)"], "source": "4.7 真机截图"},
     {"id": "cw_boss", "name": "货币战争：首领预览", "all": [["本场对局首领", "0.2188 0.1528 0.1719 0.0694"]], "leave": ["auto_chess(action=\"leave\")", "sleep(seconds=2)"], "source": "4.7 真机截图"},
     {"id": "cw_result", "name": "货币战争：对局结算", "all": [["下一步|下一页|返回货币战争", "0.4023 0.7986 0.1953 0.0639"], ["对局评价|点赞并收藏", "0.12 0.30 0.50 0.56"]], "leave": ["find_text(text=\"下一步|下一页|返回货币战争\", region=\"0.4023 0.7986 0.1953 0.0639\", action=\"click\", timeout_seconds=4)", "sleep(seconds=2.5)"], "source": "4.7 真机截图"},
-    {"id": "cw_battle_end", "name": "货币战争：这一战结束", "all": [["挑战成功|挑战失败", "0.4219 0.1736 0.1562 0.0764"], ["继续挑战|前往结算", "0.4023 0.7986 0.1953 0.0597"]], "leave": ["auto_chess(action=\"leave\")", "sleep(seconds=2)"], "source": "4.7 真机截图"},
+    {"id": "cw_battle_end", "name": "货币战争：这一战结束", "all": [["挑战成功|挑战失败|挑战结束", "0.4219 0.1736 0.1562 0.0764"], ["继续挑战|前往结算", "0.4023 0.7986 0.1953 0.0597"]], "leave": ["auto_chess(action=\"leave\")", "sleep(seconds=2)"], "source": "4.7 真机截图"},
     {"id": "cw_battle", "name": "货币战争：战斗中", "kind": "wait", "all": [["伤害", "0.9102 0.1833 0.0664 0.0417"]], "wait_seconds": 600, "reason": "这一战一直没打完", "source": "4.7 真机截图"},
     {"id": "reward", "name": "获得奖励", "kind": "popup", "all": ["点击空白处继续|点击空白处关闭"], "leave": ["find_text(text=\"点击空白处\", action=\"click\", timeout_seconds=2)", "sleep(seconds=1)"], "source": "4.7 真机截图"},
     {"id": "cw_rules", "name": "货币战争：模式规则说明", "kind": "popup", "all": [["博弈」规则|博弈规则", "0.2188 0.2847 0.3281 0.0653"]], "leave": ["press_scan_codes(scan_code=\"Esc\")", "sleep(seconds=1)"], "source": "4.7 真机截图"},
