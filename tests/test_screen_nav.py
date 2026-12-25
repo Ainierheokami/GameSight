@@ -5,6 +5,8 @@ from __future__ import annotations
 import json
 import re
 from pathlib import Path
+import threading
+import time
 from types import SimpleNamespace
 
 import numpy as np
@@ -59,7 +61,15 @@ class World:
         monkeypatch.setattr(runner, "_recognize_screen", self.look)
         monkeypatch.setattr(runner, "execute_step", self.act)
         monkeypatch.setattr(runner, "_capture_error_snapshot", lambda: "图")
-        monkeypatch.setattr(runner_module.time, "sleep", lambda seconds: setattr(self, "clock", self.clock + seconds))
+        mine, real = threading.get_ident(), time.sleep
+
+        def sleep(seconds: float) -> None:  # time 是全局的，别的测试留下的后台线程也会调到这里
+            if threading.get_ident() == mine:
+                self.clock += seconds
+            else:
+                real(seconds)
+
+        monkeypatch.setattr(runner_module.time, "sleep", sleep)
         monkeypatch.setattr(runner_module.time, "monotonic", lambda: self.clock)
 
     def look(self, _rules, _game):
