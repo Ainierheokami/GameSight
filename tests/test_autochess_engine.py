@@ -264,3 +264,30 @@ def test_a_bond_that_got_chimeras_is_kept_alive(profile) -> None:
     before = garden()
     planner.invested = {"奇兽花园": 2}
     assert before < 3 <= garden()
+
+
+def test_the_last_fight_spends_its_gold_on_one_more_unit(profile) -> None:
+    state = _late_board(profile)
+    state.node, state.last_node_of_plane, state.gold, state.exp, state.exp_need = 7, True, 24, 60, 72
+    planner = Planner(profile)
+    assert planner.is_final(state) and planner.decide(state).kind == "buy_exp"
+    state.gold = 8  # 升不上去：不白花在经验上
+    assert Planner(profile).decide(state).kind != "buy_exp"
+    state.gold, state.exp, state.exp_need = 24, 0, None  # 没读到还差多少
+    assert Planner(profile).decide(state).kind != "buy_exp"
+
+
+def test_a_unit_bought_this_phase_is_not_sold_right_away(profile) -> None:
+    state = _late_board(profile)
+    state.shop, state.gold = [profile.units["砂金·戏浪"]], 20
+    for index in (0, 2, 3, 4, 5):
+        state.bench[index] = Unit(list(profile.units.values())[index], 1)
+    planner = Planner(profile)
+    planner._phase.bought.add(state.bench[3].name)
+    kept = state.bench[3].name
+    for _ in range(12):
+        action = planner._sell_worst(state)
+        if action is None:
+            break
+        assert state.at(action.source).name != kept
+        state.put(action.source, None)

@@ -56,6 +56,7 @@ class _Phase:
     actions: int = 0
     refreshes: int = 0
     sold: set[str] = field(default_factory=set)
+    bought: set[str] = field(default_factory=set)
     blocked: Counter = field(default_factory=Counter)
 
 
@@ -121,11 +122,15 @@ class Planner:
             self._phase.refreshes += 1
         elif action.kind == "sell" and action.source is not None and (unit := state.at(action.source)):
             self._phase.sold.add(unit.name)
+        elif action.kind == "buy" and action.index < len(state.shop) and (info := state.shop[action.index]):
+            self._phase.bought.add(info.name)
         return action
 
     def _choose(self, state: GameState) -> Action:
         over = self._phase.actions >= int(self.settings["max_actions_per_phase"])
         steps = (self._buy, self._level_up, self._refresh, self._sell_surplus, self._arrange, self._equip)
+        if self.is_final(state):  # 最后一战钱没别的用处：升得上去就先升，多上一个人比多买一张牌有用
+            steps = (self._level_up, *steps)
         # 动作次数用完时只把人摆好就开打，不再买卖
         for step in (self._arrange,) if over else steps:
             action = step(state)
@@ -349,8 +354,16 @@ class Planner:
 
     def _level_up(self, state: GameState) -> Action | None:
         cost = self.profile.exp_cost
-        if state.level >= self.profile.max_level or state.gold - self.reserve(state) < cost or self.is_final(state):
+        if state.level >= self.profile.max_level or state.gold - self.reserve(state) < cost:
             return None
+        if self.is_final(state):
+            missing = (state.exp_need or 0) - state.exp
+            need = -(-missing // self.profile.exp_gain) * cost
+            if missing <= 0 or need > state.gold:  # 不知道还差多少，或者升不上去：钱留给买角色
+                return None
+            if self.best_lineup(state, state.capacity + 1).score <= self.best_lineup(state).score + 1e-6:
+                return None  # 没人可以多上
+            return Action("buy_exp", reason=f"最后一战，升级到 {state.level + 1} 级，多上一个人")
         rich = state.gold - cost >= int(self.settings["rich_gold"])
         missing = max(0, (state.exp_need or 0) - state.exp)
         if missing:
@@ -391,7 +404,8 @@ class Planner:
         spare = [
             (self._keep_value(state, slot, unit), slot.index, unit)
             for slot, unit in state.slots("bench")
-            if slot not in needed and not self._phase.blocked[Action("sell", source=slot).key()]
+            # 这个阶段刚买的不回头就卖，来回一趟白亏钱
+            if slot not in needed and unit.name not in self._phase.bought and not self._phase.blocked[Action("sell", source=slot).key()]
         ]
         singles = [item for item in spare if item[2].star < 2]
         wanted = self.target.areas if self.target else {}
