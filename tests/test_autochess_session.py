@@ -1456,6 +1456,14 @@ def test_item_effects_are_read_before_asking_and_only_once(tmp_path, covers) -> 
     assert "防御力降低 15%" in session._with_effect("治疗 藿藿 物质分解液")
 
 
+def test_button_texts_are_plain_words() -> None:
+    """按钮文字按「|」拆开逐个找，写成带括号的正则会一个都找不到。"""
+
+    buttons = _profile().ui["buttons"]
+    assert not [name for name, entry in buttons.items() if any(sign in str(entry.get("text", "")) for sign in "()[]*+?\\")]
+    assert buttons["confirm_hack"]["text"].split("|") == ["确认选择", "确认更换"]
+
+
 def test_recruit_books_offer_characters_not_just_their_last_bond() -> None:
     game = FakeGame(_profile())
     game.screen, game.answers = "recruit", ["2"]
