@@ -46,6 +46,7 @@ _RESTORE_MAX_ATTEMPTS = 8
 _HUNG_FOCUS_SECONDS = 10.0
 _LOST_AFTER_FAILED_PINGS = 3
 _LOST_WARN_SECONDS = 60.0
+_SCREENS_STEADY_SECONDS = 5.0
 _PROCESS_QUERY_LIMITED_INFORMATION = 0x1000
 _STILL_ACTIVE = 259
 
@@ -338,6 +339,10 @@ def current_display_mode(device_name: str) -> tuple[int, int, int] | None:
     return int(dm.dmPelsWidth), int(dm.dmPelsHeight), int(dm.dmDisplayFrequency)
 
 
+def _layout_of(monitors: list[MonitorInfo]) -> tuple[tuple[object, ...], ...]:
+    return tuple((m.device_name, m.x, m.y, m.width, m.height) for m in monitors)
+
+
 def _user_screens() -> dict[str, tuple[int, int, int]]:
     """用户自己的屏幕（虚拟屏以外的）现在各是什么分辨率。"""
     modes = {m.device_name: current_display_mode(m.device_name) for m in list_monitors() if "parsec" not in m.adapter_name.lower()}
@@ -528,6 +533,7 @@ class ParsecVddManager:
         self._handle: int | None = None
         self._lost_at: float | None = None  # 驱动崩溃、虚拟屏没了的时刻；等 Windows 把它拉起来再建一块
         self._lost_warned = False
+        self._screens: tuple[dict[str, tuple[int, int, int]], float] | None = None  # 等恢复期间用户屏幕的样子，从何时起没变
         self._indices: list[int] = []
         self._managed_devices: dict[int, set[str]] = {}
         self._managed_windows: dict[int, ManagedVddWindow] = {}
@@ -579,6 +585,16 @@ class ParsecVddManager:
                 return False
         return not any(self.is_managed_monitor(m) for m in list_monitors())
 
+    def settling(self) -> bool:
+        """屏幕布局刚变过（多半在切换串流），窗口还没放稳；这时别操作。"""
+        with self._lock:
+            if not self._indices or self._layout is None:
+                return False
+            if self._layout_changed_at is not None or self._lost_at is not None:
+                return True
+            known = self._layout
+        return _layout_of(list_monitors()) != known
+
     def reattach_display(self) -> bool:
         """虚拟屏还插着、只是被踢出桌面时接回来；已经在桌面上或接回成功返回 True。"""
         monitors = list_monitors()
@@ -600,7 +616,7 @@ class ParsecVddManager:
             entries = [item.hwnd for item in self._managed_windows.values()]
         monitors = list_monitors()
         ours = [m for m in monitors if self.is_managed_monitor(m)]
-        layout = tuple((m.device_name, m.x, m.y, m.width, m.height) for m in monitors)
+        layout = _layout_of(monitors)
         now = time.monotonic()
         if layout != self._layout:
             if self._layout is not None:
@@ -708,7 +724,7 @@ class ParsecVddManager:
         with self._lock:
             if self._handle != handle:
                 return
-            self._handle, self._lost_at, self._lost_warned = None, time.monotonic(), False
+            self._handle, self._lost_at, self._lost_warned, self._screens = None, time.monotonic(), False, None
         _close_vdd_handle(handle)
         log_service.warn("CAPTURE", "🖥️ 虚拟屏驱动停了（多半是切换串流时崩溃），等它恢复后重新建虚拟屏。")
 
@@ -716,10 +732,16 @@ class ParsecVddManager:
         """驱动回来后按原来的大小重建虚拟屏，窗口由 keep_windows_on_display 放回去；还没回来返回 False。"""
 
         assert self._lost_at is not None
+        # 换设备串流时主屏会变成新设备要的大小；还在变就加屏，会把旧的分辨率当成用户的改回去
+        now, screens = time.monotonic(), _user_screens()
+        if self._screens is None or self._screens[0] != screens:
+            self._screens = (screens, now)
         if not find_parsec_vdd_device_paths():
             if not self._lost_warned and time.monotonic() - self._lost_at >= _LOST_WARN_SECONDS:
                 self._lost_warned = True
                 log_service.warn("CAPTURE", "🖥️ 虚拟屏驱动一直没恢复，安静模式先不操作游戏；可以在设备管理器里重新启用它。")
+            return False
+        if now - self._screens[1] < _SCREENS_STEADY_SECONDS:
             return False
         with self._lock:
             previous, devices = list(self._indices), dict(self._managed_devices)

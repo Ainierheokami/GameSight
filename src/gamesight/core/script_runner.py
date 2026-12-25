@@ -1025,10 +1025,11 @@ class ScriptRunner(RecoverMixin, ScreenNavMixin, RunSupportMixin):
                 raise NotManagedError("要操作的窗口不是已添加的游戏，没有发送键鼠操作。")
         self._quiet_mode.serve(game)
         self._quiet_mode.desktop.unminimize(hwnd)
-        if on_game_monitor(hwnd):
+        settling = parsec_vdd_manager.settling()
+        if on_game_monitor(hwnd) and not settling:
             return
         problem: Exception | None = None
-        if not parsec_vdd_manager.display_missing():
+        if not settling and not parsec_vdd_manager.display_missing():
             try:
                 self._ensure_window_on_virtual_display(hwnd, game, ensure_vdd=True, hide_from_taskbar=False)
             except Exception as error:
@@ -1050,13 +1051,14 @@ class ScriptRunner(RecoverMixin, ScreenNavMixin, RunSupportMixin):
         deadline = time.monotonic() + _DISPLAY_BACK_SECONDS
         said = False
         while time.monotonic() < deadline and not evt.is_set():
-            if on_game_monitor(hwnd):
+            settling = parsec_vdd_manager.settling()
+            if on_game_monitor(hwnd) and not settling:
                 return True
             if not said:
-                if not parsec_vdd_manager.display_missing():
+                if not settling and not parsec_vdd_manager.display_missing():
                     return False
                 said = True
-                log_service.info("CAPTURE", "🖥️ 虚拟屏暂时不在，等它接回来再继续操作。")
+                log_service.info("CAPTURE", "🖥️ 屏幕布局变了或虚拟屏不在，等稳定、接回来再继续操作。")
             evt.wait(0.5)
         return False
 

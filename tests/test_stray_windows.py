@@ -211,8 +211,20 @@ def test_a_crashed_driver_gets_its_display_back(monkeypatch) -> None:
     assert not manager._revive_display()
     with pytest.raises(RuntimeError, match="等它恢复"):
         manager.add_display()
-    driver.alive = True
+    driver.alive, clock, main = True, [100.0], {"A": (2512, 1232, 60)}
+    kept = []
+    monkeypatch.setattr(vdd, "_keep_user_screens", lambda before, *_a, **_k: kept.append(before))
+    monkeypatch.setattr(vdd, "_user_screens", lambda: dict(main))
+    monkeypatch.setattr(vdd.time, "monotonic", lambda: clock[0])
+    assert not manager._revive_display()
+    clock[0] += 4
+    main["A"] = (1531, 720, 60)  # 用户换了设备，主屏跟着变：重新等稳定，之后以新的为准
+    assert not manager._revive_display()
+    clock[0] += 4
+    assert not manager._revive_display()
+    clock[0] += 2
     assert manager._revive_display()
+    assert kept == [{"A": (1531, 720, 60)}]
     assert manager._indices == [0] and manager._handle == 2 and not manager.display_missing()
     assert GAME in manager._managed_windows and manager._lost_at is None
 
@@ -241,3 +253,21 @@ def test_input_waits_for_the_display_to_come_back(monkeypatch) -> None:
     monkeypatch.setattr(quiet_run, "on_game_monitor", lambda _hwnd: False)
     monkeypatch.setattr(vdd.parsec_vdd_manager, "display_missing", lambda: False)
     assert not runner._wait_for_display(GAME)  # 本来就没有虚拟屏，不等
+
+
+def test_nothing_is_operated_while_the_screens_are_changing(monkeypatch) -> None:
+    driver = Driver(monkeypatch)
+    manager = driver.manager
+    manager.add_display()
+    assert not manager.settling()
+    manager.keep_windows_on_display()
+    assert not manager.settling()
+    monkeypatch.setattr(vdd, "list_monitors", lambda: [MonitorInfo(0, 0, 0, 1531, 720, True, "A", "Zako"), VIRTUAL])
+    assert manager.settling()  # 守护线程还没轮到也算
+    now = vdd.time.monotonic()
+    monkeypatch.setattr(vdd.time, "monotonic", lambda: now)
+    manager.keep_windows_on_display()
+    assert manager.settling()
+    monkeypatch.setattr(vdd.time, "monotonic", lambda: now + 4)
+    manager.keep_windows_on_display()
+    assert not manager.settling()
