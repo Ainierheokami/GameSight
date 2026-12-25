@@ -22,6 +22,7 @@ from urllib.request import Request, urlopen
 
 from gamesight.core.logging_service import log_service
 from gamesight.storage import app_paths
+from gamesight.stray_windows import StrayWindows
 from gamesight.windowing import MonitorInfo, list_monitors, parse_size, release_cursor_clip
 
 # 官方签名的 Parsec Virtual Display Driver 0.45 独立安装程序
@@ -519,6 +520,7 @@ class ParsecVddManager:
         self._lock = RLock()
         self._mode = (1920, 1080, 60)
         self._focus_listeners: list[Callable[[set[int]], None]] = []
+        self.strays = StrayWindows()
         self._reset_topology_state()
         self._handle: int | None = None
         self._indices: list[int] = []
@@ -639,6 +641,18 @@ class ParsecVddManager:
             if _place_window(hwnd, *target):
                 self._restore_attempts += 1
                 log_service.info("CAPTURE", f"🖥️ 已把窗口 [{hwnd}] 放回虚拟屏 {home.device_name}")
+
+    def clear_strays(self, *, final: bool = False) -> None:
+        """别的程序的窗口和用户的鼠标跑到虚拟屏上，就送回主屏。"""
+        try:
+            with self._lock:
+                managed = {item.hwnd: item.pid for item in self._managed_windows.values()}
+            monitors = list_monitors()
+            ours = [m for m in monitors if self.is_managed_monitor(m)]
+            self.strays.sweep(monitors, ours, managed, final=final)
+            self.strays.return_cursor(monitors, ours)
+        except Exception as error:
+            log_service.debug("CAPTURE", f"清理虚拟屏上的窗口略过: {error}")
 
     def _ensure_handle(self) -> int:
         with self._lock:
@@ -785,6 +799,7 @@ class ParsecVddManager:
             if new_dev_names:
                 self._managed_devices[idx] = {name.lower() for name in new_dev_names}
         added_info = [m.json() for m in final_monitors if m.device_name and m.device_name not in before_devices]
+        self._ensure_watchdog()
         log_service.info("CAPTURE", f"🖥️ 已创建独立游戏虚拟屏 (index={idx}, 目标={width}x{height}@{hz})")
         return {
             "added": True,
@@ -871,7 +886,7 @@ class ParsecVddManager:
     def _watchdog_loop(self) -> None:
         while not self._watch_stop.wait(self._watch_interval_seconds):
             with self._lock:
-                should_continue = bool(self._indices and (self._managed_windows or self._had_managed_windows))
+                should_continue = bool(self._indices)
             if not should_continue:
                 return
             try:
@@ -879,6 +894,7 @@ class ParsecVddManager:
                 if res.get("auto_removed"):
                     return
                 self.keep_windows_on_display()
+                self.clear_strays()
             except Exception as error:
                 log_service.debug("CAPTURE", f"Parsec VDD 窗口守护异常: {error}")
 
@@ -939,6 +955,7 @@ class ParsecVddManager:
 
     def remove_display(self, target: int | str = "all") -> dict[str, object]:
         """按索引倒序移除独立虚拟屏（或全部移除），不影响 Sunshine 串流屏。"""
+        self.clear_strays(final=True)
         user_screens, cursor = _user_screens(), _cursor_position()
         with self._lock:
             if not self._handle or not self._indices:
@@ -966,6 +983,7 @@ class ParsecVddManager:
                 self._managed_windows.clear()
                 self._had_managed_windows = False
                 self._reset_topology_state()
+                self.strays.reset()
                 self._watch_stop.set()
                 self._stop_event.set()
                 _close_vdd_handle(self._handle)

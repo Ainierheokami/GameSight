@@ -300,6 +300,7 @@ def _on_vdd_focus_release(hwnds: set[int]) -> None:
 
 
 _parsec_vdd_manager.add_focus_listener(_on_vdd_focus_release)
+script_runner.guard_virtual_display(_parsec_vdd_manager.strays)
 execution_hotkey_manager = ExecutionHotkeyManager(
     config_path=app_paths.config_dir / "execution_hotkeys.json",
     script_runner=script_runner,

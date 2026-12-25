@@ -142,6 +142,19 @@ class ManagedPrograms:
         exe, title, _pid = _window_program(int(hwnd))
         return self.window_owner(exe, title) is not None
 
+    def hwnd_owner(self, hwnd: int) -> Any | None:
+        """窗口（或弹出它的窗口）属于哪个游戏。"""
+
+        for each in (hwnd, _root_window(hwnd, _GA_ROOTOWNER)):
+            exe, title, _pid = _window_program(int(each))
+            if (game := self.window_owner(exe, title)) is not None:
+                return game
+        return None
+
+    def foreground_owner(self) -> Any | None:
+        hwnd = int(ctypes.windll.user32.GetForegroundWindow() or 0)
+        return self.hwnd_owner(hwnd) if hwnd else None
+
     def foreground_is_managed(self) -> bool:
         hwnd = int(ctypes.windll.user32.GetForegroundWindow() or 0)
         # 游戏弹出的登录框可能是另一个进程，但它的主人窗口还是游戏

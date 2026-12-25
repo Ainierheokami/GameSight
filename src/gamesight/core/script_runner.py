@@ -1020,6 +1020,7 @@ class ScriptRunner(RecoverMixin, ScreenNavMixin, RunSupportMixin):
             game = self._programs.window_owner(exe, title)
             if game is None:
                 raise NotManagedError("要操作的窗口不是已添加的游戏，没有发送键鼠操作。")
+        self._quiet_mode.serve(game)
         self._quiet_mode.desktop.unminimize(hwnd)
         if not on_game_monitor(hwnd):
             try:
@@ -1037,6 +1038,19 @@ class ScriptRunner(RecoverMixin, ScreenNavMixin, RunSupportMixin):
         if outside_run:
             self._quiet_mode.launched_outside_run()
         return True
+
+    def guard_virtual_display(self, strays: Any) -> None:
+        """告诉看守虚拟屏的：哪些窗口是正在跑的游戏的，什么时候可以把鼠标放回来。"""
+
+        def belongs(window: Any) -> bool:
+            owner = self._programs.hwnd_owner(window.hwnd) if self._programs is not None else None
+            return owner is not None and (not self.quiet_active or self._quiet_mode.serves(owner))
+
+        def may_move_cursor() -> bool:
+            # 只在安静模式下管：这时鼠标是用户的，除非正借来操作，或用户自己切到了游戏里
+            return self.quiet_active and not self._quiet_mode.lease.held and not self._quiet_mode.owns_foreground()
+
+        strays.belongs, strays.may_move_cursor = belongs, may_move_cursor
 
     def _check_still_ours(self) -> None:
         if self.quiet_active and self._quiet_mode.lease.interrupted():

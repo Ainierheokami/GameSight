@@ -195,6 +195,8 @@ class QuietMode:
         self.desktop = desktop
         self._run_choice: bool | None = None
         self._created_display = False
+        # 这次运行在操作的游戏。用户把浏览器之类也加成游戏时，只有轮到它才搬它的窗口
+        self._serving: set[str] = set()
         self.lease = InputLease(desktop, self, store.load)
         self.keeper: GameWindowKeeper | None = None
 
@@ -216,8 +218,22 @@ class QuietMode:
         """这次启动会不会因为没有虚拟屏被拒绝；不会就返回空。"""
         return display_problem() if self.choose(quiet) else ""
 
+    def serve(self, game: Any | None) -> None:
+        if name := str(getattr(game, "id", "") or ""):
+            self._serving.add(name)
+
+    def serves(self, game: Any | None) -> bool:
+        return game is not None and str(getattr(game, "id", "") or "") in self._serving
+
+    def _game_windows(self) -> list[tuple[int, Any]]:
+        programs = self._runner._programs
+        self.serve(self._runner._step_game)
+        return [item for item in managed_windows(programs) if self.serves(item[1])] if programs else []
+
     def begin(self, quiet: bool | None) -> None:
         self._run_choice = self.choose(quiet)
+        self._serving.clear()
+        self._runner._step_game = None  # 上一次运行留下的
         self.lease.reset_run()
         if self._run_choice:
             self.watch_windows()
@@ -237,7 +253,7 @@ class QuietMode:
             self.keeper = GameWindowKeeper(
                 self.lease,
                 self.desktop,
-                windows=lambda: managed_windows(self._runner._programs) if self._runner._programs else [],
+                windows=self._game_windows,
                 settled=lambda: bool(game_monitors()),
                 on_display=on_game_monitor,
                 place=lambda hwnd, game: self._runner._ensure_window_on_virtual_display(
@@ -252,6 +268,7 @@ class QuietMode:
         """启动程序前先把虚拟屏准备好，窗口一出来就能挪过去。"""
         from gamesight.vdd import parsec_vdd_manager
 
+        self.serve(game)
         had_any = bool(parsec_vdd_manager.status().get("active_indices"))
         self._runner._ensure_game_monitor(game)
         if not game_monitors():
@@ -296,6 +313,7 @@ class QuietMode:
     # ---- 给 InputLease 的回答 ----
 
     def target_window(self) -> int:
+        self.serve(self._runner._step_game)
         return self._runner._input_target_window()
 
     def place_window(self, hwnd: int) -> None:
@@ -304,7 +322,8 @@ class QuietMode:
     def owns_foreground(self) -> bool:
         programs = self._runner._programs
         if programs is not None and sys.platform == "win32":
-            return programs.foreground_is_managed()
+            self.serve(self._runner._step_game)
+            return self.serves(programs.foreground_owner())
         return self.desktop.foreground() == self.lease._hwnd != 0
 
     def held_inputs(self) -> list[tuple[str, int | str]]:
