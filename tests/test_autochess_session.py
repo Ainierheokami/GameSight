@@ -83,6 +83,7 @@ class FakeGame:
         self.keys: list[str] = []
         self.forbidden_name = ""
         self.points, self.unfinished = "0/18000", ""  # unfinished：没打完那局的标题
+        self.running = "标准博弈 1-1"
         self.mode, self.locked = "标准", ""
         self.level, self.applied = 40, ""
         self.guide, self.card = "", None  # 正在看的攻略、点开的头像
@@ -140,6 +141,9 @@ class FakeGame:
                 self._write(LIKES[index], f"0.92 {y} 0.04 0.02")
                 self._write("V4.7", f"0.03 {y + 0.04} 0.03 0.02")
                 self._write("应用中" if title == self.applied else "应用攻略", f"0.90 {y + 0.11} 0.06 0.02")
+        elif self.screen == "leave":
+            self._write("是否中断挑战并保存当前进度", "0.44 0.37 0.06 0.02")
+            self._write("暂时离开", buttons["leave_for_now"]["region"])
         elif self.screen == "guide_detail":
             self._write("攻略详情", "0.06 0.06 0.08 0.03")
             for area, names in GUIDES[self.guide].items():
@@ -302,7 +306,10 @@ class FakeGame:
             else:
                 self.screen = "guide"
         elif self.screen == "prep" and y < HEIGHT * 0.1:
-            self.screen = "guide"
+            self.screen = "guide" if x > WIDTH / 2 else "leave"
+        elif self.screen == "leave":
+            assert hit == "暂时离开"
+            self.screen, self.unfinished = "modes", self.running
         elif hit == "商店":
             self.screen = "shop"
         elif hit == "收起":
@@ -514,6 +521,18 @@ def test_picks_up_in_the_middle_of_a_game() -> None:
         _session(game, max_rounds=2).run()
     assert stopped.value.limit and game.screen == "prep"
     assert _session(game).run().games == 1
+
+
+def test_starting_in_the_middle_checks_the_mode_before_playing() -> None:
+    game = FakeGame(_profile(), nodes=1)
+    game.screen = "prep"
+    assert _session(game).run().games == 1
+    assert game.metrics["chess_mode"] == "标准博弈"
+    game = FakeGame(_profile(), nodes=1)
+    game.screen, game.running = "prep", "超频博弈 1-1"
+    with pytest.raises(ChessStuck) as stopped:
+        _session(game).run()
+    assert "超频博弈" in str(stopped.value) and game.step == 0
 
 
 def test_a_user_touching_the_mouse_means_look_again_not_a_failure() -> None:

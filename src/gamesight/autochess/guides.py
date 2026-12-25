@@ -344,21 +344,23 @@ class GuideReader:
         for _ in range(5):
             if not self._try(lambda: session.device.click(*see.slot_center(group, index, (width, height)), "看看这个角色是谁")):
                 continue
-            shown = session._until(see.read_card, 2.5)
-            if shown is None:
+            cards: list[Any] = []
+
+            def opened(image: Any, cards: list[Any] = cards) -> bool:
+                """卡片展开时字还没出全：认不出角色就多看两眼。"""
+
+                if (found := see.read_card(image)) is not None:
+                    cards.append(found)
+                return bool(cards) and (cards[-1].info is not None or len(cards) >= 3)
+
+            session._until(opened, 3.0)
+            if not cards:
                 continue
-            for _ in range(2):  # 卡片展开时字还没出全
-                card = see.read_card(shown)
-                if card is not None and card.info is not None:
-                    break
-                session._pause(0.4)
-                shown = session.device.frame()
+            card = cards[-1]
             for _ in range(3):
                 self._try(lambda: session._click_point("guide_blank", "关掉角色卡片"))
                 if session._until(lambda image: see.read_card(image) is None, 2.0) is not None:
                     break
-            if card is None:
-                continue
             unit["seen"] = card.text
             if card.info is None or card.info.name in taken:
                 continue

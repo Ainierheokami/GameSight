@@ -138,7 +138,7 @@ class ChessSession:
         if self.mode not in profile.ui["modes"]:
             known = "、".join(f"{key}（{item['name']}）" for key, item in profile.ui["modes"].items())
             raise ValueError(f"没有「{self.mode}」这种模式，可选：{known}")
-        self._mode_seen = False
+        self._mode_seen = self._left_to_check = False
         self._standing: dict[str, list[str]] = {}
         self.summary = Summary()
         self.timing = profile.ui["timing"]
@@ -313,6 +313,12 @@ class ChessSession:
             self._battle()
         elif rule.kind == "wait":
             self._pause(1.5)
+        elif screen == "leave":
+            if not self._press("leave_for_now", look, "暂时离开，回去看是哪种模式"):
+                raise ValueError("没找到「暂时离开」")
+        elif screen in {"prep", "shop"} and self._leave_to_check():
+            self._left_to_check = True
+            self._click_point("exit", "不知道这局是哪种模式，先退到选模式的页面看看")
         elif screen in {"prep", "shop"}:
             self._prepare(look)
         elif screen == "encounter" or screen in _CHOICES:
@@ -345,6 +351,12 @@ class ChessSession:
             self._press_blank(look)
         self._pause(float(self.timing["settle_seconds"]))
         return None
+
+    def _leave_to_check(self) -> bool:
+        """从对局中途开始时看不出是哪种模式；进度会存着，出去看一眼再接着打。只出去一次。"""
+
+        known = self.see.item("points", "exit").get("calibrated") and self.see.item("buttons", "leave_for_now").get("calibrated")
+        return bool(known) and not (self._mode_seen or self._left_to_check)
 
     # ---- 小动作 ----
 

@@ -20,6 +20,7 @@
     {"id": "kicked", "name": "账号在别处登录", "kind": "stop", "all": ["其他设备登录|其他地方登录|登录已失效"], "calibrated": false, "source": "guess", "reason": "账号在别处登录，确认没人在用后再跑"},
     {"id": "network", "name": "网络断开", "kind": "popup", "all": ["网络连接|网络异常|重新连接|连接超时"], "calibrated": false, "source": "guess", "leave": ["find_text(text=\"重试|重新连接|确认\", action=\"click\", timeout_seconds=3)", "sleep(seconds=4)"]},
     {"id": "season", "name": "赛季更新说明", "kind": "popup", "all": ["赛季更新|新赛季开启|赛季结算"], "calibrated": false, "source": "guess", "leave": ["find_text(text=\"确认|知道了|点击空白处\", action=\"click\", timeout_seconds=3)", "sleep(seconds=1.5)"]},
+    {"id": "leave", "name": "要不要离开对局", "kind": "popup", "all": [["暂时离开", "0.5781 0.6667 0.0859 0.0472"], ["是否中断挑战", "0.3828 0.3639 0.2891 0.0361"]], "calibrated": true, "source": "4.7 真机截图"},
     {"id": "detail", "name": "角色详情", "kind": "page", "all": [["出售", "0.8359 0.8194 0.1328 0.0556"], ["详情", "0.7312 0.8194 0.0984 0.0556"]], "calibrated": true, "source": "4.7 真机截图"},
     {"id": "partners", "name": "羁绊让选几个角色", "kind": "page", "all": [["个角色", "0.3906 0.1083 0.3125 0.0333"], ["确认选择", "0.6758 0.5069 0.2031 0.0528"]], "calibrated": true, "source": "4.7 真机截图"},
     {"id": "shop_odds", "name": "商店刷新概率", "kind": "popup", "all": [["商店刷新概率", "0.2031 0.2222 0.1172 0.0486"]], "leave": ["press_scan_codes(scan_code=\"Esc\")", "sleep(seconds=1)"], "calibrated": true, "source": "4.7 真机截图"},
@@ -105,14 +106,16 @@
     "next_fight": {"text": "继续挑战", "region": "0.4023 0.7986 0.1953 0.0597", "screens": ["battle_end"], "calibrated": true, "source": "4.7 真机截图"},
     "confirm_supply": {"text": "确认", "at": "0.8812 0.9111", "region": "0.7812 0.8833 0.2000 0.0583", "screens": ["supply"], "calibrated": true, "source": "4.7 真机截图"},
     "confirm_partners": {"text": "确认选择", "region": "0.6758 0.5069 0.2031 0.0528", "screens": ["partners"], "calibrated": true, "source": "4.7 真机截图"},
-    "protagonist": {"text": "选择主角", "region": "0.8694 0.6844 0.1306 0.0757", "screens": ["prep"], "calibrated": true, "source": "4.7 真机截图", "note": "首领战前要先选主角，选完才变回「出战」"}
+    "protagonist": {"text": "选择主角", "region": "0.8694 0.6844 0.1306 0.0757", "screens": ["prep"], "calibrated": true, "source": "4.7 真机截图", "note": "首领战前要先选主角，选完才变回「出战」"},
+    "leave_for_now": {"text": "暂时离开", "region": "0.5148 0.6639 0.1875 0.0514", "screens": ["leave"], "calibrated": true, "source": "4.7 真机截图", "note": "旁边的「放弃并结算」不点"}
   },
   "points": {
     "board_blank": {"at": "0.5000 0.4819", "screens": ["prep", "detail"], "calibrated": true, "source": "4.7 真机截图", "note": "前后台之间的空地，点一下关掉角色详情"},
     "easier": {"at": "0.5000 0.7819", "screens": ["difficulty"], "calibrated": true, "source": "4.7 真机截图", "note": "往低一级难度的箭头"},
     "guide_book": {"at": "0.8383 0.0611", "screens": ["prep"], "calibrated": true, "source": "4.7 真机截图", "note": "棋盘右上角的攻略"},
     "guide_back": {"at": "0.9695 0.0597", "screens": ["guide", "guide_detail"], "calibrated": true, "source": "4.7 真机截图", "note": "右上角返回"},
-    "guide_blank": {"at": "0.5000 0.9583", "screens": ["guide_detail"], "calibrated": true, "source": "4.7 真机截图", "note": "页面底部的空地，点一下关掉角色卡片"}
+    "guide_blank": {"at": "0.5000 0.9583", "screens": ["guide_detail"], "calibrated": true, "source": "4.7 真机截图", "note": "页面底部的空地，点一下关掉角色卡片"},
+    "exit": {"at": "0.0289 0.0611", "screens": ["prep", "shop"], "calibrated": true, "source": "4.7 真机截图", "note": "左上角的离开"}
   },
   "slots": {
     "shop": {"centers": ["0.2555 0.1528", "0.3957 0.1528", "0.5355 0.1528", "0.6750 0.1528", "0.8156 0.1528"], "size": "0.1203 0.2403", "screens": ["shop"], "calibrated": true, "source": "4.7 真机截图", "note": "商店五张牌。name/bonds/cost/position_* 是牌内部的相对位置", "center_y_note": "centers 是点击点；牌的上沿见 top", "top": "0.0611", "name": "0.00 0.85 0.62 0.15", "cost": "0.70 0.85 0.30 0.15", "bonds": "0.18 0.44 0.60 0.41", "trial": "0.80 0.20 0.20 0.13", "position_top": "0.902 0.064", "position_bottom": "0.902 0.133"},
@@ -120,8 +123,8 @@
     "front": {"centers": ["0.3883 0.3750", "0.4625 0.3750", "0.5375 0.3750", "0.6125 0.3750"], "size": "0.0594 0.1056", "screens": ["prep"], "calibrated": true, "source": "4.7 真机截图"},
     "back": {"centers": ["0.3148 0.6153", "0.3891 0.6153", "0.4625 0.6153", "0.5367 0.6153", "0.6117 0.6153", "0.6859 0.6153"], "size": "0.0594 0.1056", "screens": ["prep"], "calibrated": true, "source": "4.7 真机截图"},
     "items": {"centers": ["0.9609 0.2528", "0.9609 0.3236", "0.9609 0.3944", "0.9609 0.4653", "0.9609 0.5361", "0.9609 0.6069"], "size": "0.0359 0.0639", "screens": ["prep", "shop"], "calibrated": true, "source": "4.7 真机截图", "note": "还没穿上的装备和星徽，从上往下连着排；最上面的扳手不算"},
-    "guide_front": {"centers": ["0.4562 0.3750", "0.5250 0.3750", "0.5938 0.3750", "0.6625 0.3750"], "size": "0.0594 0.1222", "screens": ["guide_detail"], "calibrated": false},
-    "guide_back": {"centers": ["0.2938 0.6014", "0.3602 0.6014", "0.4266 0.6014", "0.4930 0.6014", "0.5594 0.6014", "0.6258 0.6014", "0.6914 0.6014", "0.7578 0.6014", "0.8242 0.6014"], "size": "0.0594 0.1222", "screens": ["guide_detail"], "calibrated": false}
+    "guide_front": {"centers": ["0.4562 0.3750", "0.5250 0.3750", "0.5938 0.3750", "0.6625 0.3750"], "size": "0.0594 0.1222", "screens": ["guide_detail"], "calibrated": true, "source": "4.7 真机截图"},
+    "guide_back": {"centers": ["0.2938 0.6014", "0.3602 0.6014", "0.4266 0.6014", "0.4930 0.6014", "0.5594 0.6014", "0.6258 0.6014", "0.6914 0.6014", "0.7578 0.6014", "0.8242 0.6014"], "size": "0.0594 0.1222", "screens": ["guide_detail"], "calibrated": true, "source": "4.7 真机截图"}
   },
   "default_mode": "standard",
   "modes": {
