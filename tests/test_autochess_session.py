@@ -1383,7 +1383,7 @@ def test_an_aura_nobody_wants_can_be_swapped_for_a_coin(choices, gold, answers, 
     game.auras = ("聚光灯 输出 该角色获得40%强度", "四维狂潮 9费 仅限 9费角色生效：获得15%伤害增幅")
     if choices == "local":
         game.auras = ("五维狂潮 9费 仅限 9费角色生效：获得15%伤害增幅", "四维狂潮 9费 仅限 9费角色生效：获得15%伤害增幅")
-    game.new_auras = ["独角戏 输出 该角色获得50%强度"] * 5
+    game.new_auras = [f"独角戏{index} 输出 该角色获得50%强度" for index in range(5)]
     game.aura_cost = int(choices != "free")
     session = _session(game, choices="agent" if choices == "free" else choices)
     session._seen, session._attached, session._mode_seen = game.sim.state.clone(), True, True
@@ -1400,6 +1400,39 @@ def test_an_aura_nobody_wants_can_be_swapped_for_a_coin(choices, gold, answers, 
         assert used == 3 and "换成别的光环" not in game.asked[-1]
     else:
         assert used == (1 if choices == "agent" else 2 if gold else 0) and (game.aura.startswith(expected) or not gold)
+
+
+@pytest.mark.parametrize("works", [True, False])
+def test_free_strategy_rerolls_are_offered_and_do_not_look_stuck(monkeypatch, works) -> None:
+    from types import SimpleNamespace
+
+    session = _session(FakeGame(_profile()), choices="agent")
+    cards, left, clicks = ["黄金投资", "淘金客", "客制化服务"], [1, 1, 0], []
+
+    def line(text, x, y, width=100):
+        return TextLine(text, 0.99, Rect(x, y, width, 24), ())
+
+    def look():
+        boxes = [line(name, 410 + 500 * index, 480) for index, name in enumerate(cards)]
+        counts = [line(f"刷新次数{number}", 422 + 500 * index, 845, 108) for index, number in enumerate(left)]
+        return SimpleNamespace(screen_id="strategy", lines=boxes + counts, frame=np.zeros((1080, 1920, 3), np.uint8))
+
+    def click(x, y, _why):
+        index = round((x - 390) / 500)
+        clicks.append((x, y))
+        if works:
+            cards[index], left[index] = f"新的{index}", 0
+
+    monkeypatch.setattr(session, "_look", look)
+    monkeypatch.setattr(session.see, "read_options", lambda page: [(item.text, item.box) for item in page.lines[:3]])
+    monkeypatch.setattr(session.device, "click", click)
+    session._visits["strategy"] = 3
+    ways = session._rerolls_of("strategy", look(), session.see.read_options(look()))
+    assert [words[:8] for words, _box in ways] == ["免费把选项 1 ", "免费把选项 2 "]
+    session._reroll("strategy", "选择投资策略", list(cards), ways[1], "换换看")
+    assert 860 < clicks[0][0] < 915 and 845 < clicks[0][1] < 870  # 圆按钮在文字左边
+    after = session._rerolls_of("strategy", look(), session.see.read_options(look()))
+    assert len(after) == (1 if works else 0) and session._visits["strategy"] == (0 if works else 3)
 
 
 def test_the_protagonist_gets_an_aura_that_fits() -> None:

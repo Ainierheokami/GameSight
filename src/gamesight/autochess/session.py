@@ -204,7 +204,8 @@ class ChessSession:
         # 备战做到一半被打断时的局面：回来对得上就接着做，不用收起商店从头读一遍
         self._halfway: GameState | None = None
         self._protagonist = ""  # 刚放上去当主角的人
-        self._rerolls = 0  # 这次选光环已经花钱换过几张
+        self._rerolls = 0  # 这一次选择里花钱换过几张
+        self._no_reroll = False  # 点了「刷新」却没变，这一次就不再换
         self._partial = False  # 场上的人是选主角途中临时看的：星数可能不准，没看备战席
         self._stage: tuple[int, int] | None = None
         self._last_hp: int | None = None
@@ -1288,12 +1289,37 @@ class ChessSession:
         hint = "" if cost else "，不花钱：先留着好的那张，把差的那张换一换再定"
         return [(f"{price}把选项 {index + 1} 换成别的光环（只换这一张，别的留着还能选；还能换 {left} 次{hint}）", buttons[order.index(index)]) for index in range(len(options))]
 
-    def _reroll_aura(self, texts: list[str], words: str, box: Rect, why: str) -> None:
+    def _rerolls_of(self, screen: str, look: Look, options: list[tuple[str, Rect]]) -> list[tuple[str, Rect]]:
+        """能把选项换掉的办法：（给人看的说明，点哪里）。"""
+
+        if self._no_reroll:
+            return []
+        if screen == "protagonist":
+            return self._aura_rerolls(look, options)
+        found = []
+        for index, (_text, box) in enumerate(options):  # 每个选项下面写着自己的「刷新次数」，圆按钮在它左边
+            for line in look.lines:
+                left = re.fullmatch(r"\s*刷新次数\D{0,2}(\d+)\s*", line.text)
+                if left and int(left[1]) and abs(line.box.x + line.box.width / 2 - box.x - box.width / 2) < look.frame.shape[1] * 0.08:
+                    spot = Rect(max(0, round(line.box.x - line.box.height * 1.2)), line.box.y + line.box.height // 2, 1, 1)
+                    found.append((f"免费把选项 {index + 1} 换成别的（只换这一张，别的留着还能选；还能换 {left[1]} 次，不花钱：先留着好的那张，把差的换一换再定）", spot))
+        return found
+
+    def _reroll(self, screen: str, name: str, texts: list[str], way: tuple[str, Rect], why: str) -> None:
+        words, box = way
         self._rerolls += not words.startswith("免费")
-        log_service.info("SCRIPT", f"♟️ 选择主角光环：{words.split('（')[0]}（{why}）", {"options": texts})
-        self.device.click(box.x + box.width // 2, box.y + box.height // 2, "换一张光环")
+        log_service.info("SCRIPT", f"♟️ {name}：{words.split('（')[0]}（{why}）", {"options": texts})
+        self.device.click(box.x + box.width // 2, box.y + box.height // 2, "换一张")
         self._pause(1.5)  # 新的一张翻出来
         self._asked_choice = ""
+        look = self._look()
+        if look.screen_id != screen:
+            return
+        if [text for text, _box in self.see.read_options(look)] == texts:
+            log_service.warn("SCRIPT", f"♟️ {name}：点了刷新没有变化，不再换")
+            self._no_reroll = True
+        else:
+            self._visits[screen] = 0  # 换出了新的一张，不算在这一页上卡住
 
     def _place_protagonist(self, text: str) -> None:
         """光环选好后，把角色拖到中间的空位。"""
@@ -1395,7 +1421,7 @@ class ChessSession:
             return
         local, why, doubt, scores = choice
         picked, by, seconds = local, "本地规则", 0.0
-        rerolls = self._aura_rerolls(look, options) if screen == "protagonist" else []
+        rerolls = self._rerolls_of(screen, look, options)
         mark = clean_name("".join(texts))
         if self.options.choices == "agent" or (self.options.choices == "hybrid" and doubt):
             if not _same_text(mark, self._asked_choice):  # 同一批选项只问一次，画面变动后接着用问来的答案
@@ -1406,7 +1432,7 @@ class ChessSession:
             if number > len(texts) + len(rerolls):  # 重看时没读到刷新按钮
                 answer, number = "lost", 0
             if number > len(texts):
-                self._reroll_aura(texts, *rerolls[number - len(texts) - 1], f"{who}：{note}")
+                self._reroll(screen, name, texts, rerolls[number - len(texts) - 1], f"{who}：{note}")
                 return
             if number and is_deadly(texts[number - 1], hp):
                 why = f"{who}选了第 {number} 个，会扣光生命，没听；{why}"
@@ -1422,8 +1448,8 @@ class ChessSession:
                 look = self._look()
                 if look.screen_id != screen:
                     return
-        elif useless := [index for index, text in enumerate(texts) if rerolls and self._aura_unit(text) is None]:
-            self._reroll_aura(texts, *rerolls[useless[0]], "场上没人用得上")
+        elif useless := [index for index, text in enumerate(texts) if rerolls and screen == "protagonist" and self._aura_unit(text) is None]:
+            self._reroll(screen, name, texts, rerolls[useless[0]], "场上没人用得上")
             return
         text, box = options[picked]
         waited = f"，等了 {seconds:.0f} 秒" if seconds >= 1 else ""
@@ -1447,7 +1473,7 @@ class ChessSession:
         """每次选择都进报告；确认没生效、又选了一遍的不重复记。"""
 
         entry = (self._stage, name, clean_name(text)[:20])
-        self._rerolls = 0
+        self._rerolls, self._no_reroll = 0, False
         if entry != self._last_choice:
             self._last_choice = entry
             self._choices_made += 1
