@@ -1280,7 +1280,15 @@ class ChessSession:
     def _aura_rerolls(self, look: Look, options: list[tuple[str, Rect]]) -> list[tuple[str, Rect]]:
         """每张光环下面的「刷新」：（给人看的说明，按钮位置），和光环一一对应；没次数、没钱或读不清就是空的。"""
 
-        banner = re.search(r"(\d+|免费)\s*刷新还剩\s*(\d+)\s*次", " ".join(line.text for line in look.lines))
+        banner, frame = None, look.frame
+        for attempt in range(4):  # 有彩带飘过会挡住字，单独裁出来读，读不到就换一帧
+            if attempt:
+                self._pause(0.6)
+                frame = self.device.frame()
+            text = self.see.read_region(frame, "protagonist_left").text
+            banner = re.search(r"(\d+|免费)\s*刷新还剩\s*(\d+)\s*次", text)
+            if banner:
+                break
         gold = self._number("protagonist_gold", look.frame, needed=False)
         if not banner or gold is None:
             return []

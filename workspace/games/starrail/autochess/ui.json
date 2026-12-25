@@ -108,6 +108,7 @@
     "bond_shop_saved": {"box": "0.2750 0.2750 0.0437 0.0278", "screens": ["prep"], "read": "text", "pattern": "(\\d{1,4})", "calibrated": true, "source": "4.7 真机截图", "note": "棋盘左边「打开商店」下面的数"},
     "options_protagonist": {"box": "0.1172 0.3639 0.7734 0.2417", "screens": ["protagonist"], "read": "text", "calibrated": true, "source": "4.7 真机截图"},
     "protagonist_gold": {"box": "0.6970 0.8600 0.0290 0.0460", "screens": ["protagonist"], "read": "number", "calibrated": true, "source": "4.7 真机截图", "note": "「持有」右边的金币"},
+    "protagonist_left": {"box": "0.3380 0.1080 0.3250 0.0330", "screens": ["protagonist"], "read": "text", "calibrated": true, "source": "4.7 真机截图", "note": "「免费刷新还剩 6 次」「1 刷新还剩 6 次」，数字前面是要花的金币"},
     "protagonist_hint": {"box": "0.3906 0.8111 0.2094 0.0347", "screens": ["protagonist"], "read": "text", "calibrated": true, "source": "4.7 真机截图", "note": "「尚未选择…」，主角放上去就没了"}
   },
   "buttons": {

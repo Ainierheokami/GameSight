@@ -295,10 +295,7 @@ class Planner:
             limit = min(limit, int(self.settings["lost_reserve"]))
         if state.last_node_of_plane:  # 首领战前舍得花，输了比少拿利息亏
             limit = min(limit, int(self.settings["boss_reserve"]))
-        kept = min(limit, state.gold // step * step)
-        if kept < limit and kept + step - state.gold <= int(self.settings.get("save_gap", 0)):
-            return state.gold  # 差一点就到下一个整十：先攒着，不然钱少时每次都花光，永远没有利息
-        return kept
+        return min(limit, state.gold // step * step)
 
     def wanted_level(self, state: GameState) -> int:
         level = 0

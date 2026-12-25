@@ -174,7 +174,9 @@ def fits_aura(text: str, unit: Unit, area: str) -> bool:
     """这个主角光环对站在 area 的角色有没有用：看「仅限 4 费角色」和标题下面的「前台」「后台」。"""
 
     plain = normalize_text(text)
-    if (cost := re.search(r"(?:仅限|限定)\s*(\d)\s*费", plain)) and int(cost.group(1)) != unit.info.cost:
+    if (cost := re.search(r"(?:仅限|限定|若是)\s*(\d)\s*费\s*角色", plain)) and int(cost.group(1)) != unit.info.cost:
+        return False
+    if (bond := re.search(r"(?:仅限|限定|若是)\W*([^\W\d]{2,6}?)\W*角色", plain)) and "费" not in bond[1] and bond[1] not in {clean_name(name) for name in unit.info.bonds}:
         return False
     head = re.split("获得|该角色|使", plain)[0]
     return not ("前台" in head and area != "front" or "后台" in head and area != "back")

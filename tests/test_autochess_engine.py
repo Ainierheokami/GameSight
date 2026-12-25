@@ -7,7 +7,7 @@ import random
 
 import pytest
 
-from gamesight.autochess.choices import pick_encounter, score_options, unit_facts
+from gamesight.autochess.choices import fits_aura, pick_encounter, score_options, unit_facts
 from gamesight.autochess.engine import Planner, Target
 from gamesight.autochess.models import Action, GameState, Slot, Unit, UnitInfo, merge_units
 from gamesight.autochess.profile import load_profile, profile_dir
@@ -304,3 +304,14 @@ def test_options_that_hand_out_units_are_understood(profile) -> None:
     assert all("直接给角色" in item.reasons for item in score_options(profile, GameState(), given))
     (boost,) = score_options(profile, GameState(), ["我方1费角色的前/后台强度提高8%"])
     assert "直接给角色" not in boost.reasons
+
+
+@pytest.mark.parametrize(("text", "fits"), [
+    ("双数跃迁 2费升星 该角色若是2费角色，在进入 战斗前临时升至3星。", {"星期日"}),
+    ("连携追击 特殊羁绊 追击 获得羁绊【连携追击】。仅限 【追击】角色生效： 行动后有15%概率", {"托帕"}),
+    ("三项冠军 星级 3费 该角色若是3星/3费/穿戴3件 装备的角色，每满足一条", {"开拓者", "星期日", "托帕"}),
+    ("全阶共鸣 羁绊 输出 该角色的前/后台强度提高 70%。当上阵角色中同时包含 1/2/3/4/5费角色时", {"开拓者", "星期日", "托帕"}),
+])  # fmt: skip
+def test_auras_only_go_to_units_they_work_on(text, fits) -> None:
+    profile = load_profile(Path("workspace/games/starrail/autochess"))
+    assert {name for name in ("开拓者", "星期日", "托帕") if fits_aura(text, Unit(profile.units[name], 1), "back")} == fits
