@@ -126,6 +126,7 @@
     "start": {"text": "开始对局", "region": "0.7812 0.8583 0.2031 0.0722", "screens": ["difficulty"], "calibrated": true, "source": "4.7 真机截图"},
     "highest": {"text": "返回最高职级", "region": "0.6641 0.8611 0.1094 0.0667", "screens": ["difficulty"], "calibrated": true, "source": "4.7 真机截图", "note": "已经在最高时没有这个按钮"},
     "rank_up_next": {"text": "下一步", "region": "0.4010 0.8480 0.1979 0.0620", "screens": ["rank_up"], "calibrated": true, "source": "4.7 真机截图"},
+    "item_info": {"text": "查看详情", "region": "0.1914 0.3400 0.6875 0.0450", "screens": ["armory"], "calibrated": true, "source": "4.7 真机截图", "note": "每件装备名字下面各有一个；点开后的样子还没有截图，靠新出现的文字来读"},
     "next_fight": {"text": "继续挑战|前往结算", "region": "0.4023 0.7986 0.1953 0.0597", "screens": ["battle_end"], "calibrated": true, "source": "4.7 真机截图"},
     "confirm_supply": {"text": "确认", "at": "0.8812 0.9111", "region": "0.7812 0.8833 0.2000 0.0583", "screens": ["supply"], "calibrated": true, "source": "4.7 真机截图"},
     "confirm_partners": {"text": "确认选择", "region": "0.6758 0.5069 0.2031 0.0750", "screens": ["partners"], "calibrated": true, "source": "4.7 真机截图"},

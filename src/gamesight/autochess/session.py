@@ -20,14 +20,14 @@ import numpy as np
 from gamesight.autochess.choices import fits_aura, hp_loss, is_deadly, pick_encounter, score_options, unit_facts, unsure_why
 from gamesight.autochess.engine import Planner
 from gamesight.autochess.guides import UNKNOWN_UNIT, GuideReader, GuideStore
-from gamesight.autochess.memory import MatchMemory
+from gamesight.autochess.memory import MatchMemory, load_effects, save_effects
 from gamesight.autochess.models import Action, GameState, Slot, Unit, UnitInfo, merge_units
 from gamesight.autochess.perception import Look, Perception, Uncalibrated
 from gamesight.autochess.profile import ChessProfile, clean_name
 from gamesight.core.logging_service import log_service
 from gamesight.core.contracts import Rect
 from gamesight.core.recovery import GameInterrupted
-from gamesight.vision.ocr import find_in_lines
+from gamesight.vision.ocr import find_in_lines, parse_region
 
 # 没有这些就没法打，启动时先查
 ESSENTIAL = {
@@ -136,6 +136,22 @@ class _Watch:
     nudged: bool = False
 
 
+def _inside(box: Rect, area: Rect | None) -> bool:
+    if area is None:
+        return True
+    x, y = box.x + box.width / 2, box.y + box.height / 2
+    return area.x <= x < area.x + area.width and area.y <= y < area.y + area.height
+
+
+def _new_text(look: Look, before: set[str], name: str) -> str:
+    """点开后才出现的文字，按行接起来；太短的多半是图标或数字，不算。"""
+
+    fresh = [line for line in look.lines if clean_name(line.text) not in before and clean_name(line.text) != clean_name(name)]
+    fresh = [line for line in fresh if re.search(r"[\u4e00-\u9fff]{2}", line.text) and "空白" not in line.text]
+    text = " ".join(line.text.strip() for line in sorted(fresh, key=lambda item: (item.box.y // 12, item.box.x)))
+    return text[:240] if len(re.findall(r"[\u4e00-\u9fff]", text)) >= 6 else ""
+
+
 class ChessSession:
     def __init__(
         self,
@@ -186,6 +202,11 @@ class ChessSession:
         self._last_hp: int | None = None
         self._hp: int | None = None  # 刚读到的生命；一出战就作废
         self._promoted = ""
+        # 装备效果：点「查看详情」读来的，存在对局存档旁边，下次遇到同一件不用再点
+        self._effects_path = self.memory.path.with_name("items.json") if self.memory.path else None
+        self._effects = load_effects(self._effects_path, self.memory.season)
+        self._item_open = False  # 详情还开着（读到一半被打断）
+        self._unread: Counter[str] = Counter()  # 点过但没读出来的，别反复点
         self._just_fought = False  # 打完了、还没回到备战：节点和金币还是打之前的
         self._lost = False
         self._watch: _Watch | None = None
@@ -397,6 +418,9 @@ class ChessSession:
                 self._last_screen = screen
                 if screen not in {"", "aura_swap", "protagonist"}:  # 换个人给光环时不用再问一遍
                     self._asked_choice = ""
+            if self._item_open:  # 看装备详情时被打断，先关掉它
+                self._close_item()
+                continue
             if rule is None:
                 self._check_outside(look)
                 now = self.device.clock()
@@ -1249,6 +1273,58 @@ class ChessSession:
         log_service.info("SCRIPT", f"♟️ 主角是 {unit.name}")
         self.device.metric(f"chess_protagonist_{self._choices_made + 1}", "主角", unit.name)
 
+    def _with_effect(self, text: str) -> str:
+        """选项里写到的装备，知道效果的把效果接在后面。"""
+
+        plain = clean_name(text)
+        known = [effect if clean_name(name) == plain else f"{name}：{effect}" for name, effect in self._effects.items() if clean_name(name) in plain and effect not in text]
+        return f"{text}（{'；'.join(known)}）" if known else text
+
+    def _close_item(self) -> Look:
+        """关掉装备详情。只在确实打开了的时候按 Esc：没开着时按会把别的菜单叫出来。"""
+
+        self.device.steps(['press_scan_codes(scan_code="Esc")'])
+        self._pause(float(self.timing["settle_seconds"]))
+        self._item_open = False
+        return self._look()
+
+    def _read_items(self, look: Look, options: list[tuple[str, Rect]]) -> None:
+        """箱子里的东西画面上只有名字：没见过的逐个点开「查看详情」，记下效果。读不出来不影响选。"""
+
+        entry = self.profile.ui["buttons"].get("item_info")
+        if not entry or not entry.get("calibrated"):
+            return
+        for name, box in options:
+            if name in self._effects or self._unread[name] >= 2:
+                continue
+            area = parse_region(entry["region"], look.size)
+            buttons = [line.box for line in look.lines if re.search(entry["text"], line.text) and _inside(line.box, area)]
+            center = box.x + box.width / 2
+            button = min(buttons, key=lambda item: abs(item.x + item.width / 2 - center), default=None)
+            if button is None or abs(button.x + button.width / 2 - center) > look.size[0] * 0.06:
+                continue
+            self._unread[name] += 1
+            before = {clean_name(line.text) for line in look.lines}
+            self.device.click(button.x + button.width // 2, button.y + button.height // 2, f"看「{name}」的详情")
+            self._item_open = True
+            effect, last = "", ""
+            for _ in range(6):  # 弹出来有动画，连着两次读到一样的才算
+                self._pause(0.5)
+                shown = self._look()
+                last, effect = effect, _new_text(shown, before, name)
+                if effect and effect == last:
+                    break
+            if not effect:  # 什么都没多出来：没点开，不能按 Esc
+                self._item_open = False
+                continue
+            log_service.info("SCRIPT", f"♟️ {name}：{effect[:120]}", {"seen_text": shown.seen})
+            look = self._close_item()
+            if look.screen_id != "armory" or len(self.see.read_options(look)) != len(options):
+                raise LookAgain("看完装备详情，画面还没回来")
+            if effect == last:
+                self._effects[name] = effect
+                save_effects(self._effects_path, self.memory.season, self._effects)
+
     def _choose(self, screen: str, look: Look) -> None:
         if screen == "protagonist" and self._seen is None:  # 从这里开始的，还不知道场上有谁
             if not self._press("back_to_prep", look, "先回去看看场上有谁"):
@@ -1264,9 +1340,13 @@ class ChessSession:
             options = self.see.read_options(look)
             if len(options) < 2:
                 raise ValueError(f"「{name}」只认出 {len(options)} 个选项")
+        if screen == "armory":
+            self._read_items(look, options)
         texts = [text for text, _box in options]
+        # 装备的说明里可能写「消耗生命」，那是角色的，不能当成扣小队生命
+        told = [full if hp_loss(full := self._with_effect(text), None) == hp_loss(text, None) else text for text in texts]
         hp = self._hp_now(look)
-        choice = self._local_choice(screen, texts, hp)
+        choice = self._local_choice(screen, told, hp)
         if choice is None:
             self._help(f"「{name}」每个选项都可能扣光生命（现在 {hp if hp is not None else '没读到'}）：{'；'.join(texts)[:200]}")
             return
@@ -1276,7 +1356,7 @@ class ChessSession:
         if self.options.choices == "agent" or (self.options.choices == "hybrid" and doubt):
             if not _same_text(mark, self._asked_choice):  # 同一批选项只问一次，画面变动后接着用问来的答案
                 began = time.monotonic()
-                self._answer = self._ask_choice(screen, name, texts, scores, doubt, hp)
+                self._answer = self._ask_choice(screen, name, texts, scores, doubt, hp, [self._with_effect(text) for text in texts])
                 self._asked_choice, seconds = mark, time.monotonic() - began
             answer, number, who, note = self._answer
             if number and is_deadly(texts[number - 1], hp):
@@ -1379,14 +1459,14 @@ class ChessSession:
             text += f"；现在没有连胜，连着赢能多拿（2 场起每场 {profile.streak_bonus(2)}，5 场起每场 {profile.streak_bonus(5)}）"
         return text + "。通关时小队生命越多，职级加得越多。"
 
-    def _ask_choice(self, screen: str, name: str, texts: list[str], scores: str, doubt: str, hp: int | None) -> tuple[str, int, str, str]:
+    def _ask_choice(self, screen: str, name: str, texts: list[str], scores: str, doubt: str, hp: int | None, told: list[str] | None = None) -> tuple[str, int, str, str]:
         if self._unanswered >= _MAX_UNANSWERED:
             return "unavailable", 0, "", ""
         state, target = self._seen, self.planner.followed
         lines = [f"{name}，请选一个。" + (f"本地规则拿不准：{doubt}。" if doubt else "")]
         for index, text in enumerate(texts):
             facts = unit_facts(self.profile, state, text) if state is not None and not self._partial else ""
-            lines.append(f"选项 {index + 1}：{text}" + (f"\n  （算好的：{facts}）" if facts else ""))
+            lines.append(f"选项 {index + 1}：{told[index] if told else text}" + (f"\n  （算好的：{facts}）" if facts else ""))
         if scores:
             lines.append(scores if screen == "encounter" else f"本地打分（仅供参考）：\n{scores}")
         if state is not None:

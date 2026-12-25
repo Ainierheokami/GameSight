@@ -78,6 +78,20 @@ class MatchMemory:
         write_json(self.path, {name: getattr(self, name) for name in names} | {"saved_at": time.time()})
 
 
+def load_effects(path: Path | None, season: str) -> dict[str, str]:
+    """装备名 → 效果说明。跨对局留着，换赛季作废。"""
+
+    data = read_json(path, {}) if path else {}
+    if not isinstance(data, dict) or data.get("season") != season or not isinstance(data.get("effects"), dict):
+        return {}
+    return {str(name): str(text) for name, text in data["effects"].items() if text}
+
+
+def save_effects(path: Path | None, season: str, effects: dict[str, str]) -> None:
+    if path is not None:
+        write_json(path, {"season": season, "effects": effects})
+
+
 def _stage(value: Any) -> tuple[int, int] | None:
     if value is None:
         return None

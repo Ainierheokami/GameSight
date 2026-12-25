@@ -87,6 +87,10 @@ class FakeGame:
         self.points, self.unfinished = "0/18000", ""  # unfinished：没打完那局的标题
         self.running = "标准博弈 1-1"
         self.auras, self.aura, self.protagonist = (), "", ""  # 还要选主角时的光环、选中的光环、放上去的人
+        self.items = {"电磁弹射器": "使装备者的战技伤害提高 20%", "物质分解液": "攻击后使敌方防御力降低 15%"}
+        self.opened: list[str] = []
+        self.taken = ""
+        self.item_shown, self.item_covers, self.item_broken = "", True, False
         self.full: set[str] = set()  # 身上穿满了、再给也穿不上的人
         self.useless_items = 0  # 最上面几件不是能穿的
         self.aura_owners: list[str] = []  # 已经有主角光环的人，再给会弹提示
@@ -136,6 +140,17 @@ class FakeGame:
             self._write("投资环境", "0.40 0.02 0.20 0.06")
             for index, text in enumerate(("失去 10 点生命", "获得 6 金币", "随机装备")):
                 self._write(text, f"{0.15 + 0.3 * index} 0.40 0.10 0.10")
+        elif self.screen == "armory":
+            if self.item_shown and self.item_covers:
+                self._write(self.item_shown, "0.45 0.30 0.10 0.03")
+            else:
+                self._write("请选择1个", "0.4700 0.0800 0.1200 0.0250")
+                for index, name in enumerate(self.items):
+                    self._write(name, f"{0.25 + 0.15 * index} 0.30 0.12 0.02")
+                    self._write("查看详情", f"{0.25 + 0.15 * index} 0.352 0.12 0.02")
+            if self.item_shown:
+                self._write("进阶装备", "0.45 0.35 0.10 0.02")
+                self._write(self.items[self.item_shown], "0.45 0.45 0.10 0.02")
         elif self.screen == "rank_up":
             self._write("职级提升", "0.45 0.16 0.10 0.04")
             self._write("投资大师1", "0.46 0.70 0.08 0.03")
@@ -335,6 +350,14 @@ class FakeGame:
             if "出售" in hit:
                 self.sim.apply(Action("sell", source=self.detail))
             self.detail = None
+        elif self.screen == "armory":
+            assert not self.item_shown, "详情还开着就点了"
+            if hit == "查看详情":
+                name = list(self.items)[round((x / WIDTH - 0.31) / 0.15)]
+                self.opened.append(name)
+                self.item_shown = "" if self.item_broken else name
+            elif hit in self.items:
+                self.taken, self.screen = hit, "prep"
         elif self.screen == "guide":
             if hit == "应用攻略":
                 self.applied = list(GUIDES)[int((y / HEIGHT - 0.24) / 0.21)]
@@ -459,6 +482,9 @@ class FakeGame:
 
     def steps(self, steps) -> None:
         self.keys += list(steps)
+        if any("Esc" in step for step in steps) and self.screen == "armory":
+            assert self.item_shown, "详情没开着，按 Esc 会叫出别的菜单"
+            self.item_shown = ""
 
     def ask(self, reason: str) -> str:
         self.asked.append(reason)
@@ -1323,6 +1349,42 @@ def test_items_go_to_someone_else_when_the_first_choice_is_full() -> None:
     assert game.sim.state.spare_items == 0 and dressed and not game.full & set(dressed)
     game, dressed, _tries = dress(useless=1)  # 第一件谁都穿不上，后面的照样给
     assert game.sim.state.spare_items < 3 and dressed
+
+
+@pytest.mark.parametrize("covers", [True, False])
+def test_item_effects_are_read_before_asking_and_only_once(tmp_path, covers) -> None:
+    game = FakeGame(_profile())
+    game.screen, game.item_covers, game.answers = "armory", covers, ["2"]
+    season = str(game.profile.rules["season"])
+    session = _session(game, MatchMemory.load(tmp_path / "match.json", season), choices="agent")
+    session._choose("armory", session._look())
+    assert game.opened == list(game.items) and game.taken == "物质分解液" and not game.item_shown
+    assert "选项 1：电磁弹射器（" in game.asked[0] and "战技伤害提高 20%" in game.asked[0] and "防御力降低 15%" in game.asked[0]
+
+    again = FakeGame(_profile())  # 换一局、重开程序：读过的直接用
+    again.screen, again.answers = "armory", ["1"]
+    session = _session(again, MatchMemory.load(tmp_path / "match.json", season), choices="agent")
+    session._choose("armory", session._look())
+    assert again.opened == [] and "防御力降低 15%" in again.asked[0] and again.taken == "电磁弹射器"
+    # 补给里带着的装备，知道效果的也一起告诉
+    assert "防御力降低 15%" in session._with_effect("治疗 藿藿 物质分解液")
+
+
+def test_unreadable_item_details_do_not_block_the_choice(tmp_path) -> None:
+    game = FakeGame(_profile())
+    game.screen, game.item_broken, game.answers = "armory", True, ["1"]
+    session = _session(game, choices="agent")
+    session._choose("armory", session._look())
+    assert game.taken == "电磁弹射器" and not game.keys and session._effects == {}
+
+
+def test_item_details_left_open_are_closed_first() -> None:
+    game = FakeGame(_profile())
+    game.screen, game.item_shown = "armory", "物质分解液"
+    session = _session(game)
+    session._item_open = True
+    session.run()
+    assert not game.item_shown and game.taken
 
 
 def test_a_match_settled_by_someone_else_does_not_start_another() -> None:
