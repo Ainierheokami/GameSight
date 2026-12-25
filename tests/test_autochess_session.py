@@ -1320,6 +1320,27 @@ def test_items_go_to_someone_else_when_the_first_choice_is_full() -> None:
     assert game.sim.state.spare_items < 3 and dressed
 
 
+@pytest.mark.parametrize(("seen", "hp", "streak"), [
+    (["22", "挑战结束", "3-4战斗", "火热连胜", "× 0", "28/72", "小队生命值49", "获得金币总览"], 49, 0),
+    (["30", "挑战成功", "2-7", "火热连胜", "首领", "× 1", "Lv.7", "38/52", "小队生命值 87", "8"], 87, 3),
+    (["挑战成功", "3-2战斗", "火热连胜", "×5", "小队生命值", "100", "利息"], 100, 5),
+    (["挑战成功", "继续挑战"], None, 3),
+])  # fmt: skip
+def test_the_offer_after_a_fight_uses_the_numbers_of_the_result_page(seen, hp, streak) -> None:
+    from types import SimpleNamespace
+
+    game = FakeGame(_profile())
+    session = _session(game, choices="agent")
+    session._seen = GameState(plane=3, node=4, hp=69, gold=16, level=8, streak=3)
+    session._hp, asked = None, []
+    game.ask_choice = lambda reason, *_a: asked.append(reason) or ("continue", 1, "agent", "")
+    session._note_result(SimpleNamespace(seen=seen))
+    assert session._hp == hp and session._seen.streak == streak
+    session._ask_choice("encounter", "选择遭遇难度", ["遭遇其一", "遭遇其三"], session._stakes(session._seen), "", session._hp)
+    assert "3-4 刚打完" in asked[0] and f"小队生命 {hp if hp is not None else '没读到'}" in asked[0]
+    assert ("现在没有连胜" in asked[0]) == (streak == 0)
+
+
 @pytest.mark.parametrize("alone", [False, True])
 def test_a_second_aura_goes_to_someone_who_has_none(alone) -> None:
     game = FakeGame(_profile())

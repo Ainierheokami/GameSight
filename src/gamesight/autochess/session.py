@@ -185,6 +185,7 @@ class ChessSession:
         self._stage: tuple[int, int] | None = None
         self._last_hp: int | None = None
         self._hp: int | None = None  # 刚读到的生命；一出战就作废
+        self._just_fought = False  # 打完了、还没回到备战：节点和金币还是打之前的
         self._lost = False
         self._watch: _Watch | None = None
         self._visits: Counter[str] = Counter()
@@ -507,6 +508,7 @@ class ChessSession:
             if not self._press("next", look, "看完首领，下一步"):
                 raise ValueError("首领预览里没找到「下一步」")
         elif screen == "battle_end":
+            self._note_result(look)
             if not self._press("next_fight", look, "这一战结束，继续"):
                 raise ValueError("战斗结束页里没找到继续的按钮")
         elif screen == "detail":
@@ -781,6 +783,7 @@ class ChessSession:
             count = self.see.slot_count("items")  # 从上往下连着排，遇到空的就到头了
             state.spare_items = next((i for i in range(count) if not self.see.occupied(frame, "items", i)), count)
         self.summary.hp = self._hp = hp
+        self._just_fought = False
         return state
 
     def _read_shop(self, frame: np.ndarray) -> list[UnitInfo | None]:
@@ -1137,6 +1140,18 @@ class ChessSession:
 
     # ---- 战斗 ----
 
+    def _note_result(self, look: Look) -> None:
+        """结算页上写着打完后的生命和连胜；接着弹出来的几选一上没有，先记下来。"""
+
+        text = " ".join(look.seen)
+        hp, streak = re.search(r"小队生命值\D{0,3}(\d{1,3})(?!\d)", text), re.search(r"火热连胜\s*[×xX]\s*(\d{1,2})(?!\d)", text)
+        if hp:
+            self.summary.hp = self._hp = int(hp[1])
+        if self._seen is not None:
+            self._just_fought = True
+            if streak:
+                self._seen.streak = int(streak[1])
+
     def _battle(self) -> None:
         """自动战斗，只看不动；很久没变化先按一次自动战斗，还不动就求助。"""
 
@@ -1361,7 +1376,9 @@ class ChessSession:
         if scores:
             lines.append(scores if screen == "encounter" else f"本地打分（仅供参考）：\n{scores}")
         if state is not None:
-            lines.append(f"现在 {state.plane}-{state.node}，小队生命 {hp if hp is not None else '没读到'}，金币 {state.gold}，等级 {state.level}。")
+            lines.append(f"现在 {state.plane}-{state.node}，小队生命 {hp if hp is not None else '没读到'}，金币 {state.gold}，等级 {state.level}。" + (
+                f"{state.plane}-{state.node} 刚打完，接下来是后一个节点；金币还没算上刚结算的收入。" if self._just_fought else ""
+            ))
             for area, label in _AREA_NAMES.items():
                 units = [f"{unit.name}{unit.star}星" for unit in state.area(area) if unit]
                 lines.append(f"{label}：{'、'.join(units) or '空'}")
