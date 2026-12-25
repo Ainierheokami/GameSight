@@ -15,6 +15,7 @@ from gamesight.autochess.models import BACK, BOTH, FRONT, Action, GameState, Slo
 from gamesight.autochess.profile import ChessProfile
 
 MAX_ITEMS = 3
+_MOVE_TRIES = 3  # 拖动偶尔会没拖上，不能因此就少上一个人
 
 
 @dataclass(frozen=True, slots=True)
@@ -103,7 +104,7 @@ class Planner:
         return max(options, key=held, default=None)
 
     def block(self, action: Action) -> None:
-        """这个动作做了没有效果；这个备战阶段里不再试它。"""
+        """这个动作做了没有效果；这个备战阶段里不再试它（摆人的多试几次）。"""
 
         self._phase.blocked[action.key()] += 1
 
@@ -124,7 +125,7 @@ class Planner:
         # 动作次数用完时只把人摆好就开打，不再买卖
         for step in (self._arrange,) if over else steps:
             action = step(state)
-            if action is not None and not self._phase.blocked[action.key()]:
+            if action is not None and self._phase.blocked[action.key()] < (_MOVE_TRIES if action.kind == "move" else 1):
                 return action
         return Action("fight", reason="准备好了")
 

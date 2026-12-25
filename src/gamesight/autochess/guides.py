@@ -177,11 +177,13 @@ class GuideReader:
             self.store.listed([row.title for row in rows])
         else:  # 都读过了，不用再翻一遍
             rows = []
-        for count, row in enumerate(sorted(rows, key=lambda row: -row.likes)):
-            if count >= int(settings["read_limit"]) and (good or count >= 2 * int(settings["read_limit"])):
+        limit, popular = int(settings["read_limit"]), sorted(rows, key=lambda row: -row.likes)
+        for start in (0, limit):  # 热门的一批都没读够，再看下一批
+            batch = popular[start : start + limit]
+            # 列表刚翻到底，从下往上读，不来回翻
+            good += [guide for row in reversed(rows) if row in batch and self._usable(guide := self._read(row))]
+            if good:
                 break
-            if self._usable(guide := self._read(row)):
-                good.append(guide)
         ranked = rank_guides(profile, state, good)
         for item in ranked:
             log_service.info("SCRIPT", f"♟️ 攻略「{item.guide['title']}」{item.score:.2f} 分：{item.why}")

@@ -18,6 +18,7 @@ _DIGITS = str.maketrans({"O": "0", "o": "0", "Q": "0", "l": "1", "I": "1", "|": 
 
 _READ_HEIGHT = 1440  # 小块文字放大到相当于这么高的画面再认
 _READ_BORDER = 20
+_STAR_STEP = 0.76  # 攻略卡片上相邻两颗星的间距，占星星那一条高度的比例
 _LARGE_PART = 0.25  # 占画面高度超过这么多的区域按原图认
 
 
@@ -232,6 +233,28 @@ class Perception:
     def same_signature(left: np.ndarray, right: np.ndarray, limit: float = 9.0) -> bool:
         return left.shape == right.shape and float(np.abs(left - right).mean()) <= limit
 
+    def slot_stars(self, frame: np.ndarray, group: str, index: int) -> int | None:
+        """头像底部中间排着的星星有几颗；看不准返回 None。"""
+
+        import cv2
+
+        crop = self.slot_crop(frame, group, index)
+        if not crop.size:
+            return None
+        crop = cv2.resize(crop[..., :3], (140, 160), interpolation=cv2.INTER_CUBIC)
+        gold = cv2.inRange(cv2.cvtColor(crop, cv2.COLOR_BGR2HSV), (8, 40, 225), (32, 200, 255)) > 0
+        y, step = 137, 30
+
+        def star(offset: float) -> bool:
+            x = round(70 + offset * step)
+            return float(gold[y - 9 : y + 10, x - 5 : x + 6].mean()) >= 0.3
+
+        if star(-0.5) and star(0.5) and not star(0):
+            return 4 if star(-1.5) and star(1.5) else 2
+        if star(0):
+            return 3 if star(-1) and star(1) else 1
+        return None
+
     # ---- 商店 ----
 
     def _inner(self, box: Rect, relative: str) -> str:
@@ -362,18 +385,24 @@ class Perception:
         def inside(key: str) -> list[TextLine]:
             return [item for item in lines if _center_in(item.box, part(key))]
 
-        named = inside("name")
+        def alone(key: str) -> list[TextLine]:
+            area = part(key)
+            return self._read_tight(frame, f"{area.x} {area.y} {area.width} {area.height}")
+
+        named = inside("name") or alone("name")  # 两个字的名字挨着头像，整条一起认时会漏
         name = "".join(item.text for item in named).strip()
         cost = self._cost(inside("cost"))
         if cost is None:
-            area = part("cost")
-            cost = self._cost(self._read_tight(frame, f"{area.x} {area.y} {area.width} {area.height}"))
+            cost = self._cost(alone("cost"))
         bonds = self.profile.known_bonds([word for item in inside("bonds") for word in re.split(r"[\s|]+", item.text)])
         info = self.profile.find_unit(name, cost=cost or 0, bonds=bonds) if name else None
-        # 名字认对了，费用或羁绊至少还得有一样对得上，另一样不能明着矛盾
-        if info is not None and not (cost in {None, info.cost} and (set(bonds) & set(info.bonds) or (cost and not bonds))):
-            info = None
         score = min((item.score for item in named), default=0.0)
+        if info is not None:
+            # 费用、羁绊都不能和数据矛盾；两样都没读到时，名字得一字不差
+            exact = score >= 0.9 and clean_name(name) in {clean_name(text) for text in (info.name, *info.aliases)}
+            clash = cost not in {None, info.cost} or (bonds and not set(bonds) & set(info.bonds))
+            if clash or not (cost or bonds or exact):
+                info = None
         return GuideCard(name, score, info, self._count_stars(frame, part("stars")))
 
     @staticmethod
@@ -383,10 +412,14 @@ class Perception:
             return None
         import cv2
 
-        hsv = cv2.cvtColor(crop, cv2.COLOR_BGR2HSV)
-        gold = cv2.inRange(hsv, (12, 60, 190), (32, 255, 255))
-        _count, _labels, stats, _centers = cv2.connectedComponentsWithStats(gold)
-        found = sum(int(item[4]) >= 0.012 * box.width * box.height for item in stats[1:])
+        # 星星挨得很近，分辨率一高就连成一片，所以量总宽度，不数块数
+        height = 60
+        crop = cv2.resize(crop, (round(crop.shape[1] * height / crop.shape[0]), height), interpolation=cv2.INTER_CUBIC)
+        gold = cv2.inRange(cv2.cvtColor(crop, cv2.COLOR_BGR2HSV), (12, 60, 190), (32, 255, 255))
+        columns = np.flatnonzero((gold > 0).sum(axis=0) >= 5)
+        if not columns.size:
+            return None
+        found = round(float(columns[-1] - columns[0] + 1) / (_STAR_STEP * height))
         return found if 1 <= found <= 4 else None
 
     def carry_mark(self, frame: np.ndarray, group: str, index: int) -> bool:

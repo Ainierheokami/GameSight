@@ -12,7 +12,7 @@
   "position_words": {"前后台": "both", "前台": "front", "后台": "back"},
   "trial_word": "试用",
   "boss_word": "首领",
-  "result_words": {"win": "胜利|成功|职级提升", "lose": "失败"},
+  "result_words": {"win": "对局胜利|博弈成功|对局成功|职级提升", "lose": "对局失败|博弈失败|挑战失败"},
   "occupied_std": 40.0,
   "timing": {"settle_seconds": 0.8, "action_timeout_seconds": 4, "screen_timeout_seconds": 40, "battle_poll_seconds": 4, "battle_stall_seconds": 60, "battle_minutes": 25, "new_node_seconds": 2.0},
   "screens": [
@@ -129,5 +129,5 @@
     "overclock": {"name": "超频博弈", "ranked": false, "pick_level": true}
   },
   "promotion_text": "触发晋升赛",
-  "guide_card": {"note": "攻略详情里点开头像弹出的卡片。横坐标从卡片左边算起，纵坐标从画面顶上算起；左边按「前台/后台」那行字的右端推算", "band": "0.0000 0.0194 1.0000 0.1694", "position_y": "0.1056 0.1444", "position_right": 0.0719, "char_width": 0.0109, "name": "0.0516 0.0667 0.1594 0.0417", "cost": "0.2266 0.0472 0.0219 0.0417", "bonds": "0.0063 0.1472 0.2391 0.0389", "stars": "0.0859 0.0194 0.0781 0.0319", "carry": "0.05 0.05 0.24 0.21"}
+  "guide_card": {"note": "攻略详情里点开头像弹出的卡片。横坐标从卡片左边算起，纵坐标从画面顶上算起；左边按「前台/后台」那行字的右端推算", "band": "0.0000 0.0194 1.0000 0.1694", "position_y": "0.1056 0.1444", "position_right": 0.0719, "char_width": 0.0109, "name": "0.0547 0.0694 0.1562 0.0375", "cost": "0.2266 0.0472 0.0219 0.0417", "bonds": "0.0063 0.1472 0.2391 0.0389", "stars": "0.1031 0.0250 0.0437 0.0208", "carry": "0.05 0.05 0.24 0.21"}
 }

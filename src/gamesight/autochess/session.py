@@ -46,6 +46,7 @@ _MAX_ORBS = 14
 _MAX_GUIDE_TRIES = 6  # 读攻略要点几十下，用户一动键鼠就得重来，多给几次
 _MAX_UNANSWERED = 2  # 连着这么多次没人回答，这次运行就不再问
 _MAX_DIFFICULTY_STEPS = 60
+_MAX_WAIT_SECONDS = 300  # 载入这类要等的画面最多等多久
 _HOME = {"armory", "prep", "shop", "detail", "guide", "guide_detail", "partners", "shop_odds", "equip_track"}
 _STANDING = {"rank": "职级", "promotion_level": "晋升等级", "promotion": "周额外晋升点"}
 _AREA_NAMES = {"front": "前台", "back": "后台", "bench": "备战席"}
@@ -111,6 +112,17 @@ class Summary:
 class _Known:
     signature: np.ndarray
     unit: Unit
+    stars: int | None = None  # 升星后头像几乎不变，只有下面的星星多一颗
+
+
+@dataclass(slots=True)
+class _Watch:
+    """一场战斗的计时。"""
+
+    began: float
+    changed_at: float
+    last: str = ""
+    nudged: bool = False
 
 
 class ChessSession:
@@ -136,6 +148,7 @@ class ChessSession:
         self._stage: tuple[int, int] | None = None
         self._last_hp: int | None = None
         self._lost = False
+        self._watch: _Watch | None = None
         self._visits: Counter[str] = Counter()
         self._last_screen = ""
         self._failures = 0
@@ -231,7 +244,7 @@ class ChessSession:
         """打完一局返回 True；不用打（奖励已满）返回 False。"""
 
         unknown_since: float | None = None
-        came_from = ""
+        came_from, waiting = "", 0.0
         self._stage, self._last_hp, self._lost = None, None, False
         self._chose_difficulty = self._guide_checked = False
         self._guide_tries, self._seen = 0, None
@@ -256,6 +269,16 @@ class ChessSession:
                 self._pause(1.5)
                 continue
             unknown_since, came_from = None, screen
+            if screen != "battle":
+                self._watch = None
+            if rule.kind == "wait" and screen != "battle":
+                waiting = waiting or self.device.clock()
+                if self.device.clock() - waiting >= _MAX_WAIT_SECONDS:
+                    waiting = 0.0
+                    self._help(f"「{rule.name}」过了 {_MAX_WAIT_SECONDS // 60} 分钟还没过去")
+                    continue
+            else:
+                waiting = 0.0
             self._fresh_node = self._fresh_node or screen not in _HOME
             if rule.kind == "stop":
                 raise ChessStuck(f"停在「{rule.name}」：{rule.reason or '需要人来处理'}", expected=True)
@@ -533,21 +556,32 @@ class ChessSession:
                     state.put(slot, None)
                     self._board.pop(slot, None)
                     continue
-                signature = self.see.signature(frame, area, index)
-                unit = self._recall(slot, signature)
+                unit, seen = self._recall(frame, slot), frame
                 if unit is None:
                     unit = self._inspect(slot)
                     frame = self.device.frame()
-                self._board[slot] = _Known(signature, unit)
+                self._board[slot] = self._known(seen, slot, unit)
                 state.put(slot, unit)
 
-    def _recall(self, slot: Slot, signature: np.ndarray) -> Unit | None:
+    def _known(self, frame: np.ndarray, slot: Slot, unit: Unit) -> _Known:
+        place = (frame, slot.area, slot.index)
+        return _Known(self.see.signature(*place), unit, self.see.slot_stars(*place))
+
+    def _recall(self, frame: np.ndarray, slot: Slot) -> Unit | None:
+        """缩略图和星数都没变，就还是原来那个角色。"""
+
+        signature = self.see.signature(frame, slot.area, slot.index)
+        stars = self.see.slot_stars(frame, slot.area, slot.index)
+
+        def same(item: _Known) -> bool:
+            return item.stars == stars and self.see.same_signature(item.signature, signature)
+
         known = self._board.get(slot)
-        if known is not None and self.see.same_signature(known.signature, signature):
+        if known is not None and same(known):
             return known.unit
         # 同一排里挪了位置、或又来一个一样的，缩略图也一样；穿了装备的不能照抄
         for other, item in self._board.items():
-            if other.area == slot.area and not item.unit.items and self.see.same_signature(item.signature, signature):
+            if other.area == slot.area and not item.unit.items and same(item):
                 return item.unit
         return None
 
@@ -700,7 +734,7 @@ class ChessSession:
             state.put(slot, unit)
             self._board.pop(slot, None)
             if unit is not None:
-                self._board[slot] = _Known(self.see.signature(after, slot.area, slot.index), unit)
+                self._board[slot] = self._known(after, slot, unit)
         if self._number("team", after, needed=False) is None and self._look().screen_id != "prep":
             raise LookAgain("上阵后弹出了别的画面")  # 羁绊凑够人数时会让选角色
         return True
@@ -725,12 +759,15 @@ class ChessSession:
         unit = replace(unit, items=min(3, unit.items + 1))
         state.put(slot, unit)
         state.spare_items -= 1
-        self._board[slot] = _Known(self.see.signature(after, slot.area, slot.index), unit)
+        self._board[slot] = self._known(after, slot, unit)
         return True
 
     def _fight(self, state: GameState) -> None:
         if not state.units("front"):
             raise ValueError("前台一个人都没有，没有出战")
+        full = min(state.capacity, len({unit.name for unit in state.units()}))
+        if state.fielded < full:
+            raise ValueError(f"还能再上 {full - state.fielded} 个人，但一直没摆上去，没有出战")
         look = self._look()
         if self._press("protagonist", look, "首领战前先选主角"):
             return
@@ -751,8 +788,8 @@ class ChessSession:
     def _battle(self) -> None:
         """自动战斗，只看不动；很久没变化先按一次自动战斗，还不动就求助。"""
 
-        begin = changed_at = self.device.clock()
-        last, nudged = "", False
+        # 画面一时认不清会退出去再进来，计时不能跟着清零
+        watch = self._watch = self._watch or _Watch(self.device.clock(), self.device.clock())
         by_region = all(self.see.item("regions", name).get("calibrated") for name in ("battle_top", "battle_side"))
         while True:
             self._pause(float(self.timing["battle_poll_seconds"]))
@@ -760,6 +797,9 @@ class ChessSession:
             if by_region:
                 top = self.see.read_region(frame, "battle_top")
                 if top.value is None:
+                    if self.device.clock() - watch.began >= float(self.timing["battle_minutes"]) * 60:
+                        self._watch = None
+                        self._help("战斗画面一直读不出是第几个节点，看看是不是卡住了")
                     return
                 now = top.text + self.see.read_region(frame, "battle_side").text
             else:
@@ -768,19 +808,21 @@ class ChessSession:
                     return
                 now = "".join(look.seen)
             moment = self.device.clock()
-            if now != last:
-                last, changed_at = now, moment
-            if moment - begin >= float(self.timing["battle_minutes"]) * 60:
+            if now != watch.last:
+                watch.last, watch.changed_at = now, moment
+            if moment - watch.began >= float(self.timing["battle_minutes"]) * 60:
+                self._watch = None
                 self._help("这场战斗打得太久了，看看是不是卡住了")
                 return
-            if moment - changed_at < float(self.timing["battle_stall_seconds"]):
+            if moment - watch.changed_at < float(self.timing["battle_stall_seconds"]):
                 continue
             key = self.see.item("keys", "auto_battle")
-            if nudged or not key.get("calibrated"):
+            if watch.nudged or not key.get("calibrated"):
+                self._watch = None
                 self._help("战斗画面很久没有变化，可能没开自动战斗")
                 return
             self.device.key(str(key["scan_code"]), "打开自动战斗")
-            nudged, changed_at = True, moment
+            watch.nudged, watch.changed_at = True, moment
 
     # ---- 几选一 ----
 
@@ -817,8 +859,6 @@ class ChessSession:
                 look = self._look()
                 if look.screen_id != screen:
                     return
-        if picked is None:
-            raise ValueError(f"看不出哪个遭遇难度最低：{'；'.join(texts)[:120]}")
         text, box = options[picked]
         waited = f"，等了 {seconds:.0f} 秒" if seconds >= 1 else ""
         log_service.info("SCRIPT", f"♟️ {name}：选「{text[:40]}」（{by}：{why}{waited}）", {"options": texts})
@@ -840,12 +880,14 @@ class ChessSession:
         where = f"{self._stage[0]}-{self._stage[1]} 之后 " if self._stage else "开局 "
         self.device.metric(f"chess_choice_{self._choices_made}", f"{where}{name}", f"{text[:60]}（{by}：{why[:160]}）")
 
-    def _local_choice(self, screen: str, texts: list[str]) -> tuple[int | None, str, str, str]:
+    def _local_choice(self, screen: str, texts: list[str]) -> tuple[int, str, str, str]:
         """本地规则的选择：（第几个，理由，拿不准的原因，给 agent 看的打分）。"""
 
         if screen == "encounter":
             picked = pick_encounter(texts)
-            return picked, "难度最低", "" if picked is not None else "看不出哪个难度最低", ""
+            if picked is None:
+                return 0, "难度读不出来，选最左边的（一般左边最低）", "看不出哪个难度最低", ""
+            return picked, "难度最低", "", ""
         state = self._seen or GameState(bench=[item.unit for item in self._board.values()])
         ranked = score_options(self.profile, state, texts, self.planner.followed or self.planner.closest(state))
         if not ranked:
@@ -1019,8 +1061,10 @@ class ChessSession:
         return None if frame is None else self._number("enemy_difficulty", frame)
 
     def _finish_game(self, look: Look) -> None:
-        text, words = clean_name("".join(look.seen)), self.profile.ui["result_words"]
-        won, lost = (bool(re.search(words[key], text)) for key in ("win", "lose"))
+        # 逐行整句对：结算页会列出投资的名字，里面也可能有「成功」这样的字
+        words, texts = self.profile.ui["result_words"], [clean_name(line.text) for line in look.lines]
+        lost = any(re.fullmatch(words["lose"], text) for text in texts)
+        won = not lost and any(re.fullmatch(words["win"], text) for text in texts)
         self.summary.games += 1
         if won != lost:
             self.summary.wins += won

@@ -15,7 +15,7 @@ import pytest
 from gamesight.autochess import calibrate
 from gamesight.autochess.choices import score_options, unsure_why
 from gamesight.autochess.guides import UNKNOWN_UNIT, GuideStore
-from gamesight.autochess.models import Action, GameState, Slot
+from gamesight.autochess.models import Action, GameState, Slot, Unit
 from gamesight.autochess.perception import Perception
 from gamesight.autochess.profile import load_profile
 from gamesight.autochess.session import ChessSession, ChessStuck, LookAgain, Options, Stopped
@@ -443,6 +443,26 @@ def test_reads_guides_from_the_game_and_follows_the_best_one(tmp_path: Path) -> 
     assert store.guides == []
 
 
+def test_a_star_up_is_noticed_though_the_portrait_barely_changes() -> None:
+    game = FakeGame(_profile())
+    session, slot = _session(game), Slot("bench", 0)
+    box = game.see.slot_box("bench", 0, (WIDTH, HEIGHT))
+    x, y, step = box.x + box.width / 2, box.y + box.height * 0.86, box.width * 30 / 140
+
+    def frame(stars: int):
+        image = np.full((HEIGHT, WIDTH, 3), 90, dtype=np.uint8)
+        for index in range(stars):
+            left = round(x + (index - (stars - 1) / 2) * step)
+            image[round(y) - 5 : round(y) + 6, left - 4 : left + 5] = (120, 220, 255)
+        return image
+
+    assert [game.see.slot_stars(frame(count), "bench", 0) for count in range(5)] == [None, 1, 2, 3, 4]
+    unit = Unit(game.profile.units["飞霄"], 1)
+    session._board[slot] = session._known(frame(1), slot, unit)
+    assert game.see.same_signature(game.see.signature(frame(1), "bench", 0), game.see.signature(frame(2), "bench", 0))
+    assert session._recall(frame(1), slot) is unit and session._recall(frame(2), slot) is None
+
+
 def test_too_many_unknown_units_means_another_guide() -> None:
     game = FakeGame(_profile(), nodes=1)
     game.misread = set(GUIDES["【1巡海游侠6击破】流萤主C"]["back"][:2])
@@ -708,6 +728,68 @@ def test_what_counts_as_unsure() -> None:
     assert unsure_why(score_options(profile, state, ["获得 6 金币", "失去 10 点生命"]), 1.0) == ""
     assert "分数接近" in unsure_why(score_options(profile, state, ["获得 6 金币", "获得 8 金币"]), 1.0)
     assert "看不懂" in unsure_why(score_options(profile, state, ["获得 6 金币", "星河倒转"]), 1.0)
+
+
+def test_one_lost_drag_is_retried_instead_of_fighting_short_handed() -> None:
+    game = FakeGame(_profile(), nodes=2)
+    original, drags, fielded = game.drag, 0, []
+
+    def drag(start, end, reason):
+        nonlocal drags
+        drags += 1
+        if game.screen != "guide" and drags % 4 == 0:
+            return
+        original(start, end, reason)
+
+    def click(x, y, reason, press=game.click):
+        if reason == "出战":
+            state = game.sim.state
+            fielded.append((state.fielded, min(state.capacity, len({unit.name for unit in state.units()}))))
+        press(x, y, reason)
+
+    game.drag, game.click = drag, click
+    _session(game).run()
+    assert drags > 4 and all(up == full for up, full in fielded)
+
+
+def test_drags_that_never_work_end_in_asking_not_fighting() -> None:
+    game = FakeGame(_profile(), nodes=2)
+    game.drag = lambda *_args: None
+    with pytest.raises(ChessStuck):
+        _session(game).run()
+    assert game.screen in {"prep", "shop"} and game.step == 0
+
+
+def test_unreadable_battles_and_endless_loading_end_in_asking() -> None:
+    game = FakeGame(_profile())
+    game.screen = "battle"
+
+    def frame():
+        game.lines = []
+        game._write("伤害", "0.92 0.19 0.04 0.02")
+        return np.full((HEIGHT, WIDTH, 3), 40, dtype=np.uint8)
+
+    game.frame = frame
+    with pytest.raises(ChessStuck):
+        _session(game).run()
+    assert len(game.asked) == 1 and game.now < 2000
+
+
+@pytest.mark.parametrize(("texts", "wins", "losses"), [
+    (["对局结束", "成功经验"], 0, 0), (["对局失败", "成功经验"], 0, 1), (["对局胜利", "成功经验"], 1, 0),
+])  # fmt: skip
+def test_result_is_not_guessed_from_other_words(texts, wins, losses) -> None:
+    game = FakeGame(_profile())
+    game.screen = "result"
+    session = _session(game)
+    look = session._look()
+    game.lines = []
+    for index, text in enumerate(texts):
+        game._write(text, f"0.4 {0.2 + 0.1 * index} 0.2 0.1")
+    look.lines = list(game.lines)
+    session._press_blank = session._press = lambda *_args: setattr(game, "screen", "prep") or True
+    session._finish_game(look)
+    assert (session.summary.wins, session.summary.losses) == (wins, losses)
 
 
 def test_frozen_battle_turns_on_auto_battle_once_then_asks() -> None:

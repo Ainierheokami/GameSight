@@ -164,6 +164,7 @@ def test_follows_the_applied_guide_and_otherwise_the_closest_one(profile) -> Non
 def test_encounter_takes_the_lowest_difficulty_or_gives_up() -> None:
     assert pick_encounter(["敌人难度 5 奖励多", "敌人难度 2", "敌人难度 3"]) == 1
     assert pick_encounter(["看不懂", "敌人难度 2"]) is None
+    assert pick_encounter(["遭遇其三 奖励预览 金币", "遭遇其一 奖励预览 金币"]) == 1
 
 
 @pytest.mark.parametrize("seed", range(6))

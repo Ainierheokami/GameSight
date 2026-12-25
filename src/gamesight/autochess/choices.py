@@ -66,13 +66,15 @@ def unsure_why(ranked: list[Scored], gap: float) -> str:
 
 
 def pick_encounter(options: list[str]) -> int | None:
-    """遭遇节点选难度最低的；读不出难度就不替用户选。"""
+    """遭遇节点选难度最低的：标题「遭遇其一」到「其三」一个比一个难；读不出来返回 None。"""
 
     levels = []
     for index, text in enumerate(options):
         found = re.search(r"难度\D{0,4}(\d+)", text)
         if found:
             levels.append((int(found.group(1)), index))
+        elif found := re.search(r"其([一二三四五])", text):
+            levels.append(("一二三四五".index(found.group(1)), index))
         elif "简单" in text or "普通" in text:
             levels.append((0 if "简单" in text else 1, index))
     return min(levels)[1] if levels and len(levels) == len([text for text in options if text.strip()]) else None
