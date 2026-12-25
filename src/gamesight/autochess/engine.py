@@ -372,8 +372,10 @@ class Planner:
             if slot not in needed and not self._phase.blocked[Action("sell", source=slot).key()]
         ]
         singles = [item for item in spare if item[2].star < 2]
+        wanted = self.target.areas if self.target else {}
+        # 攻略要凑的先留着，除非别的都已经凑到两张
+        singles = [item for item in singles if item[2].name not in wanted and state.copies(item[2].name, 1) < 2] or singles
         if not singles:  # 合成过的只在没有别的可卖、阵容里也不要它时才卖
-            wanted = self.target.areas if self.target else {}
             singles = [item for item in spare if item[2].name not in wanted]
         if not singles:
             return None

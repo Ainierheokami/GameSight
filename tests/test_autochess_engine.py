@@ -187,6 +187,17 @@ def test_simulator_rejects_illegal_actions(profile) -> None:
         sim.apply(Action("refresh"))
 
 
+def test_guide_units_outlast_other_single_cards(profile) -> None:
+    cheap = min(profile.units.values(), key=lambda info: info.cost)
+    dear = max((info for info in profile.units.values() if not info.trial), key=lambda info: info.cost)
+    state = GameState(level=3, capacity=0)
+    state.bench[0], state.bench[1] = Unit(cheap, 1), Unit(dear, 1)
+    state.front[0] = Unit(next(info for info in profile.units.values() if info.cost == 4), 3)
+    planner = Planner(profile)
+    planner.target = Target("", {cheap.name: ""}, {}, frozenset())
+    assert planner._sell_worst(state).source == Slot("bench", 1)
+
+
 def test_combined_units_are_kept_while_anything_else_can_be_sold(profile) -> None:
     names = [info for info in profile.units.values()]
     state = GameState(level=3, capacity=0)

@@ -1246,6 +1246,10 @@ class ChessSession:
     def _bond_shop(self, look: Look) -> None:
         """羁绊自带的小商店，用它自己的货币：买得起就挑最贵的买，买不起就关掉。"""
 
+        self._pause(float(self.timing["settle_seconds"]))  # 牌是一张张翻出来的
+        look = self._look()
+        if look.screen_id != "bond_shop":
+            return
         money = self.see.read_region(look.frame, "bond_shop_money").value
         width, height = look.size
         offers = []
