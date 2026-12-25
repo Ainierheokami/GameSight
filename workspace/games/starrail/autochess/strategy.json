@@ -101,6 +101,7 @@
     "new_unit": 0.2,
     "lineup_unit": 2.0,
     "unsure_gap": 1.0,
+    "aura_rerolls": 3,
     "hp_loss": 12.0,
     "keywords": [
       {"pattern": "金币", "score": 2.0, "why": "给金币"},

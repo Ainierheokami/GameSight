@@ -204,6 +204,7 @@ class ChessSession:
         # 备战做到一半被打断时的局面：回来对得上就接着做，不用收起商店从头读一遍
         self._halfway: GameState | None = None
         self._protagonist = ""  # 刚放上去当主角的人
+        self._rerolls = 0  # 这次选光环已经花钱换过几张
         self._partial = False  # 场上的人是选主角途中临时看的：星数可能不准，没看备战席
         self._stage: tuple[int, int] | None = None
         self._last_hp: int | None = None
@@ -1264,6 +1265,30 @@ class ChessSession:
             raise ValueError("替换光环的提示里没找到按钮")
         self._until_left("aura_swap")
 
+    def _aura_rerolls(self, look: Look, options: list[tuple[str, Rect]]) -> list[tuple[str, Rect]]:
+        """每张光环下面的「刷新」：（给人看的说明，按钮位置），和光环一一对应；没次数、没钱或读不清就是空的。"""
+
+        banner = re.search(r"(\d+)\s*刷新还剩\s*(\d+)\s*次", " ".join(line.text for line in look.lines))
+        gold = self._number("protagonist_gold", look.frame, needed=False)
+        if not banner or gold is None or self._rerolls >= int(self.profile.strategy["choices"].get("aura_rerolls", 0)):
+            return []
+        cost, left = int(banner[1]), int(banner[2])
+        if self._seen is not None:
+            self._seen.gold = gold
+        buttons = [line.box for line in self.see.lines_in(look, "protagonist_rerolls") if "刷新" in line.text]
+        if left < 1 or gold < cost or len(buttons) != len(options):
+            return []
+        buttons.sort(key=lambda box: box.x)
+        order = sorted(range(len(options)), key=lambda index: options[index][1].x)
+        return [(f"花 {cost} 金币把选项 {index + 1} 换成别的光环（换掉就没了，还能换 {left} 次）", buttons[order.index(index)]) for index in range(len(options))]
+
+    def _reroll_aura(self, texts: list[str], words: str, box: Rect, why: str) -> None:
+        self._rerolls += 1
+        log_service.info("SCRIPT", f"♟️ 选择主角光环：{words.split('（')[0]}（{why}）", {"options": texts})
+        self.device.click(box.x + box.width // 2, box.y + box.height // 2, "换一张光环")
+        self._pause(1.5)  # 新的一张翻出来
+        self._asked_choice = ""
+
     def _place_protagonist(self, text: str) -> None:
         """光环选好后，把角色拖到中间的空位。"""
 
@@ -1364,13 +1389,19 @@ class ChessSession:
             return
         local, why, doubt, scores = choice
         picked, by, seconds = local, "本地规则", 0.0
+        rerolls = self._aura_rerolls(look, options) if screen == "protagonist" else []
         mark = clean_name("".join(texts))
         if self.options.choices == "agent" or (self.options.choices == "hybrid" and doubt):
             if not _same_text(mark, self._asked_choice):  # 同一批选项只问一次，画面变动后接着用问来的答案
                 began = time.monotonic()
-                self._answer = self._ask_choice(screen, name, texts, scores, doubt, hp, [self._with_effect(text) for text in texts])
+                self._answer = self._ask_choice(screen, name, texts, scores, doubt, hp, [self._with_effect(text) for text in texts], [words for words, _box in rerolls])
                 self._asked_choice, seconds = mark, time.monotonic() - began
             answer, number, who, note = self._answer
+            if number > len(texts) + len(rerolls):  # 重看时没读到刷新按钮
+                answer, number = "lost", 0
+            if number > len(texts):
+                self._reroll_aura(texts, *rerolls[number - len(texts) - 1], f"{who}：{note}")
+                return
             if number and is_deadly(texts[number - 1], hp):
                 why = f"{who}选了第 {number} 个，会扣光生命，没听；{why}"
             elif number:
@@ -1385,6 +1416,9 @@ class ChessSession:
                 look = self._look()
                 if look.screen_id != screen:
                     return
+        elif useless := [index for index, text in enumerate(texts) if rerolls and self._aura_unit(text) is None]:
+            self._reroll_aura(texts, *rerolls[useless[0]], "场上没人用得上")
+            return
         text, box = options[picked]
         waited = f"，等了 {seconds:.0f} 秒" if seconds >= 1 else ""
         log_service.info("SCRIPT", f"♟️ {name}：选「{text[:40]}」（{by}：{why}{waited}）", {"options": texts})
@@ -1407,6 +1441,7 @@ class ChessSession:
         """每次选择都进报告；确认没生效、又选了一遍的不重复记。"""
 
         entry = (self._stage, name, clean_name(text)[:20])
+        self._rerolls = 0
         if entry != self._last_choice:
             self._last_choice = entry
             self._choices_made += 1
@@ -1471,7 +1506,7 @@ class ChessSession:
             text += f"；现在没有连胜，连着赢能多拿（2 场起每场 {profile.streak_bonus(2)}，5 场起每场 {profile.streak_bonus(5)}）"
         return text + "。通关时小队生命越多，职级加得越多。"
 
-    def _ask_choice(self, screen: str, name: str, texts: list[str], scores: str, doubt: str, hp: int | None, told: list[str] | None = None) -> tuple[str, int, str, str]:
+    def _ask_choice(self, screen: str, name: str, texts: list[str], scores: str, doubt: str, hp: int | None, told: list[str] | None = None, more: list[str] | None = None) -> tuple[str, int, str, str]:
         if self._unanswered >= _MAX_UNANSWERED:
             return "unavailable", 0, "", ""
         state, target = self._seen, self.planner.followed
@@ -1479,6 +1514,8 @@ class ChessSession:
         for index, text in enumerate(texts):
             facts = unit_facts(self.profile, state, text) if state is not None and not self._partial else ""
             lines.append(f"选项 {index + 1}：{told[index] if told else text}" + (f"\n  （算好的：{facts}）" if facts else ""))
+        texts = texts + (more or [])
+        lines += [f"选项 {len(texts) - len(more or []) + index + 1}：{text}" for index, text in enumerate(more or [])]
         if scores:
             lines.append(scores if screen == "encounter" else f"本地打分（仅供参考）：\n{scores}")
         if state is not None:

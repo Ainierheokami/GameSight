@@ -86,6 +86,7 @@ class FakeGame:
         self.forbidden_name = ""
         self.points, self.unfinished = "0/18000", ""  # unfinished：没打完那局的标题
         self.running = "标准博弈 1-1"
+        self.new_auras, self.aura_gold = [], 21  # 刷新光环会换成的、选光环页面上的金币
         self.auras, self.aura, self.protagonist = (), "", ""  # 还要选主角时的光环、选中的光环、放上去的人
         self.recruits = ["飞霄", "流萤", "托帕"]
         self.items = {"电磁弹射器": "使装备者的战技伤害提高 20%", "物质分解液": "攻击后使敌方防御力降低 15%"}
@@ -211,6 +212,11 @@ class FakeGame:
             self._write("选择一个角色获得主角光环", "0.40 0.07 0.20 0.03")
             for index, text in enumerate(self.auras):
                 self._write(text, f"{0.15 + 0.55 * index} 0.40 0.10 0.10")
+                if self.new_auras:
+                    self._write("刷新" + " " * index, f"{0.23 + 0.56 * index} 0.70 0.03 0.03")
+            if self.new_auras:
+                self._write(f"1 刷新还剩{len(self.new_auras)}次", "0.45 0.11 0.10 0.03")
+                self._write(str(self.aura_gold), regions["protagonist_gold"]["box"])
             if not self.protagonist:
                 self._write("尚未选择角色作为主角", regions["protagonist_hint"]["box"])
             self._write("确认", buttons["confirm_protagonist"]["region"])
@@ -394,6 +400,10 @@ class FakeGame:
             self.screen = "protagonist"
         elif hit == "返回备战界面":
             self.screen = "prep_aura"
+        elif self.screen == "protagonist" and str(hit).strip() == "刷新":
+            auras, self.aura_gold = list(self.auras), self.aura_gold - 1
+            auras[x > WIDTH / 2] = self.new_auras.pop(0)
+            self.auras = tuple(auras)
         elif self.screen == "protagonist" and hit in self.auras:
             self.aura = hit
         elif self.screen == "protagonist" and hit == "确认":
@@ -1359,6 +1369,35 @@ def test_calibration_reads_marks_and_only_accepts_what_was_read(tmp_path: Path) 
     assert saved["regions.gold"]["box"] == "0.1 0.2 0.3 0.4" and not saved["regions.gold"]["calibrated"]
     assert saved["slots.bench"]["centers"][1] == "0.5 0.6"
     assert calibrate.main([str(folder), "--set", "regions.gold=2 0 0 0"]) == 2
+
+
+@pytest.mark.parametrize(("choices", "gold", "answers", "expected"), [
+    ("agent", 21, ["4", "1"], "聚光灯"),  # 换掉第 2 张，再选第 1 张
+    ("local", 21, [], "独角戏"),  # 没人能用的那张才自己换
+    ("local", 0, [], "四维狂潮"),  # 没钱就不换
+    ("agent", 21, ["4", "4", "4", "4"], None),  # 最多换 3 张，之后就没有这个选项
+])  # fmt: skip
+def test_an_aura_nobody_wants_can_be_swapped_for_a_coin(choices, gold, answers, expected) -> None:
+    game = FakeGame(_profile())
+    game.screen, game.aura_gold = "protagonist", gold
+    game.sim.state.put(Slot("front", 0), Unit(next(iter(game.profile.units.values())), 3))
+    game.auras = ("聚光灯 输出 该角色获得40%强度", "四维狂潮 9费 仅限 9费角色生效：获得15%伤害增幅")
+    if choices == "local":
+        game.auras = ("五维狂潮 9费 仅限 9费角色生效：获得15%伤害增幅", "四维狂潮 9费 仅限 9费角色生效：获得15%伤害增幅")
+    game.new_auras = ["独角戏 输出 该角色获得50%强度"] * 5
+    session = _session(game, choices=choices)
+    session._seen, session._attached, session._mode_seen = game.sim.state.clone(), True, True
+    game.answers = list(answers)
+    for _ in range(8):
+        look = session._look()
+        if look.screen_id != "protagonist":
+            break
+        session._choose("protagonist", look)
+    used = 21 - game.aura_gold if gold else 0
+    if expected is None:
+        assert used == 3 and "换成别的光环" not in game.asked[-1][0]
+    else:
+        assert used == (1 if choices == "agent" else 2 if gold else 0) and (game.aura.startswith(expected) or not gold)
 
 
 def test_the_protagonist_gets_an_aura_that_fits() -> None:
