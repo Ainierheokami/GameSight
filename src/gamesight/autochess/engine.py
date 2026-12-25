@@ -68,6 +68,8 @@ class Planner:
         self.target: Target | None = None
         # 游戏里应用了哪套攻略就一直凑哪套
         self.followed: Target | None = None
+        # 装备拖过去没穿上的人（多半满了）和次数：先给别人
+        self.refused: Counter[str] = Counter()
 
     # ---- 每个备战阶段 ----
 
@@ -420,20 +422,24 @@ class Planner:
         return None
 
     def _equip(self, state: GameState) -> Action | None:
-        if state.spare_items <= 0:
+        if state.item_at >= state.spare_items:
             return None
         carries = self.target.carries if self.target is not None else frozenset()
         ready = [
             (slot, unit)
-            for slot, unit in state.slots("front")
+            for slot, unit in state.slots("front", "back")
             if unit.items < MAX_ITEMS
             and (unit.star >= 2 or state.plane >= 2 or unit.name in carries or state.last_node_of_plane or self.in_danger(state))
-            and not self._phase.blocked[Action("equip", index=0, target=slot).key()]
+            and not self._phase.blocked[Action("equip", index=state.item_at, target=slot).key()]
         ]
         if not ready:
             return None
         # 集中给一个主力，比平摊有用
         slot, unit = max(
-            ready, key=lambda item: (item[1].name in carries, item[1].items > 0, self.power(item[1]), -item[0].index)
-        )
-        return Action("equip", index=0, target=slot, reason=f"装备给 {unit.name}")
+            ready,
+            key=lambda item: (
+                -self.refused[item[1].name], item[0].area == "front", item[1].name in carries, item[1].items > 0,
+                self.power(item[1]), -item[0].index,
+            ),
+        )  # fmt: skip
+        return Action("equip", index=state.item_at, target=slot, reason=f"装备给 {unit.name}")

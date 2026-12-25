@@ -87,6 +87,8 @@ class FakeGame:
         self.points, self.unfinished = "0/18000", ""  # unfinished：没打完那局的标题
         self.running = "标准博弈 1-1"
         self.auras, self.aura, self.protagonist = (), "", ""  # 还要选主角时的光环、选中的光环、放上去的人
+        self.full: set[str] = set()  # 身上穿满了、再给也穿不上的人
+        self.useless_items = 0  # 最上面几件不是能穿的
         self.aura_owners: list[str] = []  # 已经有主角光环的人，再给会弹提示
         self.mode, self.locked = "标准", ""
         self.level, self.applied = 40, ""
@@ -425,7 +427,9 @@ class FakeGame:
         source, target = self._slot_at(*start), self._slot_at(*end)
         assert source and target
         if source[0] == "items":
-            self.sim.apply(Action("equip", index=source[1], target=Slot(*target)))
+            unit = self.sim.state.at(Slot(*target))
+            if unit and unit.name not in self.full and source[1] >= self.useless_items:
+                self.sim.apply(Action("equip", index=source[1], target=Slot(*target)))
         else:
             self.sim.apply(Action("move", source=Slot(*source), target=Slot(*target)))
 
@@ -1292,6 +1296,28 @@ def test_the_protagonist_gets_an_aura_that_fits() -> None:
         game.auras = ("四维狂潮 9费 获得羁绊。仅限 9费角色生效：获得15%伤害增幅", "前台专家 前台 输出 该角色获得40%前台强度")
         assert session.run().games == 1
         assert game.aura.startswith("前台专家") and game.protagonist and game.asked == []
+
+
+def test_items_go_to_someone_else_when_the_first_choice_is_full() -> None:
+    def dress(useless: int = 0) -> tuple[FakeGame, list[str], int]:
+        game = FakeGame(_profile())
+        game.screen, state = "prep", game.sim.state
+        state.plane, state.bench, state.spare_items = 2, [None] * 9, 3
+        for index, info in enumerate(list(game.profile.units.values())[:3]):
+            state.put(Slot("front" if index < 2 else "back", index), Unit(info, 3 - index))
+        session = _session(game)
+        view = state.clone()
+        first = session.planner._equip(view)
+        game.full, game.useless_items, tries = {view.at(first.target).name}, useless, 0
+        while (action := session.planner._equip(view)) is not None:
+            tries += 1
+            assert tries < 20 and session._do_equip(action, view)
+        return game, [unit.name for unit in state.units() if unit.items], tries
+
+    game, dressed, _tries = dress()
+    assert game.sim.state.spare_items == 0 and dressed and not game.full & set(dressed)
+    game, dressed, _tries = dress(useless=1)  # 第一件谁都穿不上，后面的照样给
+    assert game.sim.state.spare_items < 3 and dressed
 
 
 @pytest.mark.parametrize("alone", [False, True])

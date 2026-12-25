@@ -58,6 +58,8 @@ class GameState:
     bench: list[Unit | None] = field(default_factory=lambda: [None] * 9)
     # 装备栏里还没穿上的件数
     spare_items: int = 0
+    # 从第几件开始给；前面的谁都穿不上，跳过
+    item_at: int = 0
     last_fight_lost: bool = False
     last_node_of_plane: bool = False
 

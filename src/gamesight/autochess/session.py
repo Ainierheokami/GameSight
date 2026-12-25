@@ -46,6 +46,8 @@ _MAX_VISITS = 4
 _MAX_FAILURES = 4
 _MAX_RELOOKS = 12
 _MAX_ORBS = 14
+_EQUIP_TRIES = 3  # 一件装备换过几个人都穿不上，就换下一件
+_MAX_EQUIP_MISSES = 6  # 一个备战阶段里最多白拖几次
 _MAX_GUIDE_TRIES = 6  # 读攻略要点几十下，用户一动键鼠就得重来，多给几次
 _MAX_UNANSWERED = 2  # 连着这么多次没人回答，这次运行就不再问
 _MAX_DIFFICULTY_STEPS = 60
@@ -196,6 +198,7 @@ class ChessSession:
         self._seen: GameState | None = None  # 最近一次读到的棋盘，几选一时拿来参考
         self._guides = GuideReader(self, guides or GuideStore())
         self._guide_checked = self._equip_failed = False
+        self._equip_misses = 0
         self._chose_difficulty = False
         self._fresh_node = True
 
@@ -634,7 +637,7 @@ class ChessSession:
             self._lost = self._last_hp is not None and state.hp < self._last_hp
             self._last_hp = state.hp
             self._failures = self._relooks = 0
-            self._equip_failed = False
+            self._equip_failed, self._equip_misses = False, 0
             self.planner.begin_phase()
             if not self._attached:
                 self._attach(self._stage)
@@ -1086,12 +1089,19 @@ class ChessSession:
         after = self._until(
             lambda image: any(not self.see.same_signature(before[i], self.see.signature(image, "items", i)) for i in range(count))
         )
-        if after is None:  # 有的不是能穿的装备；这个阶段先不管，不影响打
-            log_service.info("SCRIPT", "♟️ 这件装备给不出去，先留着")
-            state.spare_items, self._equip_failed = 0, True
-            return True
         unit = state.at(slot)
         assert unit is not None
+        if after is None:  # 多半是这个人穿满了，换个人；换了人还不行就是这件不能穿，换下一件
+            self.planner.block(action)
+            self.planner.refused[unit.name] += 1
+            self._equip_misses += 1
+            log_service.info("SCRIPT", f"♟️ {unit.name} 穿不上这件")
+            if self._equip_misses % _EQUIP_TRIES == 0:
+                state.item_at += 1
+            if self._equip_misses >= _MAX_EQUIP_MISSES:
+                state.spare_items, self._equip_failed = 0, True
+            return True
+        self.planner.refused.pop(unit.name, None)
         unit = replace(unit, items=min(3, unit.items + 1))
         state.put(slot, unit)
         state.spare_items -= 1
