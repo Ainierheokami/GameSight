@@ -844,6 +844,8 @@ class ChessSession:
             screen = self._look().screen_id
             if screen != "prep":  # 还在棋盘上就是没点上，再点一次
                 raise LookAgain("点开后弹出了别的画面")
+            if not self.see.occupied(self.device.frame(), slot.area, slot.index):
+                raise LookAgain("刚才画面还在动，这一格其实是空的")
         else:
             raise ValueError(f"点开{_slot_name(slot)}后没看到角色详情")
         for _ in range(3):  # 面板展开时字还没出全
@@ -1393,7 +1395,13 @@ class ChessSession:
 
     def _start_game(self, look: Look) -> None:
         name = self._mode_entry()["name"]
-        if name not in self._badge(look.frame):
+        frame = look.frame
+        for _ in range(4):  # 刚切到这页时标记还在淡入
+            if name in self._badge(frame):
+                break
+            self._pause(0.5)
+            frame = self.device.frame()
+        else:
             raise ChessStuck(f"开始前没有看到「{name}」的标记，没有开始", expected=True)
         if not self._chose_difficulty:
             self._set_difficulty(look)

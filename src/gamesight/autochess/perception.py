@@ -142,7 +142,12 @@ class Perception:
             reading = self._interpret(entry, [line for line in seen if _center_in(line.box, area)])
             if reading.value is not None or (reading.text and entry.get("read") != "number" and "pattern" not in entry):
                 return reading
-        return self._interpret(entry, self._read_tight(frame, entry["box"]))
+        reading = self._interpret(entry, self._read_tight(frame, entry["box"]))
+        if reading.value is None and (entry.get("read") == "number" or "pattern" in entry):
+            plain = self._interpret(entry, self.read_lines(frame, entry["box"]))  # 放大补边偶尔反而认坏（Lv.3 → E^7）
+            if plain.value is not None:
+                return plain
+        return reading
 
     def lines_in(self, look: Look, name: str) -> list[TextLine]:
         area = parse_region(self.item("regions", name)["box"], look.size)

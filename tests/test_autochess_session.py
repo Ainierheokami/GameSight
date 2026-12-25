@@ -1098,6 +1098,15 @@ def test_small_regions_are_enlarged_and_boxes_map_back() -> None:
     assert (line.box.x, line.box.y, line.box.width, line.box.height) == (645, 362, 4, 6)
 
 
+def test_a_number_the_enlarged_crop_misreads_is_read_again_as_shown() -> None:
+    class Reader:
+        def read(self, frame, *, region=None, lang=""):
+            return [TextLine("Lv.3" if region else "E^7", 1.0, Rect(250, 890, 80, 40), ())]
+
+    see = Perception(load_profile(FOLDER), reader=Reader())
+    assert see.read_region(np.zeros((1080, 1920, 3), np.uint8), "level").value == 3
+
+
 def test_shipped_ui_data_is_well_formed_and_only_real_screenshots_count_as_calibrated() -> None:
     profile = load_profile(FOLDER)
     for key, item in calibrate.entries(profile.ui).items():
