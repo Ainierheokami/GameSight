@@ -529,7 +529,8 @@ class ChessSession:
             if self._lobby(look):
                 return False
         elif screen == "modes":
-            self._pick_mode(look)
+            if self._pick_mode(look):
+                return True
         elif screen == "difficulty":
             self._start_game(look)
         elif rule.leave:
@@ -1546,12 +1547,24 @@ class ChessSession:
             raise ValueError("没找到开始的按钮")
         return False
 
-    def _pick_mode(self, look: Look) -> None:
-        """只进要打的那个模式；进不去就停下，绝不换成另一个。"""
+    def _pick_mode(self, look: Look) -> bool:
+        """只进要打的那个模式；进不去就停下，绝不换成另一个。返回 True 表示手上这局已经在别处结算完了。"""
 
         if self._resume(look):
-            return
+            return False
         name = self._mode_entry()["name"]
+        if self._own_match and self.memory.stage is not None and self.see.find_button(look, f"enter_{self.mode}") is not None:
+            # 这次在打的那局没了「继续进度」：结算页被别人点过去了。算打完，不能当成断线再开一局
+            node = f"{self.memory.stage[0]}-{self.memory.stage[1]}"
+            ending = f"，职级升到 {self._promoted}" if self._promoted else ""
+            log_service.info("SCRIPT", f"♟️ 打到 {node} 的那一局已经结算了{ending}，没看到结算页，胜负不计")
+            self.summary.games += 1
+            self._promoted = ""
+            self._report_match()
+            self.memory.forget_match()
+            self._attached = self._own_match = False
+            self._remember()
+            return True
         if self.see.find_button(look, f"enter_{self.mode}") is not None:
             self._read_standing(look)
             if self._mode_entry().get("ranked"):
@@ -1560,9 +1573,10 @@ class ChessSession:
                 log_service.info("SCRIPT", f"♟️ {name}会影响职级" + ("；这一局是晋升赛" if promotion else "，这一局不是晋升赛"))
                 self.device.metric("chess_promotion", "晋升赛", "是" if promotion else "否")
             self._press(f"enter_{self.mode}", look, f"进入{name}")
-            return
+            return False
         if self._visits["modes"] > 2 or not self._press(f"pick_{self.mode}", look, f"选{name}"):
             raise ChessStuck(f"进不了{name}，没有开始，也没有改打别的模式", expected=True)
+        return False
 
     def _start_game(self, look: Look) -> None:
         name = self._mode_entry()["name"]

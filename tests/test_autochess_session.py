@@ -1325,6 +1325,25 @@ def test_items_go_to_someone_else_when_the_first_choice_is_full() -> None:
     assert game.sim.state.spare_items < 3 and dressed
 
 
+def test_a_match_settled_by_someone_else_does_not_start_another() -> None:
+    """求助时帮忙的人把结算页也点过去了，脚本回来只看到主界面：这局算打完，不能再开一局。"""
+
+    game = FakeGame(_profile())
+    session = _session(game)
+    real, fights = session._fight, []
+
+    def fight(*args):
+        real(*args)
+        fights.append(1)
+        if len(fights) == 2:
+            game.screen, game.unfinished = "lobby", ""
+
+    session._fight = fight
+    summary = session.run()
+    assert len(fights) == 2 and game.screen == "modes"  # 没有再点「进入」
+    assert (summary.games, summary.wins, summary.losses) == (1, 0, 0) and session.memory.stage is None
+
+
 def test_a_promotion_is_reported_and_passed() -> None:
     """首领没打死但撑到了最后：先弹职级提升，再是写着「挑战结束」的结算。"""
 
