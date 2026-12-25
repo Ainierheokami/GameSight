@@ -138,6 +138,11 @@ def compose_summary(report: dict[str, Any]) -> str:
     stamina = report.get("stamina") or {}
     if stamina.get("spent") is not None:
         parts.append(f"消耗{stamina.get('name') or '体力'} {stamina['spent']}")
+    latest = stamina.get("after") if stamina.get("after") is not None else stamina.get("before")
+    if latest is not None and outcome != "running":
+        limit = f"/{stamina['limit']}" if stamina.get("limit") else ""
+        when = "" if stamina.get("after") is not None or stamina.get("spent") is None else "开始时"
+        parts.append(f"{when}{stamina.get('name') or '体力'} {latest}{limit}")
     if skipped:
         parts.append(f"{len(skipped)} 个脚本中途跳过：{'、'.join(skipped)}")
     if report.get("assists"):

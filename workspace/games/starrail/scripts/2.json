@@ -3,12 +3,11 @@
   "id": "2",
   "game_id": "starrail",
   "name": "登陆游戏",
-  "description": "使用OCR识别点击进入（抗动态星空背景）并在完成后等待加载进入大世界",
+  "description": "等更新下载完、点「点击进入」，一直到真的进了大世界才算成功；更新后要重启也会自己点确认",
   "enabled": true,
   "steps": [
     "foreground_window",
-    "find_any(text=\"点击进入\", path=\"asset://login_enter_btn2\", region=\"0.30 0.80 0.40 0.18\", confidence=0.82, action=\"click\", timeout_seconds=35, on_failure=\"skip\")",
-    "sleep(seconds=18)"
+    "ensure_screen(screen=\"world\", timeout_seconds=600)"
   ],
   "scope": "game"
 }
