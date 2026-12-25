@@ -101,6 +101,8 @@
     "new_unit": 0.2,
     "lineup_unit": 2.0,
     "unsure_gap": 1.0,
+    "support_bonds": ["治疗", "守护"],
+    "support_units": ["星期日", "知更鸟", "花火", "缇宝", "寒鸦", "刻律德菈", "椒丘", "忘归人"],
     "aura_rerolls": 3,
     "hp_loss": 12.0,
     "keywords": [

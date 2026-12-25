@@ -27,7 +27,7 @@ from gamesight.autochess.profile import ChessProfile, clean_name
 from gamesight.core.logging_service import log_service
 from gamesight.core.contracts import Rect
 from gamesight.core.recovery import GameInterrupted
-from gamesight.vision.ocr import find_in_lines, parse_region
+from gamesight.vision.ocr import find_in_lines, normalize_text, parse_region
 
 # 没有这些就没法打，启动时先查
 ESSENTIAL = {
@@ -1254,7 +1254,10 @@ class ChessSession:
     # ---- 几选一 ----
 
     def _aura_unit(self, text: str) -> tuple[Slot, Unit] | None:
-        """主角光环给谁：用得上的人里，主 C 优先，再看战力和身上的装备。"""
+        """主角光环给谁：用得上的人里，主 C 优先，再看战力和身上的装备。
+
+        标题写着「输出」的不给辅助，写着「辅助」的先给辅助：每人只有一个光环位，别占了主 C 的。
+        """
 
         state = self._seen
         units = [(slot, unit) for area in ("front", "back") for slot, unit in state.slots(area)] if state else []
@@ -1262,7 +1265,16 @@ class ChessSession:
         carries = target.carries if target else frozenset()
         fits = [item for item in units if fits_aura(text, item[1], item[0].area)]
         fits = [item for item in fits if item[1].name not in self.memory.auras] or fits  # 每人只能有一个
-        return max(fits, key=lambda item: (item[1].name in carries, self.planner.power(item[1]) * (2 + item[1].items)), default=None)
+        rules, head = self.profile.strategy["choices"], re.split("获得|该角色|使", normalize_text(text))[0]
+        helpers = {info.name for info in self.profile.units.values() if set(info.bonds) & set(rules.get("support_bonds", ()))} | set(rules.get("support_units", ()))
+
+        def suits(name: str) -> int:
+            main = name in carries
+            if "辅助" in head:
+                return 0 if main else 2 if name in helpers else 1
+            return 2 if main else 0 if "输出" in head and name in helpers else 1
+
+        return max(fits, key=lambda item: (suits(item[1].name), self.planner.power(item[1]) * (2 + item[1].items)), default=None)
 
     def _swap_aura(self, look: Look) -> None:
         """要给的人已经有光环了：场上还有别人就取消、换一个人给，两个都留着；都有了才替换。"""

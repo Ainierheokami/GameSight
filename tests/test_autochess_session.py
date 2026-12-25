@@ -1976,3 +1976,30 @@ def test_the_report_uses_the_health_and_rank_shown_at_the_very_end() -> None:
     session._report()
     assert game.metrics["chess_hp"] == 31 and game.metrics["chess_rank"] == "A6 投资大师1 → 投资大师2"
     assert game.metrics["chess_promoted"] == "投资大师2"
+
+
+def test_a_damage_aura_and_a_support_aura_go_to_different_people() -> None:
+    """输出类不给奶妈，辅助类不占主 C 的光环位；没写哪类的照旧给主 C。"""
+
+    game = FakeGame(_profile())
+    session, units = _session(game), game.profile.units
+    strategy = game.profile.strategy["choices"]
+    healer = next(info for info in units.values() if "治疗" in info.bonds)
+    others = [info for info in units.values() if not set(info.bonds) & set(strategy["support_bonds"]) and info.name not in strategy["support_units"]]
+    main, plain = others[:2]
+    state = game.sim.state
+    state.put(Slot("front", 0), Unit(main, 1))
+    state.put(Slot("front", 1), Unit(healer, 3))  # 战力最高
+    state.put(Slot("front", 2), Unit(plain, 2))
+    session._seen = state.clone()
+    session.planner.power = lambda unit: unit.star  # 只看星级，好确认不是靠战力挑的
+    session.planner.target = session.planner.followed = SimpleNamespace(carries=frozenset({main.name}))
+
+    def given(text: str) -> str:
+        return session._aura_unit(text)[1].name
+
+    assert given("战技精英 战技输出 该角色获得30%伤害增幅") == main.name
+    assert given("心灵激励师 速度辅助 该角色获得20%速度增幅") == healer.name
+    assert given("双数跃迁 升星 该角色在进入战斗前升星") == main.name
+    session.memory.auras.append(main.name)
+    assert given("战技精英 战技输出 该角色获得30%伤害增幅") == plain.name
