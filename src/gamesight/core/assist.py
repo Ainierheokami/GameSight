@@ -45,6 +45,8 @@ def _picked_option(choice: int, note: str, count: int) -> int:
 
     found = re.match(r"\s*(?:我?选择?|选项|第)*\s*(\d{1,2})(?=$|[\s,，.。、:：;；）)】]|号|项|个)", note)
     written = int(found.group(1)) if found else 0
+    if choice and written > count:
+        written = 0  # 「78 血是本钱」说的是数值，没有这个编号
     if choice and written and choice != written:
         raise AssistError(422, f"choice 是 {choice}，note 开头写的却是 {written}，不知道听哪个。{_HOW_TO_PICK}")
     number = choice or written

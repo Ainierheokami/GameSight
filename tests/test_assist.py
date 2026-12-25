@@ -773,3 +773,14 @@ def test_an_unanswered_choice_times_out_and_later_failures_can_still_ask(pick) -
     pick.runner.assist_finish(asked["id"], "retry", run_id="run-1")
     pick.finish()
     assert pick.picked[0][:2] == ("timeout", 0) and pick.done == ["b"]
+
+
+@pytest.mark.parametrize("note", ["78 血是通关职级的本钱，选难度低的", "78，留着生命"])
+def test_a_note_that_starts_with_some_other_number_is_fine(note) -> None:
+    from gamesight.core.assist import _picked_option
+
+    assert _picked_option(1, note, 3) == 1
+    with pytest.raises(AssistError):
+        _picked_option(1, "选 3，更稳", 3)
+    with pytest.raises(AssistError):
+        _picked_option(1, "3。更稳", 3)
