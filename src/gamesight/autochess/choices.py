@@ -59,6 +59,50 @@ def is_deadly(text: str, hp: int | None) -> bool:
     return loss is None or (loss > 0 and (hp is None or loss >= hp))
 
 
+def named_units(profile: ChessProfile, plain: str) -> list[str]:
+    """这段文字（clean_name 过的）里写到的角色；「知更鸟·晴歌」不会同时算成「知更鸟」。"""
+
+    found = [name for name in profile.units if len(clean_name(name)) >= 2 and clean_name(name) in plain]
+    return [
+        name
+        for name in found
+        if not any(name != other and clean_name(name) in clean_name(other) and plain.count(clean_name(name)) <= plain.count(clean_name(other)) for other in found)
+    ]
+
+
+def unit_facts(profile: ChessProfile, state: GameState, text: str) -> str:
+    """选项里给的角色对现在的队伍实际有什么用，算好了写给选的人看：羁绊涨不涨、离升星还差几张。"""
+
+    held = state.units()
+    fielded = {unit.name: unit for unit in state.units("front", "back")}
+    counts = Counter(bond for unit in fielded.values() for bond in unit.info.bonds)
+    facts = []
+    for name in named_units(profile, clean_name(text)):
+        same = [unit for unit in held if unit.name == name]
+        parts = []
+        if same:
+            star = max(unit.star for unit in same)
+            cards = sum(3 ** (unit.star - 1) for unit in same)
+            where = "已经在场上，羁绊人数不会再涨" if name in fielded else "备战席上已经有"
+            if star < 3:
+                left = 3**star - cards
+                parts.append(f"{where}；现在最高 {star} 星，" + (f"再要 {left} 张升 {star + 1} 星" if left > 1 else f"拿到就升 {star + 1} 星"))
+            else:
+                parts.append(f"{where}；已经 {star} 星，再拿用处不大")
+        if name not in fielded:
+            changes = []
+            for bond_name in profile.units[name].bonds:
+                bond, now = profile.bonds.get(bond_name), counts[bond_name]
+                if bond is None:
+                    continue
+                reached = now + 1 in bond.tiers
+                after = next((tier for tier in sorted(bond.tiers) if tier > now), None)
+                changes.append(f"{bond_name} {now}→{now + 1}（" + ("够一档，生效" if reached else f"下一档要 {after}" if after else "没有更高的档") + "）")
+            parts.append(("" if same else "队里没有；") + "上场的话 " + "、".join(changes) if changes else "队里没有")
+        facts.append(f"{name}：{'；'.join(parts)}")
+    return "。".join(facts)
+
+
 def score_options(
     profile: ChessProfile, state: GameState, options: list[str], target: Any = None, hp: int | None = None
 ) -> list[Scored]:
@@ -85,18 +129,23 @@ def score_options(
         if hp and (loss := hp_loss(text, hp)):
             item.score -= float(rules["hp_loss"]) * loss / hp
             item.reasons.append(f"扣 {loss} 生命，现在 {hp}")
+        given = named_units(profile, plain)
+        counted = {bond for name in given if name in names for bond in profile.units[name].bonds}
+        fresh = {bond for name in given if name not in names for bond in profile.units[name].bonds}
         for bond in profile.bonds:
+            if clean_name(bond) in plain and bond in counted - fresh:  # 同名角色只算 1 人，再来一张羁绊不会涨
+                continue
             if clean_name(bond) in plain:
                 gain = float(rules["bond_base"]) + float(rules["bond_per_member"]) * held[bond]
                 item.score += gain * profile.bonds[bond].weight
                 item.reasons.append(f"{bond}已有 {held[bond]} 人")
-        for name, info in profile.units.items():
-            if len(clean_name(name)) >= 2 and clean_name(name) in plain:
-                item.score += float(rules["held_unit"] if name in names else rules["new_unit"]) + 0.2 * info.cost
-                item.reasons.append(f"给 {name}")
-                if target is not None and name in target.areas:
-                    item.score += float(rules["lineup_unit"]) * (1.5 if name in target.carries else 1.0)
-                    item.reasons.append("攻略阵容要用")
+        for name in given:
+            info = profile.units[name]
+            item.score += float(rules["held_unit"] if name in names else rules["new_unit"]) + 0.2 * info.cost
+            item.reasons.append(f"给 {name}")
+            if target is not None and name in target.areas:
+                item.score += float(rules["lineup_unit"]) * (1.5 if name in target.carries else 1.0)
+                item.reasons.append("攻略阵容要用")
         result.append(item)
     return sorted(result, key=lambda item: (-item.score, item.index))
 

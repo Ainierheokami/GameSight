@@ -7,7 +7,7 @@ import random
 
 import pytest
 
-from gamesight.autochess.choices import pick_encounter, score_options
+from gamesight.autochess.choices import pick_encounter, score_options, unit_facts
 from gamesight.autochess.engine import Planner, Target
 from gamesight.autochess.models import Action, GameState, Slot, Unit, UnitInfo, merge_units
 from gamesight.autochess.profile import load_profile, profile_dir
@@ -221,3 +221,24 @@ def test_after_a_loss_the_savings_are_spent(profile) -> None:
     assert planner.reserve(state) == 20
     state.last_fight_lost = True
     assert planner.reserve(state) == 0
+
+
+def test_offers_say_what_a_unit_really_adds(profile) -> None:
+    huohuo, lingsha = profile.units["藿藿"], profile.units["灵砂"]
+    state = GameState()
+    state.put(Slot("back", 0), Unit(huohuo, 2))
+    state.put(Slot("front", 0), Unit(lingsha, 3))
+    text = unit_facts(profile, state, "治疗 能量 小小巨人 藿藿 追逐星辰")
+    assert "羁绊人数不会再涨" in text and "再要 6 张升 3 星" in text and "→" not in text
+    assert "用处不大" in unit_facts(profile, state, "灵砂 生命之花")
+    fresh = unit_facts(profile, state, "群攻 梦境交织 黄泉 黄金大饭店星徽")
+    assert "队里没有" in fresh and "梦境交织 0→1" in fresh
+    assert unit_facts(profile, state, "获得 6 金币") == ""
+    # 已有的角色不再按羁绊人数加分
+    ranked = {item.index: item for item in score_options(profile, state, ["治疗 能量 小小巨人 藿藿", "治疗"])}
+    assert not any("已有" in why for why in ranked[0].reasons) and any("已有" in why for why in ranked[1].reasons)
+
+
+def test_a_longer_name_is_not_also_the_shorter_one(profile) -> None:
+    state = GameState()
+    assert "知更鸟：" not in unit_facts(profile, state, "能量 召唤 知更鸟·晴歌")

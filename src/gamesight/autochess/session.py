@@ -17,7 +17,7 @@ from typing import Any, Protocol
 
 import numpy as np
 
-from gamesight.autochess.choices import fits_aura, hp_loss, is_deadly, pick_encounter, score_options, unsure_why
+from gamesight.autochess.choices import fits_aura, hp_loss, is_deadly, pick_encounter, score_options, unit_facts, unsure_why
 from gamesight.autochess.engine import Planner
 from gamesight.autochess.guides import UNKNOWN_UNIT, GuideReader, GuideStore
 from gamesight.autochess.memory import MatchMemory
@@ -1355,7 +1355,9 @@ class ChessSession:
             return "unavailable", 0, "", ""
         state, target = self._seen, self.planner.followed
         lines = [f"{name}，请选一个。" + (f"本地规则拿不准：{doubt}。" if doubt else "")]
-        lines += [f"选项 {index + 1}：{text}" for index, text in enumerate(texts)]
+        for index, text in enumerate(texts):
+            facts = unit_facts(self.profile, state, text) if state is not None and not self._partial else ""
+            lines.append(f"选项 {index + 1}：{text}" + (f"\n  （算好的：{facts}）" if facts else ""))
         if scores:
             lines.append(scores if screen == "encounter" else f"本地打分（仅供参考）：\n{scores}")
         if state is not None:
