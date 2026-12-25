@@ -113,6 +113,10 @@ class GuideStore:
         self.order, self.listed_at = titles, time.time()
         self._write()
 
+    def outdated(self) -> None:
+        self.order, self.listed_at = [], 0.0
+        self._write()
+
     def _write(self) -> None:
         if self._path:
             data = {"version": self.version, "listed_at": self.listed_at, "order": self.order, "guides": self.guides}
@@ -161,6 +165,8 @@ class GuideReader:
     session: ChessSession
     store: GuideStore = field(default_factory=GuideStore)
     _cards: dict[tuple[str, str, int], dict[str, Any]] = field(default_factory=dict)
+    # 从一头翻到另一头见过的标题；翻过一整遍才有，找别的时先查它
+    _swept: list[str] | None = None
 
     def choose(self, state: GameState) -> tuple[dict[str, Any] | None, str]:
         """选一套并在游戏里应用，返回（阵容，原因）；一套都没读够时返回 None。"""
@@ -245,13 +251,20 @@ class GuideReader:
         return rows
 
     def find(self, title: str) -> GuideRow | None:
-        """翻到这一条：记得前后顺序就朝那边翻；不记得就先往下找到底，再往上找到头。"""
+        """翻到这一条：记得前后顺序就朝那边翻；不记得就先往下找到底，再往上找到头。
+
+        推荐列表随局面变，记的顺序可能过时：照着翻到头还没有，就不再信它，翻完另一头为止。
+        """
+
+        if self._swept is not None and not any(same_title(title, name) for name in self._swept):
+            return None
 
         def place(name: str) -> int | None:
             return next((index for index, old in enumerate(self.store.order) if same_title(old, name)), None)
 
         look, goal, down = self.look(), place(title), True
         before: list[str] = []
+        passed: list[str] = []
         turned = 0
         for _ in range(3 * int(self.session.profile.strategy["guide_choice"]["pages"])):
             rows = parse_rows(look)
@@ -259,12 +272,17 @@ class GuideReader:
                 return row
             seen = [spot for row in rows if (spot := place(row.title)) is not None]
             shown = [clean_name(row.title) for row in rows]
+            passed += [row.title for row in rows]
             if goal is not None:  # 一个都不记得，说明翻到了记过的后面
                 down = bool(seen) and goal > max(seen)
             if shown == before:  # 到头了
-                down, turned = not down, turned + 1
-                if turned > 1:
+                if turned:
+                    self._swept = passed
+                    if self.store.order:
+                        log_service.info("SCRIPT", "♟️ 推荐列表变过了，记的顺序作废，下一局重新看一遍")
+                        self.store.outdated()
                     return None
+                down, turned, goal = not down, 1, None
             before = shown
             look = self._flip(look, down=down)
         return None

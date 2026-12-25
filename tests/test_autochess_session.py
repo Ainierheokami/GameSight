@@ -597,6 +597,41 @@ def test_an_applied_guide_is_kept_in_the_middle_of_a_game() -> None:
     assert session.planner.followed.title == game.applied and "中途不换" in str(game.metrics["chess_guide"])
 
 
+def test_a_reordered_guide_list_is_searched_to_both_ends_once(monkeypatch, tmp_path) -> None:
+    from types import SimpleNamespace
+
+    from gamesight.autochess import guides as module
+
+    class Reader(module.GuideReader):
+        """一屏三条的列表，翻一次走两条。"""
+
+        titles, at, flips = [f"第{index}套阵容" for index in range(12)], 0, 0
+
+        def look(self):
+            return self.titles[self.at : self.at + 3]
+
+        def _flip(self, look, *, down=True):
+            self.flips += 1
+            self.at = min(len(self.titles) - 3, self.at + 2) if down else max(0, self.at - 2)
+            return self.look()
+
+    monkeypatch.setattr(module, "parse_rows", lambda look: [SimpleNamespace(title=title) for title in look])
+    monkeypatch.setattr(module, "same_title", lambda one, other: one == other)
+    reader = Reader(SimpleNamespace(profile=_profile()), GuideStore(tmp_path / "guides.json"))
+    # 记的顺序里它在最上面，现在排到了最下面
+    reader.store.listed(["第11套阵容", *Reader.titles[:11]])
+    reader.at = 4
+    assert reader.find("第11套阵容").title == "第11套阵容"
+    # 已经不在推荐里了：翻完一整遍就放弃，后面几套也不用再翻
+    reader.store.listed(["没了的", *Reader.titles, "也没了的"])
+    reader.flips = 0
+    assert reader.find("没了的") is None and reader.flips <= 14
+    reader.flips = 0
+    assert reader.find("也没了的") is None and reader.flips == 0
+    assert reader.find("第5套阵容") is not None
+    assert GuideStore(tmp_path / "guides.json").order == []
+
+
 def test_reading_a_guide_survives_interruptions() -> None:
     game = FakeGame(_profile(), nodes=1)
     original, cards = game.click, 0
