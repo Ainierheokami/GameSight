@@ -212,8 +212,6 @@ class FakeGame:
             self._write("选择一个角色获得主角光环", "0.40 0.07 0.20 0.03")
             for index, text in enumerate(self.auras):
                 self._write(text, f"{0.15 + 0.55 * index} 0.40 0.10 0.10")
-                if self.new_auras:
-                    self._write("刷新" + " " * index, f"{0.23 + 0.56 * index} 0.70 0.03 0.03")
             if self.new_auras:
                 self._write(f"{'1 ' if self.aura_cost else '免费'}刷新还剩{len(self.new_auras)}次", "0.45 0.11 0.10 0.03")
                 self._write(str(self.aura_gold), regions["protagonist_gold"]["box"])
@@ -400,7 +398,7 @@ class FakeGame:
             self.screen = "protagonist"
         elif hit == "返回备战界面":
             self.screen = "prep_aura"
-        elif self.screen == "protagonist" and str(hit).strip() == "刷新":
+        elif self.screen == "protagonist" and self.new_auras and not hit and abs(y / HEIGHT - 0.716) < 0.01:
             auras, self.aura_gold = list(self.auras), self.aura_gold - self.aura_cost
             auras[x > WIDTH / 2] = self.new_auras.pop(0)
             self.auras = tuple(auras)

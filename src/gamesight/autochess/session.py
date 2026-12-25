@@ -1277,10 +1277,12 @@ class ChessSession:
             return []
         if self._seen is not None:
             self._seen.gold = gold
-        buttons = [line.box for line in self.see.lines_in(look, "protagonist_rerolls") if "刷新" in line.text]
-        if left < 1 or gold < cost or len(buttons) != len(options):
+        spots = self.see.item("slots", "protagonist_rerolls")["centers"]  # 按钮是斜的，字常常认不出来，按位置点
+        if left < 1 or gold < cost or len(spots) != len(options):
             return []
-        buttons.sort(key=lambda box: box.x)
+        height, width = look.frame.shape[:2]
+        centers = [self.see.slot_center("protagonist_rerolls", index, (width, height)) for index in range(len(spots))]
+        buttons = [Rect(x, y, 1, 1) for x, y in centers]
         order = sorted(range(len(options)), key=lambda index: options[index][1].x)
         price = f"花 {cost} 金币" if cost else "免费"
         return [(f"{price}把选项 {index + 1} 换成别的光环（换掉就没了，还能换 {left} 次）", buttons[order.index(index)]) for index in range(len(options))]
