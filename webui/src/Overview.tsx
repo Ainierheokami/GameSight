@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import type { ExecutionStatus, GameProcessEntry } from "./App";
 import { isAbort, loadFailure, request, type Loaded } from "./http";
-import { commonRunnables, scriptGroup, type LinkedGame, type LinkedScript, type LinkedTask, type Links } from "./relations";
+import { commonRunnables, scriptGroup, type LinkedGame, type LinkedScript, type LinkedTask, type Links } from "./relationGraph";
 import { NOT_READ, durationText, numberText, outcomeOf, statsText, timeText, type RunStats, type RunSummary } from "./runs";
 import "./Overview.css";
 

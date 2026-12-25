@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { durationText, groupMetrics, isLiveRun, mergeRuns, metricText, numberText, outcomeOf, resolutionText, timeText } from "../src/runs.ts";
-import { parseQuietInfo } from "../src/quiet.ts";
+import { parseQuietInfo } from "../src/quietState.ts";
 
 test("没有的数据说没读到，真正的 0 照实显示", () => {
   for (const missing of [null, undefined, NaN]) {

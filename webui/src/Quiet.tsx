@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
 import { HttpError, loadFailure, request, sendJson, type Loaded } from "./http";
-import { QUIET_DEFAULTS, parseQuietInfo, quietWaitingText, type QuietInfo, type QuietSettings, type QuietStatus } from "./quiet";
+import { QUIET_DEFAULTS, parseQuietInfo, quietWaitingText, type QuietInfo, type QuietSettings, type QuietStatus } from "./quietState";
 import "./Quiet.css";
 
 /** 运行中等用户停手时的横条。 */
