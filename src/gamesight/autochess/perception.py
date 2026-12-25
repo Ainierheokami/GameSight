@@ -261,10 +261,10 @@ class Perception:
         x, y, w, h = (float(value) for value in relative.split())
         return f"{box.x + x * box.width:.0f} {box.y + y * box.height:.0f} {w * box.width:.0f} {h * box.height:.0f}"
 
-    def read_shop(self, frame: np.ndarray) -> list[UnitInfo | None]:
+    def read_shop(self, frame: np.ndarray, *, strict: bool = True) -> list[UnitInfo | None]:
         """每张牌的名字、费用、羁绊、站位都直接从画面读，数据文件只用来纠正认错的字。
 
-        有牌但读不清时抛 ValueError，不拿猜的内容去花钱。
+        有牌但读不清时抛 ValueError，不拿猜的内容去花钱；strict=False 时把它当空位，不买就是了。
         """
 
         height, width = frame.shape[:2]
@@ -293,6 +293,9 @@ class Perception:
             known = self.profile.find_unit(name, cost=cost or 0, bonds=bonds) if name else None
             if cost is None and known is not None:
                 cost = known.cost  # 买完还会核对金币，价格不对会发现
+            if (not name or cost is None) and not strict:
+                cards.append(None)
+                continue
             if not name or cost is None:
                 raise ValueError(f"商店第 {index + 1} 张牌读不清：名字「{name}」，费用「{cost if cost is not None else '？'}」")
             trial = bool(trial_word) and any(trial_word in clean_name(line.text) for line in lines)

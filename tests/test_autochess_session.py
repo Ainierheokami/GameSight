@@ -764,6 +764,22 @@ def test_what_counts_as_unsure() -> None:
     assert "看不懂" in unsure_why(score_options(profile, state, ["获得 6 金币", "星河倒转"]), 1.0)
 
 
+def test_a_card_that_cannot_be_read_is_skipped_not_fatal() -> None:
+    game = FakeGame(_profile(), nodes=2)
+    shop = game._shop
+
+    def smudged(frame) -> None:
+        before = len(game.lines)
+        shop(frame)
+        names = {info.name for info in game.sim.state.shop if info}
+        first = next((line for line in game.lines[before:] if line.text in names), None)
+        if first:
+            game.lines.remove(first)
+
+    game._shop = smudged
+    assert _session(game).run().games == 1 and game.asked == []
+
+
 def test_one_lost_drag_is_retried_instead_of_fighting_short_handed() -> None:
     game = FakeGame(_profile(), nodes=2)
     original, drags, fielded = game.drag, 0, []

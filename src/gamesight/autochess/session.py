@@ -440,14 +440,14 @@ class ChessSession:
         for _ in range(3 * int(self.profile.strategy["max_actions_per_phase"])):
             if not opened and not state.shop:
                 look = self._toggle_shop(self._look(), want_open=True)
-                state.shop, opened = self.see.read_shop(look.frame), True
+                state.shop, opened = self._read_shop(look.frame), True
             action = self.planner.decide(state)
             needs_shop = action.kind in {"buy", "refresh", "buy_exp"}
             if needs_shop != opened:
                 look = self._toggle_shop(self._look(), want_open=needs_shop)
                 opened = needs_shop
                 if opened:
-                    state.shop = self.see.read_shop(look.frame)
+                    state.shop = self._read_shop(look.frame)
                 else:
                     self._sync_board(state)
                 continue  # 真实画面可能和推算的不一样，重新决定
@@ -539,6 +539,20 @@ class ChessSession:
             state.spare_items = next((i for i in range(count) if not self.see.occupied(frame, "items", i)), count)
         self.summary.hp = self._hp = hp
         return state
+
+    def _read_shop(self, frame: np.ndarray) -> list[UnitInfo | None]:
+        """牌还在翻、偶尔漏认一个字都会读不清：换几帧再看，还不行就当那张买不了。"""
+
+        for _ in range(4):
+            try:
+                return self.see.read_shop(frame)
+            except ValueError as error:
+                log_service.debug("SCRIPT", f"♟️ {error}，再看一眼")
+            self._pause(0.5)
+            frame = self.device.frame()
+        if self._look().screen_id != "shop":
+            raise LookAgain("看商店时换了画面")
+        return self.see.read_shop(frame, strict=False)
 
     def _read_exp(self, state: GameState, frame: np.ndarray) -> None:
         exp = self._number("exp", frame, needed=False)
@@ -644,7 +658,7 @@ class ChessSession:
         info = state.shop[action.index]
         assert info is not None
         frame = self.device.frame()
-        now = self.see.read_shop(frame)[action.index]
+        now = self._read_shop(frame)[action.index]
         if now is None or now.name != info.name:
             raise LookAgain("商店变了")
         self.see.require("slots", "shop")
@@ -676,7 +690,7 @@ class ChessSession:
         if self._gold_becomes(gold) is None:
             return False
         self._pause(float(self.timing["settle_seconds"]))
-        shop = self.see.read_shop(self.device.frame())
+        shop = self._read_shop(self.device.frame())
         state.gold, state.shop = gold, shop
         state.free_refresh = max(0, free - 1)
         return not free or [info.name if info else "" for info in shop] != before
