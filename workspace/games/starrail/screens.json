@@ -4,6 +4,7 @@
     {"id": "title", "name": "标题界面", "all": [["点击进入", "0.30 0.80 0.40 0.18"]], "leave": ["find_text(text=\"点击进入\", region=\"0.30 0.80 0.40 0.18\", action=\"click\", timeout_seconds=3)", "sleep(seconds=6)"]},
     {"id": "starting", "name": "启动、更新或进场中", "kind": "wait", "all": [["DWin", "0.0 0.92 0.40 0.08"]]},
     {"id": "world", "name": "大世界", "all": [["ms", "0.92 0.06 0.08 0.06"]]},
+    {"id": "chat", "name": "和别人聊天", "forbidden": true, "all": [["发送", "0.80 0.84 0.20 0.12"], ["发起聊天|聊天对话", ""]], "leave": ["press_scan_codes(scan_code=\"Esc\")", "sleep(seconds=1)"]},
     {"id": "payment", "name": "付费界面", "forbidden": true, "all": ["微信支付|支付宝|确认支付|立即充值"], "leave": ["press_scan_codes(scan_code=\"Esc\")"]},
     {"id": "gacha", "name": "跃迁（抽卡）", "forbidden": true, "all": ["跃迁1次|跃迁10次|跃迁一次|跃迁十次"], "leave": ["press_scan_codes(scan_code=\"Esc\")"]},
     {"id": "account", "name": "账号设置", "forbidden": true, "all": ["账号注销|注销账号|修改密码|换绑手机"], "leave": ["press_scan_codes(scan_code=\"Esc\")"]}

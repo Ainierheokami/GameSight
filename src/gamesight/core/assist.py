@@ -21,7 +21,7 @@ MAX_ACTIONS = 20
 MIN_TIMEOUT_SECONDS = 10.0
 MAX_TIMEOUT_SECONDS = 1800.0
 # 每做一个动作，至少再留这么久看结果、想下一步；动作数有上限，所以总时长也有上限
-_EXTEND_SECONDS = 60.0
+_EXTEND_SECONDS = 120.0
 # 接口最多等多久动作开始执行；等不到就撤回，免得调用方走了以后才点下去
 _START_WAIT_SECONDS = 35.0
 _FINISH_WAIT_SECONDS = 12.0
@@ -67,6 +67,9 @@ class AssistSession:
     seen_text: list[str] = field(default_factory=list)
     screenshot: bytes = b""
     screenshot_version: int = 0
+    # 没有字的图标编了号，按编号点；frame 是编号时的那一帧，点之前对一下图标还在不在
+    marks: list[Any] = field(default_factory=list)
+    frame: Any = None
     # 停在不许操作的画面（付费、抽卡、账号设置）时是那个画面的名字
     forbidden: str = ""
     id: str = field(default_factory=lambda: f"assist-{uuid.uuid4().hex[:10]}")
@@ -77,8 +80,9 @@ class AssistSession:
     by: str = ""
     note: str = ""
 
-    def look(self, screenshot: bytes, seen_text: list[str], forbidden: str) -> None:
+    def look(self, screenshot: bytes, seen_text: list[str], forbidden: str, marks: list[Any] | None = None, frame: Any = None) -> None:
         self.screenshot, self.seen_text, self.forbidden = screenshot, seen_text, forbidden
+        self.marks, self.frame = marks or [], frame
         self.screenshot_version += 1
 
 
@@ -116,9 +120,19 @@ class AssistDesk:
                 ),
             }
 
-    def screenshot(self, assist_id: str) -> bytes:
+    def screenshot(self, assist_id: str, *, marked: bool = False) -> bytes:
+        """``marked``：给图标标上编号的那张，给看图操作的 agent 用。"""
         with self._cond:
-            return self._require_locked(assist_id, "").screenshot
+            session = self._require_locked(assist_id, "")
+            plain, marks, frame = session.screenshot, session.marks, session.frame
+        if not marked or frame is None:
+            return plain
+        import cv2
+
+        from gamesight.vision.icon_marks import draw_marks
+
+        ok, encoded = cv2.imencode(".jpg", draw_marks(frame, marks), [int(cv2.IMWRITE_JPEG_QUALITY), 88])
+        return encoded.tobytes() if ok else plain
 
     def _require_locked(self, assist_id: str, run_id: str) -> AssistSession:
         session = self._session

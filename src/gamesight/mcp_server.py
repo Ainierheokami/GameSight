@@ -2801,7 +2801,8 @@ def _status_from_report(report: dict[str, object]) -> ExecutionStatus:
 
 
 _ASSIST_NEXT = (
-    "脚本停在原地等处理。先看截图判断卡在哪：能处理就用 assist_act 点几下把画面弄好（坐标用截图网格上的数字），"
+    "脚本停在原地等处理。先看截图判断卡在哪：对照失败的那一步，想清楚它要的是哪个画面、从现在这里怎么过去。"
+    "能处理就用 assist_act 点几下把画面弄好（有字的点文字，没字的图标点截图上的编号），"
     "再用 assist_finish 说接下来怎么办：retry 重试这一步，continue 这一步已经完成、接着往下走，skip_script 跳过这个脚本，abort 中断。"
     "付费、抽卡、分解丢弃、账号设置、登录验证的界面不要点，abort 或 skip_script 后告诉用户。之后接着用 get_run_result 等结果。"
 )
@@ -2830,17 +2831,17 @@ def _absolute_assist(assist: dict[str, Any] | None) -> dict[str, Any]:
 
 
 def _assist_view(assist_id: str) -> bytes:
-    """求助现场的截图，叠上坐标网格；拿不到就不附图。"""
+    """求助现场的截图，图标标了编号；拿不到就不附图。"""
     try:
         import cv2
         import numpy as np
 
         if _preferred_backend() == "web":
-            raw = _web_bytes(f"/api/execution/assist/{quote(assist_id, safe='')}/screenshot")
+            raw = _web_bytes(f"/api/execution/assist/{quote(assist_id, safe='')}/screenshot?marked=1")
         else:
-            raw = script_runner.assist_screenshot(assist_id)
+            raw = script_runner.assist_screenshot(assist_id, marked=True)
         frame = cv2.imdecode(np.frombuffer(raw, dtype=np.uint8), cv2.IMREAD_COLOR) if raw else None
-        return _view_image(frame, grid=True)[0] if frame is not None else b""
+        return _view_image(frame, grid=False)[0] if frame is not None else b""
     except Exception:
         return b""
 
@@ -2872,11 +2873,12 @@ def assist_act(
     dx: float = 0,
     dy: float = 0,
     seconds: float = 0,
+    mark: int = 0,
 ) -> dict[str, object]:
     """Perform one bounded input action while that run is waiting for help."""
     if not run_id.strip() or not assist_id.strip():
         raise ValueError("run_id 和 assist_id 都要填，从 get_run_result 的 run_id 和 assist.id 拿")
-    params: dict[str, Any] = {"x": x, "y": y, "text": text, "key": key, "dx": dx, "dy": dy, "seconds": seconds}
+    params: dict[str, Any] = {"x": x, "y": y, "text": text, "key": key, "dx": dx, "dy": dy, "seconds": seconds, "mark": mark}
     _audit("assist_act", run_id=run_id, assist_id=assist_id, input=action, note=note, **{k: v for k, v in params.items() if v})
     if _preferred_backend() == "web":
         result = _assist_request(assist_id.strip(), "act", {"run_id": run_id.strip(), "action": action, "note": note, **params})
@@ -3674,9 +3676,11 @@ async def _mcp_get_run_result(run_id: str = "", wait_seconds: float = 0) -> Call
     description=(
         "脚本求助时帮它操作一下游戏。只有 get_run_result 返回 state=needs_help、并且 run_id 和 assist.id 都对得上时才会执行；"
         "平时想试一个动作用 probe_step。每次求助最多 20 个动作，一次一个，返回做完后的截图和画面文字，看过结果再决定下一个。\n"
-        "action：click 点 (x, y)；click_text 点画面上的文字 text（有好几处时再给 x、y，点最近的）；key 按一下 key（如 Esc、F1、W），"
-        "给 seconds 就按住这么久（最多 5 秒）；drag 从 (x, y) 拖动 dx、dy 像素；scroll 滚动 dy 格（负数往下），可给 x、y 指定位置；"
-        "wait 等 seconds 秒（最多 10）。坐标是截图网格上的画面像素。\n"
+        "action：click_text 点画面上的文字 text，有字的地方优先用它（有好几处时再给 x、y，点最近的）；"
+        "click 点没有字的图标，mark 填截图上绿框的编号，不用自己估坐标；没编到号的才给 (x, y)；key 按一下 key（如 Esc、F1、W），"
+        "给 seconds 就按住这么久（最多 5 秒）；drag 从 mark 或 (x, y) 拖动 dx、dy 像素；scroll 滚动 dy 格（负数往下），可给 mark 或 x、y 指定位置；"
+        "wait 等 seconds 秒（最多 10）。坐标按游戏原画面的像素（一般是 1920x1080）。\n"
+        "只按你确定用途的键，别拿快捷键试；进错了地方按 Esc 退回来。绝不在聊天窗口里打字或发送。\n"
         "不能点：充值、购买、用付费货币或抽卡、分解、丢弃、出售、删除、登录验证、账号和绑定设置，以及任何花钱或不能撤销的确认按钮；"
         "碰到就停手，用 assist_finish 选 skip_script 或 abort，再告诉用户。标记为禁止操作的画面会直接拒绝。\n"
         "把画面弄回脚本要的样子就够了，然后必须用 assist_finish 收尾，不要自己把整个任务点完。"
@@ -3687,6 +3691,7 @@ async def _mcp_assist_act(
     assist_id: str,
     action: Annotated[str, Field(description="click | click_text | key | drag | scroll | wait")],
     note: Annotated[str, Field(description="为什么做这一步，一句话，会写进运行报告。")] = "",
+    mark: Annotated[int, Field(description="截图上绿框的编号")] = 0,
     x: float | None = None,
     y: float | None = None,
     text: str = "",
@@ -3696,7 +3701,7 @@ async def _mcp_assist_act(
     seconds: float = 0,
 ) -> CallToolResult:
     result = await anyio.to_thread.run_sync(
-        lambda: assist_act(run_id, assist_id, action, note, x, y, text, key, dx, dy, seconds)
+        lambda: assist_act(run_id, assist_id, action, note, x, y, text, key, dx, dy, seconds, mark)
     )
     content: list[object] = [_json_text(result)]
     view = await anyio.to_thread.run_sync(lambda: _assist_view(assist_id))

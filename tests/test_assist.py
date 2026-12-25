@@ -377,6 +377,8 @@ def test_forbidden_screen_blocks_input_even_when_another_rule_matches_first(play
         refused = play.runner.assist_act("run-1", asked["id"], action, **params)
         assert refused["ok"] is False and "充值" in refused["error"] and refused["forbidden"] == "充值"
     assert play.pad.calls == []
+    # 不小心进去了，只能按 Esc 退出来
+    assert play.runner.assist_act("run-1", asked["id"], "key", key="Esc")["ok"] is True
 
 
 def test_unreadable_screen_is_treated_as_forbidden(play, monkeypatch) -> None:
@@ -651,3 +653,43 @@ def test_step_validation_knows_report_and_ask_agent(agent) -> None:
     assert mcp_server._validate_step_list(good, "g")["valid"]
     for step in ('if_text(text="x", on_failure="ask_agent")', 'report(key="n")', 'report(key="n", pattern="(")', 'report(value="1")'):
         assert not mcp_server._validate_step_list([step], "g")["valid"], step
+
+
+def _icon_frame(color=(240, 240, 240)):
+    import cv2
+    import numpy as np
+
+    frame = np.full((1080, 1920, 3), 25, np.uint8)
+    cv2.rectangle(frame, (300, 160), (1500, 260), (90, 90, 90), 2)  # 长边框不能把里面的图标连成一块
+    for x in (400, 520, 640):
+        cv2.circle(frame, (x, 210), 26, color, 4)
+        cv2.line(frame, (x - 14, 224), (x + 14, 196), color, 4)
+    cv2.putText(frame, "TITLE", (900, 225), cv2.FONT_HERSHEY_SIMPLEX, 1.4, color, 3)
+    return frame
+
+
+def test_icons_without_text_are_numbered() -> None:
+    from gamesight.vision.icon_marks import draw_marks, find_icons
+
+    frame = _icon_frame()
+    marks = find_icons(frame, [Rect(895, 185, 160, 50)])
+    assert [mark.id for mark in marks] == [1, 2, 3]
+    for mark, x in zip(marks, (400, 520, 640), strict=True):
+        assert abs(mark.center[0] - x) <= 4 and abs(mark.center[1] - 210) <= 4
+    assert draw_marks(frame, marks).shape == (900, 1600, 3)
+
+
+def test_click_by_number_uses_the_picture_the_caller_saw(play, monkeypatch) -> None:
+    shown = {"frame": _icon_frame()}
+    monkeypatch.setattr(play.runner, "_latest_match_frame", lambda: (shown["frame"], 1, (0, 0)))
+    play.fail["b"] = (1, None)
+    play.start("do(b)")
+    asked = play.wait_help()
+    assert play.runner.assist_screenshot(asked["id"], marked=True) != play.runner.assist_screenshot(asked["id"])
+    done = play.runner.assist_act("run-1", asked["id"], "click", mark=2)
+    assert done["ok"] is True and done["detail"] == "(520, 210)"
+    assert "没有编号 9" in play.runner.assist_act("run-1", asked["id"], "click", mark=9)["error"]
+    play.pad.calls.clear()
+    shown["frame"] = _icon_frame((60, 60, 60))[::-1].copy()  # 换了画面，原来的编号不算数
+    assert "已经变了" in play.runner.assist_act("run-1", asked["id"], "click", mark=2)["error"]
+    assert play.pad.calls == []
