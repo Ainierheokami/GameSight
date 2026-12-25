@@ -8,7 +8,7 @@ import random
 import pytest
 
 from gamesight.autochess.choices import pick_encounter, score_options
-from gamesight.autochess.engine import Planner
+from gamesight.autochess.engine import Planner, Target
 from gamesight.autochess.models import Action, GameState, Slot, Unit, UnitInfo, merge_units
 from gamesight.autochess.profile import load_profile, profile_dir
 from gamesight.autochess.simulator import Simulation, compare, play_engine
@@ -185,3 +185,14 @@ def test_simulator_rejects_illegal_actions(profile) -> None:
     sim.state.gold = 0
     with pytest.raises(IllegalAction):
         sim.apply(Action("refresh"))
+
+
+def test_combined_units_are_kept_while_anything_else_can_be_sold(profile) -> None:
+    names = [info for info in profile.units.values()]
+    state = GameState(level=3, capacity=0)
+    state.bench[0], state.bench[1] = Unit(names[0], 2), Unit(names[1], 1)
+    planner = Planner(profile)
+    assert planner._sell_worst(state).source == Slot("bench", 1)
+    state.bench[1] = None
+    planner.target = Target("", {names[0].name: ""}, {}, frozenset())
+    assert planner._sell_worst(state) is None

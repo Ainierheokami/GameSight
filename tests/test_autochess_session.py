@@ -18,7 +18,7 @@ from gamesight.autochess.guides import UNKNOWN_UNIT, GuideStore
 from gamesight.autochess.models import Action, GameState, Slot, Unit
 from gamesight.autochess.perception import Perception
 from gamesight.autochess.profile import load_profile
-from gamesight.autochess.session import ChessSession, ChessStuck, LookAgain, Options, Stopped
+from gamesight.autochess.session import ChessSession, ChessStuck, LookAgain, Options, Stopped, split_exp
 from gamesight.autochess.simulator import ASSUMED, Simulation
 from gamesight.autochess.step import RunnerDevice, execute_auto_chess
 from gamesight.core.contracts import Rect
@@ -84,6 +84,7 @@ class FakeGame:
         self.forbidden_name = ""
         self.points, self.unfinished = "0/18000", ""  # unfinished：没打完那局的标题
         self.running = "标准博弈 1-1"
+        self.auras, self.aura, self.protagonist = (), "", ""  # 还要选主角时的光环、选中的光环、放上去的人
         self.mode, self.locked = "标准", ""
         self.level, self.applied = 40, ""
         self.guide, self.card = "", None  # 正在看的攻略、点开的头像
@@ -172,6 +173,14 @@ class FakeGame:
             self._write(str(self.level), regions["enemy_difficulty"]["box"])
             if self.level < 40:
                 self._write("返回最高职级", buttons["highest"]["region"])
+        elif self.screen == "protagonist":
+            self._write("选择一个角色获得主角光环", "0.40 0.07 0.20 0.03")
+            for index, text in enumerate(self.auras):
+                self._write(text, f"{0.15 + 0.55 * index} 0.40 0.10 0.10")
+            if not self.protagonist:
+                self._write("尚未选择角色作为主角", regions["protagonist_hint"]["box"])
+            self._write("确认", buttons["confirm_protagonist"]["region"])
+            self._write("返回备战界面", buttons["back_to_prep"]["region"])
         elif self.screen == "nowhere":
             self._write("没见过的界面", "0.40 0.40 0.20 0.10")
         elif self.screen == "payment":
@@ -209,7 +218,10 @@ class FakeGame:
                     self._paint(frame, area, index, f"{unit.name}{unit.star}{unit.items}")
         if self.detail is None:
             self._write("商店", buttons["open_shop"]["region"])
-            self._write("出战", buttons["fight"]["region"])
+            if self.auras:
+                self._write("选择主角", buttons["protagonist"]["region"])
+            else:
+                self._write("出战", buttons["fight"]["region"])
             return
         unit = state.at(self.detail)
         assert unit is not None
@@ -310,6 +322,15 @@ class FakeGame:
         elif self.screen == "leave":
             assert hit == "暂时离开"
             self.screen, self.unfinished = "modes", self.running
+        elif hit == "选择主角":
+            self.screen = "protagonist"
+        elif hit == "返回备战界面":
+            self.screen = "prep"
+        elif self.screen == "protagonist" and hit in self.auras:
+            self.aura = hit
+        elif self.screen == "protagonist" and hit == "确认":
+            if self.aura and self.protagonist:
+                self.screen, self.auras = "prep", ()
         elif hit == "商店":
             self.screen = "shop"
         elif hit == "收起":
@@ -359,6 +380,11 @@ class FakeGame:
             return
         if self.screen == "guide":
             return  # 列表就三条，翻不动
+        if self.screen == "protagonist":
+            for area, unit in ((slot, unit) for name in ("front", "back") for slot, unit in self.sim.state.slots(name)):
+                if self.see.slot_center(f"protagonist_{area.area}", area.index, (WIDTH, HEIGHT)) == start:
+                    self.protagonist = unit.name
+            return
         source, target = self._slot_at(*start), self._slot_at(*end)
         assert source and target
         if source[0] == "items":
@@ -680,7 +706,7 @@ def test_shipped_task_declares_both_modes_and_checks_values() -> None:
 def test_full_points_end_the_run_before_starting() -> None:
     game = FakeGame(_profile())
     game.screen, game.points = "lobby", "18000/18000"
-    summary = _session(game).run()
+    summary = _session(game, mode="overclock").run()
     assert summary.games == 0 and "已满" in summary.note and game.actions == 0
 
 
@@ -798,6 +824,30 @@ def test_a_card_that_cannot_be_read_is_skipped_not_fatal() -> None:
             game.lines.remove(first)
 
     game._shop = smudged
+    assert _session(game).run().games == 1 and game.asked == []
+
+
+@pytest.mark.parametrize(("text", "need", "exp"), [
+    ("26136", None, (26, 36)), ("216", 6, (2, 6)), ("014", 4, (0, 4)), ("2/48", None, None), ("11116", None, None), ("", 4, None),
+])  # fmt: skip
+def test_a_slash_read_as_one_is_recovered_only_when_unambiguous(text, need, exp) -> None:
+    assert split_exp(text, need) == exp
+
+
+def test_a_lost_click_is_repeated_and_unreadable_price_falls_back_to_stars() -> None:
+    game = FakeGame(_profile(), nodes=2)
+    original, count = game.click, 0
+
+    def click(x, y, reason):
+        nonlocal count
+        count += reason.startswith("看看")
+        if not (reason.startswith("看看") and count % 3 == 0):
+            original(x, y, reason)
+
+    write = game._write
+    game.click = click
+    game._write = lambda text, box: write("ε+ 出售" if text.endswith("出售") else text, box)
+    game.see.slot_stars = lambda _frame, area, index: game.sim.state.at(Slot(area, index)).star
     assert _session(game).run().games == 1 and game.asked == []
 
 
@@ -1052,3 +1102,39 @@ def test_calibration_reads_marks_and_only_accepts_what_was_read(tmp_path: Path) 
     assert saved["regions.gold"]["box"] == "0.1 0.2 0.3 0.4" and not saved["regions.gold"]["calibrated"]
     assert saved["slots.bench"]["centers"][1] == "0.5 0.6"
     assert calibrate.main([str(folder), "--set", "regions.gold=2 0 0 0"]) == 2
+
+
+def test_the_protagonist_gets_an_aura_that_fits() -> None:
+    for start in ("prep", "protagonist"):
+        game = FakeGame(_profile(), nodes=1)
+        game.screen = start
+        game.auras = ("四维狂潮 9费 获得羁绊。仅限 9费角色生效：获得15%伤害增幅", "前台专家 前台 输出 该角色获得40%前台强度")
+        assert _session(game).run().games == 1
+        front = {unit.name for unit in game.sim.state.units("front")}
+        assert game.aura.startswith("前台专家") and game.protagonist in front and game.asked == []
+
+
+def test_full_points_only_stop_the_mode_that_does_not_rank() -> None:
+    def full(**options):
+        game = FakeGame(_profile(), nodes=1)
+        game.screen, game.points = "lobby", "18000/18000"
+        return _session(game, **options).run()
+
+    assert full(mode="standard").games == 1
+    assert full(mode="overclock").games == 0
+    assert full(mode="standard", skip_if_full=True).games == 0
+
+
+def test_a_detail_panel_that_stays_open_is_closed_again() -> None:
+    game, original, dropped = FakeGame(_profile(), nodes=2), None, []
+    original = game.click
+
+    def click(x, y, reason):
+        if reason == "关掉角色详情" and len(dropped) < 3 and (not dropped or dropped[-1] != game.now):
+            dropped.append(game.now)
+            if len(dropped) % 2:
+                return
+        original(x, y, reason)
+
+    game.click = click
+    assert _session(game).run().games == 1 and dropped and game.asked == []

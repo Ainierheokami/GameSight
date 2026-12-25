@@ -8,7 +8,7 @@ import math
 import re
 from typing import Any
 
-from gamesight.autochess.models import GameState
+from gamesight.autochess.models import GameState, Unit
 from gamesight.autochess.profile import ChessProfile, clean_name
 from gamesight.vision.ocr import normalize_text
 
@@ -111,6 +111,16 @@ def unsure_why(ranked: list[Scored], gap: float) -> str:
     if ranked[0].score - ranked[1].score < gap:
         return f"前两个分数接近（{ranked[0].score:.1f} 和 {ranked[1].score:.1f}）"
     return ""
+
+
+def fits_aura(text: str, unit: Unit, area: str) -> bool:
+    """这个主角光环对站在 area 的角色有没有用：看「仅限 4 费角色」和标题下面的「前台」「后台」。"""
+
+    plain = normalize_text(text)
+    if (cost := re.search(r"(?:仅限|限定)\s*(\d)\s*费", plain)) and int(cost.group(1)) != unit.info.cost:
+        return False
+    head = re.split("获得|该角色|使", plain)[0]
+    return not ("前台" in head and area != "front" or "后台" in head and area != "back")
 
 
 def pick_encounter(options: list[str]) -> int | None:

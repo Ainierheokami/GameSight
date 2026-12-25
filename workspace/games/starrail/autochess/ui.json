@@ -25,13 +25,14 @@
     {"id": "partners", "name": "羁绊让选几个角色", "kind": "page", "all": [["个角色", "0.3906 0.1083 0.3125 0.0333"], ["确认选择", "0.6758 0.5069 0.2031 0.0528"]], "calibrated": true, "source": "4.7 真机截图"},
     {"id": "shop_odds", "name": "商店刷新概率", "kind": "popup", "all": [["商店刷新概率", "0.2031 0.2222 0.1172 0.0486"]], "leave": ["press_scan_codes(scan_code=\"Esc\")", "sleep(seconds=1)"], "calibrated": true, "source": "4.7 真机截图"},
     {"id": "armory", "name": "打开箱子，选一件", "kind": "page", "all": [["请选择1个|请选择一个", "0.4688 0.0764 0.1328 0.0319"]], "calibrated": true, "source": "4.7 真机截图"},
+    {"id": "bond_shop", "name": "开拓商店", "kind": "popup", "all": [["开拓商店", "0.4844 0.0500 0.1250 0.0417"]], "calibrated": true, "source": "4.7 真机截图"},
     {"id": "shop", "name": "备战（商店开着）", "kind": "page", "all": [["收起", "0.8125 0.8819 0.0664 0.0514"], ["刷新", "0.8086 0.4236 0.0680 0.0556"]], "calibrated": true, "source": "4.7 真机截图"},
     {"id": "prep", "name": "备战", "kind": "page", "all": [["商店", "0.80 0.86 0.12 0.10"], ["出战|选择主角", "0.85 0.66 0.15 0.12"]], "calibrated": true, "source": "4.7 真机截图"},
     {"id": "environment", "name": "选择投资环境", "kind": "page", "all": [["投资环境", "0.30 0.00 0.40 0.12"]], "calibrated": true, "source": "4.7 真机截图"},
     {"id": "strategy", "name": "选择投资策略", "kind": "page", "all": [["投资策略", "0.3906 0.0694 0.2188 0.0486"]], "calibrated": true, "source": "4.7 真机截图"},
     {"id": "supply", "name": "选择补给", "kind": "page", "all": [["补给阶段", "0.4531 0.1278 0.0938 0.0333"]], "calibrated": true, "source": "4.7 真机截图"},
     {"id": "encounter", "name": "选择遭遇难度", "kind": "page", "all": [["遭遇", "0.30 0.00 0.40 0.12"]], "calibrated": false, "source": "rules-text"},
-    {"id": "protagonist", "name": "选择主角光环", "kind": "page", "all": [["主角", "0.30 0.00 0.40 0.12"]], "calibrated": false, "source": "rules-text"},
+    {"id": "protagonist", "name": "选择主角光环", "kind": "page", "all": [["主角光环", "0.3359 0.0611 0.3281 0.0444"]], "calibrated": true, "source": "4.7 真机截图"},
     {"id": "escapade", "name": "奇遇", "kind": "page", "all": [["奇遇|幕后茶歇", "0.30 0.00 0.40 0.12"]], "calibrated": false, "source": "rules-text"},
     {"id": "boss_preview", "name": "本场首领预览", "kind": "page", "all": [["本场对局首领", "0.2188 0.1528 0.1719 0.0694"]], "calibrated": true, "source": "4.7 真机截图"},
     {"id": "enemy", "name": "敌方信息", "kind": "popup", "all": [["敌方信息", "0.00 0.00 0.30 0.12"]], "calibrated": false, "source": "public-3.7", "leave": ["press_scan_codes(scan_code=\"Esc\")", "sleep(seconds=1)"]},
@@ -83,7 +84,12 @@
     "options_supply": {"box": "0.0430 0.2708 0.9141 0.4514", "screens": ["supply"], "read": "text", "calibrated": true, "source": "4.7 真机截图", "note": "补给的五个选项，不含顶上的标题"},
     "partners_hint": {"box": "0.3906 0.1083 0.3125 0.0333", "screens": ["partners"], "read": "text", "pattern": "选择\\s*(\\d)\\s*个", "calibrated": true, "source": "4.7 真机截图", "note": "要选几个"},
     "partners": {"box": "0.2188 0.3111 0.6523 0.0444", "screens": ["partners"], "read": "text", "calibrated": true, "source": "4.7 真机截图", "note": "可选角色的名字，点名字就是选中"},
-    "options_armory": {"box": "0.1914 0.2917 0.6875 0.0417", "screens": ["armory"], "read": "text", "calibrated": true, "source": "4.7 真机截图", "note": "箱子里几件东西的名字，点一下就拿走，不用确认"}
+    "options_armory": {"box": "0.1914 0.2917 0.6875 0.0417", "screens": ["armory"], "read": "text", "calibrated": true, "source": "4.7 真机截图", "note": "箱子里几件东西的名字，点一下就拿走，不用确认"},
+    "bond_shop_money": {"box": "0.2500 0.0861 0.0938 0.0333", "screens": ["bond_shop"], "read": "number", "calibrated": true, "source": "4.7 真机截图", "note": "开拓商店里自己的货币，和金币是两回事"},
+    "bond_shop_prices": {"box": "0.2172 0.3306 0.5641 0.0444", "screens": ["bond_shop"], "read": "text", "calibrated": true, "source": "4.7 真机截图"},
+    "bond_shop_saved": {"box": "0.2750 0.2750 0.0437 0.0278", "screens": ["prep"], "read": "text", "pattern": "(\\d{1,4})", "calibrated": true, "source": "4.7 真机截图", "note": "棋盘左边「打开商店」下面的数"},
+    "options_protagonist": {"box": "0.1172 0.3639 0.7734 0.2417", "screens": ["protagonist"], "read": "text", "calibrated": true, "source": "4.7 真机截图"},
+    "protagonist_hint": {"box": "0.3906 0.8111 0.2094 0.0347", "screens": ["protagonist"], "read": "text", "calibrated": true, "source": "4.7 真机截图", "note": "「尚未选择…」，主角放上去就没了"}
   },
   "buttons": {
     "fight": {"text": "出战", "region": "0.8694 0.6844 0.1306 0.0757", "screens": ["prep", "shop"], "calibrated": true, "source": "4.7 真机截图"},
@@ -107,7 +113,9 @@
     "confirm_supply": {"text": "确认", "at": "0.8812 0.9111", "region": "0.7812 0.8833 0.2000 0.0583", "screens": ["supply"], "calibrated": true, "source": "4.7 真机截图"},
     "confirm_partners": {"text": "确认选择", "region": "0.6758 0.5069 0.2031 0.0528", "screens": ["partners"], "calibrated": true, "source": "4.7 真机截图"},
     "protagonist": {"text": "选择主角", "region": "0.8694 0.6844 0.1306 0.0757", "screens": ["prep"], "calibrated": true, "source": "4.7 真机截图", "note": "首领战前要先选主角，选完才变回「出战」"},
-    "leave_for_now": {"text": "暂时离开", "region": "0.5148 0.6639 0.1875 0.0514", "screens": ["leave"], "calibrated": true, "source": "4.7 真机截图", "note": "旁边的「放弃并结算」不点"}
+    "leave_for_now": {"text": "暂时离开", "region": "0.5148 0.6639 0.1875 0.0514", "screens": ["leave"], "calibrated": true, "source": "4.7 真机截图", "note": "旁边的「放弃并结算」不点"},
+    "confirm_protagonist": {"text": "确认", "region": "0.3906 0.8556 0.2094 0.0542", "screens": ["protagonist"], "calibrated": true, "source": "4.7 真机截图"},
+    "back_to_prep": {"text": "返回备战界面", "region": "0.8328 0.0361 0.1672 0.0500", "screens": ["protagonist"], "calibrated": true, "source": "4.7 真机截图"}
   },
   "points": {
     "board_blank": {"at": "0.5000 0.4819", "screens": ["prep", "detail"], "calibrated": true, "source": "4.7 真机截图", "note": "前后台之间的空地，点一下关掉角色详情"},
@@ -115,7 +123,9 @@
     "guide_book": {"at": "0.8383 0.0611", "screens": ["prep"], "calibrated": true, "source": "4.7 真机截图", "note": "棋盘右上角的攻略"},
     "guide_back": {"at": "0.9695 0.0597", "screens": ["guide", "guide_detail"], "calibrated": true, "source": "4.7 真机截图", "note": "右上角返回"},
     "guide_blank": {"at": "0.5000 0.9583", "screens": ["guide_detail"], "calibrated": true, "source": "4.7 真机截图", "note": "页面底部的空地，点一下关掉角色卡片"},
-    "exit": {"at": "0.0289 0.0611", "screens": ["prep", "shop"], "calibrated": true, "source": "4.7 真机截图", "note": "左上角的离开"}
+    "exit": {"at": "0.0289 0.0611", "screens": ["prep", "shop"], "calibrated": true, "source": "4.7 真机截图", "note": "左上角的离开"},
+    "bond_shop": {"at": "0.1828 0.2889", "screens": ["prep", "bond_shop"], "calibrated": true, "source": "4.7 真机截图", "note": "棋盘左边的「打开商店」，开着时点它会关"},
+    "protagonist_spot": {"at": "0.5000 0.4125", "screens": ["protagonist"], "calibrated": true, "source": "4.7 真机截图"}
   },
   "slots": {
     "shop": {"centers": ["0.2555 0.1528", "0.3957 0.1528", "0.5355 0.1528", "0.6750 0.1528", "0.8156 0.1528"], "size": "0.1203 0.2403", "screens": ["shop"], "calibrated": true, "source": "4.7 真机截图", "note": "商店五张牌。name/bonds/cost/position_* 是牌内部的相对位置", "center_y_note": "centers 是点击点；牌的上沿见 top", "top": "0.0611", "name": "0.00 0.85 0.62 0.15", "cost": "0.70 0.85 0.30 0.15", "bonds": "0.18 0.44 0.60 0.41", "trial": "0.80 0.20 0.20 0.13", "position_top": "0.902 0.064", "position_bottom": "0.902 0.133"},
@@ -124,7 +134,9 @@
     "back": {"centers": ["0.3148 0.6153", "0.3891 0.6153", "0.4625 0.6153", "0.5367 0.6153", "0.6117 0.6153", "0.6859 0.6153"], "size": "0.0594 0.1056", "screens": ["prep"], "calibrated": true, "source": "4.7 真机截图"},
     "items": {"centers": ["0.9609 0.2528", "0.9609 0.3236", "0.9609 0.3944", "0.9609 0.4653", "0.9609 0.5361", "0.9609 0.6069"], "size": "0.0359 0.0639", "screens": ["prep", "shop"], "calibrated": true, "source": "4.7 真机截图", "note": "还没穿上的装备和星徽，从上往下连着排；最上面的扳手不算"},
     "guide_front": {"centers": ["0.4562 0.3750", "0.5250 0.3750", "0.5938 0.3750", "0.6625 0.3750"], "size": "0.0594 0.1222", "screens": ["guide_detail"], "calibrated": true, "source": "4.7 真机截图"},
-    "guide_back": {"centers": ["0.2938 0.6014", "0.3602 0.6014", "0.4266 0.6014", "0.4930 0.6014", "0.5594 0.6014", "0.6258 0.6014", "0.6914 0.6014", "0.7578 0.6014", "0.8242 0.6014"], "size": "0.0594 0.1222", "screens": ["guide_detail"], "calibrated": true, "source": "4.7 真机截图"}
+    "guide_back": {"centers": ["0.2938 0.6014", "0.3602 0.6014", "0.4266 0.6014", "0.4930 0.6014", "0.5594 0.6014", "0.6258 0.6014", "0.6914 0.6014", "0.7578 0.6014", "0.8242 0.6014"], "size": "0.0594 0.1222", "screens": ["guide_detail"], "calibrated": true, "source": "4.7 真机截图"},
+    "protagonist_front": {"centers": ["0.4203 0.5722", "0.4734 0.5722", "0.5266 0.5722", "0.5797 0.5722"], "size": "0.0450 0.0850", "screens": ["protagonist"], "calibrated": true, "source": "4.7 真机截图"},
+    "protagonist_back": {"centers": ["0.3711 0.7028", "0.4227 0.7028", "0.4742 0.7028", "0.5258 0.7028", "0.5773 0.7028", "0.6289 0.7028"], "size": "0.0450 0.0850", "screens": ["protagonist"], "calibrated": true, "source": "4.7 真机截图"}
   },
   "default_mode": "standard",
   "modes": {

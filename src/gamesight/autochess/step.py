@@ -138,7 +138,7 @@ def _options(params: dict[str, str]) -> Options:
         mode=params.get("mode", "").strip().lower(),
         choices=params.get("choices", "").strip().lower() or "hybrid",
         ask_seconds=number("ask_seconds", 240),
-        skip_if_full=_flag(params, "skip_if_full", True),
+        skip_if_full=None if params.get("skip_if_full", "").strip().lower() in {"", "auto"} else _flag(params, "skip_if_full", True),
     )
     if options.choices not in {"hybrid", "auto", "agent"}:
         raise ValueError("auto_chess 的 choices 只能是 hybrid、auto 或 agent")
