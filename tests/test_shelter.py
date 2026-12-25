@@ -114,6 +114,24 @@ def test_new_windows_of_the_game_go_straight_to_the_display(desk, guard) -> None
     assert desk.windows[8].rect == (2512, 0, 800, 600) and not desk.windows[8].visible
 
 
+def test_a_window_bigger_than_the_display_while_starting_is_not_hidden_over_and_over(desk) -> None:
+    game, guard = desk.windows[GAME], Guard(desk)
+    game.rect = (2512, 0, 1920 + 40, 1080 + 60)  # 刚启动，还带着标题栏和边框
+    guard.follow(_want())
+    guard.check_all()
+    desk.time += 10
+    for _ in range(6):
+        guard.check_all()
+        guard.touch(GAME)
+        guard.put_back()
+        desk.time += 0.1
+    assert game.visible and "hide" not in [item["kind"] for item in guard.events]
+    game.rect = FULL
+    guard.check_all()
+    guard.touch(GAME)
+    assert game.visible and guard.windows[GAME].home == (0, 0, 1920, 1080)
+
+
 def test_what_the_user_does_himself_is_left_alone(desk, guard) -> None:
     game = desk.windows[GAME]
     game.rect, desk.dragging = (100, 100, 1920, 1080), True

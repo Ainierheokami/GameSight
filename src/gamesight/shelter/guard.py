@@ -131,6 +131,8 @@ class Guard:
             else:
                 self.check(hwnd)
         elif not _inside(window.rect, self._area):
+            if item.hidden_at is None and window.rect == self._home_on(item, window, self._area):
+                return  # 已经在该在的地方了，再藏再放也还是这里
             if item.home is None and item.hidden_at is None:  # 刚冒出来的，直接放到虚拟屏
                 self._pull(hwnd, item, window, self._area)
             elif item.hidden_at is None and (user_moved or self.desk.user_moving()):
@@ -153,7 +155,9 @@ class Guard:
         users, ours, steady = self._look_at_screens()
         if not any(_overlap(window.rect, monitor) for monitor in users):
             home = next((monitor for monitor in ours if _overlap(window.rect, monitor)), None)
-            if item.hidden_at is None and home is not None and steady >= _STEADY_SECONDS:
+            area = (home.x, home.y, home.width, home.height) if home else None
+            # 启动时带标题栏、比屏幕还大的那一阵不能记成原处：放回去又会算作掉出来，来回藏个没完
+            if item.hidden_at is None and home is not None and area and _inside(window.rect, area) and steady >= _STEADY_SECONDS:
                 item.home = window.rect[0] - home.x, window.rect[1] - home.y, window.rect[2], window.rect[3]
             return
         if item.hidden_at is None and self._area is not None and steady >= _STEADY_SECONDS:
