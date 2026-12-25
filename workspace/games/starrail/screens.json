@@ -6,6 +6,7 @@
     {"id": "maintenance", "name": "服务器维护", "kind": "stop", "all": ["停服维护|服务器维护中|服务器正在维护"], "none": [["公告", ""]], "forbidden": true, "reason": "服务器在维护，开服后再跑", "calibrated": false, "source": "推测"},
     {"id": "updated", "name": "更新完要重启", "kind": "popup", "all": ["更新成功|即将重启"], "leave": ["find_text(text=\"确认\", region=\"0.30 0.55 0.40 0.20\", action=\"click\", timeout_seconds=3)", "sleep(seconds=8)"], "source": "现有脚本在用"},
     {"id": "update_done", "name": "更新完要手动重开", "kind": "stop", "all": ["资源更新完成，请重新启动"], "reason": "更新完了，要关掉游戏重新打开", "calibrated": false, "source": "游戏公开文本"},
+    {"id": "login_error", "name": "登录异常", "kind": "popup", "all": [["登录异常", "0.25 0.40 0.50 0.15"], ["确认", "0.38 0.57 0.24 0.10"]], "leave": ["find_text(text=\"确认\", region=\"0.38 0.57 0.24 0.10\", action=\"click\", timeout_seconds=3)", "sleep(seconds=5)"], "source": "4.8 真机截图"},
     {"id": "offline", "name": "和服务器断开了", "kind": "wait", "all": ["断开连接，请重新登录|失去网络连接|网络连接错误|服务器连接错误|网络连接中断|请检查网络是否连接|连接超时，请重试"], "wait_seconds": 60, "reason": "网络断了，画面在等人确认；这个提示还没在真机上核对过，不自动点", "calibrated": false, "source": "游戏公开文本"},
     {"id": "reconnecting", "name": "正在重新登录", "kind": "wait", "all": ["自动重新登录|即将重新登录|登录中，请等待"], "wait_seconds": 180, "reason": "一直在重新登录", "calibrated": false, "source": "游戏公开文本"},
     {"id": "download_ask", "name": "问要不要下载", "kind": "stop", "all": ["是否下载|确认下载|需要下载|继续下载"], "reason": "游戏在问要不要下载资源，确认流量和磁盘空间后自己点", "calibrated": false, "source": "推测"},
