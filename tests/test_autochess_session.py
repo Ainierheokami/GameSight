@@ -1346,3 +1346,23 @@ def test_naming_one_unit_for_a_bond_is_the_same_window() -> None:
     for text, count in [("任命1名角色，使其成为巡海游侠", "1"), ("请选择2个角色", "2")]:
         assert any(word in text for word in screen["all"][0][0].split("|"))
         assert re.search(ui["regions"]["partners_hint"]["pattern"], text).group(1) == count
+
+
+def test_the_last_pages_say_what_was_won() -> None:
+    game = FakeGame(_profile())
+    game.screen = "result"
+    session = _session(game)
+    session._look()
+    game.lines = []
+    for text, box in [
+        ("A1青铜1", "0.28 0.45 0.06 0.03"), ("超频博弈", "0.21 0.45 0.06 0.03"), ("晋升点", "0.16 0.724 0.04 0.03"),
+        ("1000+1500", "0.31 0.726 0.07 0.03"), ("积分", "0.16 0.612 0.03 0.03"), ("18000", "0.34 0.612 0.04 0.03"),
+        ("下一页", "0.48 0.815 0.04 0.03"),
+    ]:  # fmt: skip
+        game._write(text, box)
+    look = session.see.look(np.zeros((HEIGHT, WIDTH, 3), dtype=np.uint8))
+    assert look.screen_id == "result_sum"
+    told = {}
+    session.device.metric = lambda _key, label, value, *_unit: told.__setitem__(label, value)
+    session._note_gains(look)
+    assert told == {"结算页写的模式和难度": "超频博弈 A1青铜1", "结算：晋升点": "1000+1500", "结算：积分": "18000"}

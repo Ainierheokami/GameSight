@@ -52,7 +52,7 @@ _MAX_WAIT_SECONDS = 300  # 载入这类要等的画面最多等多久
 _HOME = {"armory", "prep", "shop", "detail", "guide", "guide_detail", "partners", "shop_odds", "equip_track", "bond_shop", "bond_shop_card", "bond_tip"}
 _STANDING = {"rank": "职级", "promotion_level": "晋升等级", "promotion": "周额外晋升点"}
 _OUTSIDE = {"lobby", "modes", "difficulty"}
-_NOT_A_SIGN = {"result", "reward", "loading", "network", "season", "mode_rules", "leave", *_OUTSIDE}  # 看到这些不能说明在打一局
+_NOT_A_SIGN = {"result", "result_sum", "reward", "loading", "network", "season", "mode_rules", "leave", *_OUTSIDE}  # 看到这些不能说明在打一局
 _MAX_BREAKS = 3  # 一局里最多接回几次
 _LEFT_LOOKS = 3  # 连着几眼都在局外才算断开
 _AREA_NAMES = {"front": "前台", "back": "后台", "bench": "备战席"}
@@ -495,7 +495,7 @@ class ChessSession:
                 raise ValueError("战斗结束页里没找到继续的按钮")
         elif screen == "detail":
             self._close_detail()
-        elif screen == "result":
+        elif screen in {"result", "result_sum"}:
             self._finish_game(look)
             return True
         elif screen == "lobby":
@@ -1461,7 +1461,8 @@ class ChessSession:
         self._remember()
         for _ in range(6):  # 结算可能有好几页
             try:
-                if look.screen_id == "result":
+                if look.screen_id in {"result", "result_sum"}:
+                    self._note_gains(look)
                     if not self._press("finish", look, "离开结算"):
                         self._press_blank(look)
                 elif look.screen_id == "reward":
@@ -1474,8 +1475,22 @@ class ChessSession:
                 self._help(str(error))
             self._pause(2.0)
             look = self._look()
-        if look.screen_id in {"result", "reward"}:
+        if look.screen_id in {"result", "result_sum", "reward"}:
             self._help("结算画面没能退出来")
+
+    def _note_gains(self, look: Look) -> None:
+        """结算页左边一栏：打的是哪种模式和难度，拿了多少积分、晋升点。"""
+
+        if look.screen_id != "result_sum":
+            return
+        if rank := " ".join(line.text for line in sorted(self.see.lines_in(look, "result_rank"), key=lambda item: item.box.x)):
+            self.device.metric("chess_rank", "结算页写的模式和难度", rank)
+        rows = self.see.lines_in(look, "result_gains")
+        for line in rows:
+            # 名字和数字各在一头，按同一行配对
+            value = next((item.text for item in rows if item.box.x > line.box.x and abs(item.box.y - line.box.y) < line.box.height / 2), "")
+            if re.fullmatch(r"\d+(\+\d+)?", value) and re.search(r"[^\d+]", line.text):
+                self.device.metric(f"chess_gain_{line.text}", f"结算：{line.text}", value)
 
 
 def _same_text(left: str, right: str) -> bool:
