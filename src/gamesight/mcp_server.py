@@ -557,7 +557,7 @@ _STEP_REFERENCE: dict[str, object] = {
         },
         "auto_chess": {
             "params": "profile=（空=游戏的 autochess 目录）, runs=1（打几局）, max_rounds=（最多出战几次）, max_minutes=（最多多少分钟）, "
-            "difficulty=（敌人难度最高多少，空=已解锁的最高难度）, mode=overclock|standard（空=超频；standard 会影响职级）, choices=auto|agent, "
+            "mode=（ui.json 的 modes 里的一种，空=default_mode；影响职级的模式和不影响的在那里写明）, difficulty=（敌人难度上限，空=已解锁的最高难度；难度由职级定的模式不起作用）, choices=auto|agent, "
             "skip_if_full=true, trial=false, on_failure=abort",
             "use": "自动打自走棋类玩法：认画面、读金币和角色、买卖升级站位、选投资、战斗中只看不动，从当前画面接着打。"
             "choices=agent 时每次几选一先求助。位置数据没在真机上校准过会直接停下说明缺哪些；"

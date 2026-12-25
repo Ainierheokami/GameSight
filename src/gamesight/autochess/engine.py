@@ -384,17 +384,17 @@ class Planner:
     def _equip(self, state: GameState) -> Action | None:
         if state.spare_items <= 0:
             return None
+        carries = self.target.carries if self.target is not None else frozenset()
         ready = [
             (slot, unit)
             for slot, unit in state.slots("front")
             if unit.items < MAX_ITEMS
-            and (unit.star >= 2 or state.plane >= 2 or self.in_danger(state))
+            and (unit.star >= 2 or state.plane >= 2 or unit.name in carries or state.last_node_of_plane or self.in_danger(state))
             and not self._phase.blocked[Action("equip", index=0, target=slot).key()]
         ]
         if not ready:
             return None
         # 集中给一个主力，比平摊有用
-        carries = self.target.carries if self.target is not None else frozenset()
         slot, unit = max(
             ready, key=lambda item: (item[1].name in carries, item[1].items > 0, self.power(item[1]), -item[0].index)
         )

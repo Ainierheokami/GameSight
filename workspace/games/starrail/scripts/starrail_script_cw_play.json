@@ -3,7 +3,7 @@
   "id": "starrail_script_cw_play",
   "game_id": "starrail",
   "name": "打货币战争",
-  "description": "自动打货币战争：买卖、升级、站位、选投资、出战都自己做，战斗中只看不动。要先在货币战争界面里（先跑「进入货币战争」），对局打到一半也能接着打。默认只打不影响职级的超频博弈，进不去就停下，不会改打标准；本周期积分满了就不打；只花对局里的金币，不碰星琼。界面位置没校准会直接停下说明缺什么",
+  "description": "自动打货币战争：买卖、升级、站位、选投资、出战都自己做，战斗中只看不动。要先在货币战争界面里（先跑「进入货币战争」），没打完的同模式对局会接着打。默认打标准博弈，也可以选超频博弈；选了哪种就只打哪种，进不去就停下说明。只花对局里的金币，不碰星琼。界面位置没校准会直接停下说明缺什么",
   "enabled": true,
   "steps": [
     "foreground_window",
@@ -11,6 +11,23 @@
   ],
   "scope": "game",
   "params": [
+    {
+      "name": "mode",
+      "type": "text",
+      "description": "模式：标准博弈影响职级，能晋级（含晋升赛）；超频博弈更快，不影响职级，也不能晋级",
+      "choices": {
+        "standard": "标准博弈（影响职级，能晋级）",
+        "overclock": "超频博弈（不影响职级，不能晋级）"
+      },
+      "default": "standard"
+    },
+    {
+      "name": "difficulty",
+      "type": "integer",
+      "description": "难度上限，只对超频博弈有效；不填打已解锁的最高难度。标准博弈的难度跟着职级走，选不了",
+      "min": 1,
+      "max": 200
+    },
     {
       "name": "runs",
       "type": "integer",
@@ -31,22 +48,6 @@
       "name": "max_rounds",
       "type": "integer",
       "description": "最多出战几次；不填不限",
-      "min": 1,
-      "max": 200
-    },
-    {
-      "name": "mode",
-      "type": "text",
-      "description": "不填只打超频博弈；standard 会打标准博弈，输赢影响职级，用户明确要求才填",
-      "choices": [
-        "standard",
-        "overclock"
-      ]
-    },
-    {
-      "name": "difficulty",
-      "type": "integer",
-      "description": "敌人难度最高多少；不填打已解锁的最高难度；难度低一样能拿满积分，只是晋升点少",
       "min": 1,
       "max": 200
     },

@@ -1,5 +1,5 @@
 {
-  "season": "局外几个画面来自 4.7 真机截图；对局内由 3.7 公开截图推算，4.7 未核对",
+  "season": "4.7 入画奇航",
   "note": "区域和位置都是画面比例。calibrated=false 的一律没在真机上核对过，运行时碰到会停下求助。source：4.7 真机截图=按真机画面量的；public-3.7=按 3.7 版公开攻略截图量的；rules-text=只在规则文字里见过这个词；estimate/guess=推测。校准方法见 RULES.md 末尾。",
   "aspect": "16:9",
   "min_text_score": 0.6,
@@ -24,23 +24,23 @@
     {"id": "shop", "name": "备战（商店开着）", "kind": "page", "all": [["收起", "0.8125 0.8819 0.0664 0.0514"], ["刷新", "0.8086 0.4236 0.0680 0.0556"]], "calibrated": true, "source": "4.7 真机截图"},
     {"id": "prep", "name": "备战", "kind": "page", "all": [["商店", "0.80 0.86 0.12 0.10"], ["出战", "0.85 0.66 0.15 0.12"]], "calibrated": true, "source": "4.7 真机截图"},
     {"id": "environment", "name": "选择投资环境", "kind": "page", "all": [["投资环境", "0.30 0.00 0.40 0.12"]], "calibrated": true, "source": "4.7 真机截图"},
-    {"id": "strategy", "name": "选择投资策略", "kind": "page", "all": [["投资策略", "0.30 0.00 0.40 0.12"]], "calibrated": false, "source": "rules-text"},
-    {"id": "supply", "name": "选择补给", "kind": "page", "all": [["补给", "0.30 0.00 0.40 0.12"]], "calibrated": false, "source": "rules-text"},
+    {"id": "strategy", "name": "选择投资策略", "kind": "page", "all": [["投资策略", "0.3906 0.0694 0.2188 0.0486"]], "calibrated": true, "source": "4.7 真机截图"},
+    {"id": "supply", "name": "选择补给", "kind": "page", "all": [["补给阶段", "0.4531 0.1278 0.0938 0.0333"]], "calibrated": true, "source": "4.7 真机截图"},
     {"id": "encounter", "name": "选择遭遇难度", "kind": "page", "all": [["遭遇", "0.30 0.00 0.40 0.12"]], "calibrated": false, "source": "rules-text"},
     {"id": "protagonist", "name": "选择主角光环", "kind": "page", "all": [["主角", "0.30 0.00 0.40 0.12"]], "calibrated": false, "source": "rules-text"},
     {"id": "escapade", "name": "奇遇", "kind": "page", "all": [["奇遇|幕后茶歇", "0.30 0.00 0.40 0.12"]], "calibrated": false, "source": "rules-text"},
     {"id": "boss_preview", "name": "本场首领预览", "kind": "page", "all": [["本场对局首领", "0.2188 0.1528 0.1719 0.0694"]], "calibrated": true, "source": "4.7 真机截图"},
     {"id": "enemy", "name": "敌方信息", "kind": "popup", "all": [["敌方信息", "0.00 0.00 0.30 0.12"]], "calibrated": false, "source": "public-3.7", "leave": ["press_scan_codes(scan_code=\"Esc\")", "sleep(seconds=1)"]},
     {"id": "result", "name": "对局结算", "kind": "page", "all": ["对局胜利|对局失败|博弈成功|博弈失败|对局结束|职级提升"], "calibrated": false, "source": "guess"},
-    {"id": "battle_end", "name": "战斗结束", "kind": "page", "all": ["挑战成功|挑战失败|战斗胜利|战斗失败", "点击空白处继续|点击空白处关闭|点击任意位置"], "calibrated": false, "source": "guess"},
+    {"id": "battle_end", "name": "这一战结束", "kind": "page", "all": [["挑战成功|挑战失败", "0.4219 0.1736 0.1562 0.0764"], ["继续挑战", "0.4023 0.7986 0.1953 0.0597"]], "calibrated": true, "source": "4.7 真机截图"},
     {"id": "reward", "name": "点击空白处继续（位面地图、获得奖励）", "kind": "popup", "all": ["点击空白处继续|点击空白处关闭|点击任意位置"], "calibrated": true, "source": "4.7 真机截图"},
-    {"id": "battle", "name": "战斗中", "kind": "wait", "all": [["伤害", "0.80 0.15 0.20 0.12"]], "calibrated": false, "source": "public-3.7"},
+    {"id": "battle", "name": "战斗中", "kind": "wait", "all": [["伤害", "0.9102 0.1833 0.0664 0.0417"]], "calibrated": true, "source": "4.7 真机截图"},
     {"id": "equip_track", "name": "装备追踪", "kind": "popup", "all": [["装备追踪", "0.2773 0.2222 0.1602 0.0556"], ["优选装备|追踪", "0.3438 0.3611 0.3750 0.2222"]], "leave": ["press_scan_codes(scan_code=\"Esc\")", "sleep(seconds=1)"], "calibrated": true, "source": "4.7 真机截图"},
     {"id": "guide_detail", "name": "攻略详情", "kind": "page", "all": [["攻略详情", "0.0469 0.0528 0.1094 0.0417"]], "calibrated": true, "source": "4.7 真机截图"},
     {"id": "guide", "name": "攻略", "kind": "page", "all": [["攻略", "0.0469 0.0528 0.0625 0.0417"], ["热门攻略", "0.3125 0.0944 0.1875 0.0514"]], "calibrated": true, "source": "4.7 真机截图"},
     {"id": "mode_rules", "name": "模式规则说明", "kind": "popup", "all": [["博弈」规则|博弈规则", "0.2188 0.2847 0.3281 0.0653"]], "calibrated": true, "source": "4.7 真机截图", "leave": ["press_scan_codes(scan_code=\"Esc\")", "sleep(seconds=1)"]},
     {"id": "difficulty", "name": "选择难度、准备开始", "kind": "page", "all": [["开始对局", "0.7812 0.8542 0.2031 0.0833"], ["难度效果", "0.3672 0.2778 0.2266 0.0417"]], "calibrated": true, "source": "4.7 真机截图"},
-    {"id": "modes", "name": "选择标准博弈或超频博弈", "kind": "page", "all": [["进入标准博弈|进入超频博弈", "0.7344 0.8542 0.2422 0.0694"]], "calibrated": true, "source": "4.7 真机截图"},
+    {"id": "modes", "name": "选择标准博弈或超频博弈", "kind": "page", "all": [["进入标准博弈|进入超频博弈|继续进度", "0.7305 0.8444 0.2461 0.0792"]], "calibrated": true, "source": "4.7 真机截图"},
     {"id": "lobby", "name": "货币战争主界面", "kind": "page", "all": [["货币战争", "0.6797 0.8542 0.3047 0.0972"], ["数据银行|羁绊链路", "0.6797 0.3819 0.3047 0.2014"]], "calibrated": true, "source": "4.7 真机截图"},
     {"id": "loading", "name": "加载中", "kind": "wait", "all": ["正在加载|载入中"], "calibrated": false, "source": "guess"}
   ],
@@ -49,7 +49,7 @@
     "stage_shop": {"box": "0.1289 0.0806 0.0414 0.0417", "screens": ["shop"], "read": "text", "calibrated": true, "source": "4.7 真机截图", "pattern": "([1-9])\\s*[-—–]\\s*(\\d{1,2})"},
     "hp": {"box": "0.7436 0.0561 0.0414 0.0337", "screens": ["prep"], "read": "number", "calibrated": true, "source": "4.7 真机截图"},
     "team": {"box": "0.4398 0.2069 0.1085 0.0561", "screens": ["prep"], "read": "text", "calibrated": true, "source": "4.7 真机截图", "pattern": "(\\d{1,2})\\s*/\\s*(\\d{1,2})", "note": "上场人数/上限；开着商店会被挡住"},
-    "level": {"box": "0.1231 0.8310 0.0663 0.0456", "screens": ["prep", "shop"], "read": "text", "calibrated": true, "source": "4.7 真机截图", "pattern": "(\\d{1,2})\\s*$"},
+    "level": {"box": "0.1231 0.8310 0.0663 0.0456", "screens": ["prep", "shop"], "read": "text", "calibrated": true, "source": "4.7 真机截图", "pattern": "(?:[LlvV]|等级)\\s*\\.?\\s*(\\d{1,2})"},
     "exp": {"box": "0.1328 0.8611 0.0469 0.0347", "screens": ["prep", "shop"], "read": "text", "calibrated": true, "source": "4.7 真机截图", "pattern": "(\\d{1,3})\\s*/\\s*(\\d{1,3})"},
     "gold": {"box": "0.8540 0.8380 0.0327 0.0442", "screens": ["prep", "shop"], "read": "number", "calibrated": true, "source": "4.7 真机截图"},
     "streak": {"box": "0.7836 0.8056 0.0195 0.0347", "screens": ["prep", "shop"], "read": "number", "calibrated": true, "source": "4.7 真机截图"},
@@ -62,15 +62,21 @@
     "detail_position": {"box": "0.7930 0.2333 0.0508 0.0347", "screens": ["detail"], "read": "text", "calibrated": true, "source": "4.7 真机截图", "pattern": "前后台|前台|后台"},
     "detail_bonds": {"box": "0.7297 0.2736 0.2391 0.0375", "screens": ["detail"], "read": "text", "calibrated": true, "source": "4.7 真机截图"},
     "detail_sell": {"box": "0.8359 0.8264 0.1328 0.0431", "screens": ["detail"], "read": "text", "calibrated": true, "source": "4.7 真机截图", "pattern": "(\\d{1,3})"},
-    "battle_top": {"box": "0.3393 0.0000 0.2643 0.0526", "screens": ["battle"], "read": "text", "calibrated": false, "source": "public-3.7", "pattern": "([1-9])\\s*[-—–]\\s*(\\d{1,2})", "note": "位面-节点、进度、血量、金币"},
-    "battle_side": {"box": "0.0237 0.0912 0.0710 0.5540", "screens": ["battle"], "read": "text", "calibrated": false, "source": "public-3.7", "note": "左侧行动顺序；很久不变说明战斗停住了"},
-    "options": {"box": "0.0300 0.1400 0.9400 0.7000", "screens": ["environment", "strategy", "supply", "encounter", "protagonist", "escapade"], "read": "text", "calibrated": true, "source": "4.7 真机截图", "note": "几选一画面放选项的范围"},
+    "battle_top": {"box": "0.3477 0.0056 0.2437 0.0417", "screens": ["battle"], "read": "text", "calibrated": true, "source": "4.7 真机截图", "pattern": "([1-9])\\s*[-—–]\\s*(\\d{1,2})", "note": "位面-节点、进度、血量、金币"},
+    "battle_side": {"box": "0.8477 0.1806 0.1289 0.4167", "screens": ["battle"], "read": "text", "calibrated": true, "source": "4.7 真机截图", "note": "右侧伤害统计；很久不变说明战斗停住了"},
+    "options": {"box": "0.0300 0.1400 0.9400 0.7000", "screens": ["environment", "strategy", "encounter", "protagonist", "escapade"], "read": "text", "calibrated": true, "source": "4.7 真机截图", "note": "几选一画面放选项的范围"},
     "points": {"box": "0.1094 0.9056 0.1094 0.0417", "screens": ["lobby"], "read": "text", "calibrated": true, "source": "4.7 真机截图", "pattern": "(\\d{1,5})\\s*/\\s*(18000)", "note": "左下角本周期积分"},
     "result": {"box": "0.0000 0.0000 1.0000 1.0000", "screens": ["result"], "read": "text", "calibrated": false, "source": "guess", "note": "结算画面"},
     "orbs": {"box": "0.6686 0.1403 0.2012 0.3156", "screens": ["prep"], "read": "circles", "calibrated": true, "source": "4.7 真机截图", "note": "战利品晶矿掉落的位置"},
     "mode_badge": {"box": "0.0297 0.7972 0.0859 0.0431", "screens": ["difficulty"], "read": "text", "calibrated": true, "source": "4.7 真机截图", "note": "开始前确认是超频博弈，看不到就不开始"},
     "enemy_difficulty": {"box": "0.2617 0.8681 0.0445 0.0486", "screens": ["difficulty"], "read": "number", "calibrated": true, "source": "4.7 真机截图"},
-    "guide_titles": {"box": "0.0219 0.2153 0.9586 0.6625", "screens": ["guide"], "read": "text", "calibrated": true, "source": "4.7 真机截图"}
+    "guide_titles": {"box": "0.0219 0.2153 0.9586 0.6625", "screens": ["guide"], "read": "text", "calibrated": true, "source": "4.7 真机截图"},
+    "mode_title": {"box": "0.3187 0.1250 0.1187 0.0389", "screens": ["modes"], "read": "text", "calibrated": true, "source": "4.7 真机截图", "note": "右边标题：选中的，或正在进行中的模式"},
+    "rank": {"box": "0.3047 0.1917 0.1953 0.0917", "screens": ["modes"], "read": "text", "calibrated": true, "source": "4.7 真机截图", "note": "当前职级，如 A5 紫金9"},
+    "promotion": {"box": "0.0859 0.1222 0.1250 0.0319", "screens": ["modes"], "read": "text", "pattern": "(\\d{1,5})\\s*/\\s*(\\d{1,5})", "calibrated": true, "source": "4.7 真机截图", "note": "本周额外晋升点"},
+    "promotion_level": {"box": "0.7734 0.1597 0.1094 0.0903", "screens": ["lobby"], "read": "number", "calibrated": true, "source": "4.7 真机截图", "note": "主界面右上角的晋升等级"},
+    "resume_info": {"box": "0.6953 0.7847 0.1875 0.0375", "screens": ["modes"], "read": "text", "calibrated": true, "source": "4.7 真机截图", "note": "没打完那局的难度和进度"},
+    "options_supply": {"box": "0.0430 0.2708 0.9141 0.4514", "screens": ["supply"], "read": "text", "calibrated": true, "source": "4.7 真机截图", "note": "补给的五个选项，不含顶上的标题"}
   },
   "buttons": {
     "fight": {"text": "出战", "region": "0.8694 0.6844 0.1306 0.0757", "screens": ["prep", "shop"], "calibrated": true, "source": "4.7 真机截图"},
@@ -79,17 +85,19 @@
     "refresh": {"text": "刷新", "region": "0.8086 0.4236 0.0680 0.0556", "screens": ["shop"], "calibrated": true, "source": "4.7 真机截图"},
     "buy_exp": {"text": "购买经验", "region": "0.1211 0.7778 0.0680 0.0444", "screens": ["prep", "shop"], "calibrated": true, "source": "4.7 真机截图"},
     "sell": {"text": "出售", "region": "0.8359 0.8264 0.1328 0.0431", "screens": ["detail"], "calibrated": true, "source": "4.7 真机截图"},
-    "confirm_choice": {"text": "确认|选择", "region": "0.3500 0.8800 0.3000 0.1100", "screens": ["environment", "strategy", "supply", "protagonist", "escapade", "encounter"], "calibrated": true, "source": "4.7 真机截图"},
+    "confirm_choice": {"text": "确认|选择", "region": "0.3500 0.8800 0.3000 0.1100", "screens": ["environment", "strategy", "protagonist", "escapade", "encounter"], "calibrated": true, "source": "4.7 真机截图"},
     "next": {"text": "下一步", "at": "0.7281 0.9111", "region": "0.6250 0.8750 0.2070 0.0722", "screens": ["boss_preview"], "calibrated": true, "source": "4.7 真机截图"},
     "finish": {"text": "返回|离开|完成|确认", "region": "0.2000 0.7500 0.8000 0.2500", "screens": ["result"], "calibrated": false, "source": "guess"},
     "begin": {"text": "开始「货币战争」|开始货币战争", "region": "0.6797 0.8542 0.3047 0.0972", "screens": ["lobby"], "calibrated": true, "source": "4.7 真机截图"},
-    "resume": {"text": "继续", "region": "0.6797 0.7778 0.3047 0.1736", "screens": ["lobby", "modes"], "calibrated": false, "source": "guess", "note": "有没打完的对局时出现什么字，还没见过"},
+    "resume": {"text": "继续进度", "region": "0.7953 0.8639 0.1734 0.0528", "screens": ["modes"], "calibrated": true, "source": "4.7 真机截图", "note": "旁边的「结束并结算」会放弃这一局，不点"},
     "pick_overclock": {"text": "超频博弈", "region": "0.0312 0.3431 0.2344 0.0736", "screens": ["modes"], "calibrated": true, "source": "4.7 真机截图"},
     "pick_standard": {"text": "标准博弈", "region": "0.0312 0.1653 0.2344 0.0736", "screens": ["modes"], "calibrated": true, "source": "4.7 真机截图"},
     "enter_overclock": {"text": "进入超频博弈", "region": "0.7344 0.8583 0.2383 0.0653", "screens": ["modes"], "calibrated": true, "source": "4.7 真机截图"},
     "enter_standard": {"text": "进入标准博弈", "region": "0.7344 0.8583 0.2383 0.0653", "screens": ["modes"], "calibrated": true, "source": "4.7 真机截图"},
     "start": {"text": "开始对局", "region": "0.7812 0.8583 0.2031 0.0722", "screens": ["difficulty"], "calibrated": true, "source": "4.7 真机截图"},
-    "highest": {"text": "返回最高职级", "region": "0.6641 0.8611 0.1094 0.0667", "screens": ["difficulty"], "calibrated": true, "source": "4.7 真机截图", "note": "已经在最高时没有这个按钮"}
+    "highest": {"text": "返回最高职级", "region": "0.6641 0.8611 0.1094 0.0667", "screens": ["difficulty"], "calibrated": true, "source": "4.7 真机截图", "note": "已经在最高时没有这个按钮"},
+    "next_fight": {"text": "继续挑战", "region": "0.4023 0.7986 0.1953 0.0597", "screens": ["battle_end"], "calibrated": true, "source": "4.7 真机截图"},
+    "confirm_supply": {"text": "确认", "at": "0.8812 0.9111", "region": "0.7812 0.8833 0.2000 0.0583", "screens": ["supply"], "calibrated": true, "source": "4.7 真机截图"}
   },
   "points": {
     "board_blank": {"at": "0.5000 0.4819", "screens": ["prep", "detail"], "calibrated": true, "source": "4.7 真机截图", "note": "前后台之间的空地，点一下关掉角色详情"},
@@ -102,7 +110,12 @@
     "bench": {"centers": ["0.2289 0.8431", "0.2938 0.8431", "0.3588 0.8431", "0.4237 0.8431", "0.4886 0.8431", "0.5535 0.8431", "0.6184 0.8431", "0.6834 0.8431", "0.7483 0.8431"], "size": "0.0547 0.1111", "screens": ["prep", "shop"], "calibrated": true, "source": "4.7 真机截图"},
     "front": {"centers": ["0.3883 0.3750", "0.4625 0.3750", "0.5375 0.3750", "0.6125 0.3750"], "size": "0.0594 0.1056", "screens": ["prep"], "calibrated": true, "source": "4.7 真机截图"},
     "back": {"centers": ["0.3148 0.6153", "0.3891 0.6153", "0.4625 0.6153", "0.5367 0.6153", "0.6117 0.6153", "0.6859 0.6153"], "size": "0.0594 0.1056", "screens": ["prep"], "calibrated": true, "source": "4.7 真机截图"},
-    "items": {"centers": ["0.9609 0.2528", "0.9609 0.3236", "0.9609 0.3944", "0.9609 0.4653"], "size": "0.0359 0.0639", "screens": ["prep", "shop"], "calibrated": true, "source": "4.7 真机截图", "note": "还没穿上的装备，从上往下；最上面的扳手不算。第一格按真机量，后面几格按间距推算"}
+    "items": {"centers": ["0.9609 0.2528", "0.9609 0.3236", "0.9609 0.3944", "0.9609 0.4653", "0.9609 0.5361", "0.9609 0.6069"], "size": "0.0359 0.0639", "screens": ["prep", "shop"], "calibrated": true, "source": "4.7 真机截图", "note": "还没穿上的装备和星徽，从上往下连着排；最上面的扳手不算"}
   },
-  "never_click": ["晋升赛"]
+  "default_mode": "standard",
+  "modes": {
+    "standard": {"name": "标准博弈", "ranked": true, "pick_level": false},
+    "overclock": {"name": "超频博弈", "ranked": false, "pick_level": true}
+  },
+  "promotion_text": "触发晋升赛"
 }

@@ -122,18 +122,30 @@ class Perception:
         confident = [line for line in lines if line.score >= float(self.ui["min_text_score"])]
         return Look(frame, lines, recognize(self.rules, confident, (width, height)), [line.text for line in lines])
 
-    def read_region(self, frame: np.ndarray, name: str) -> Reading:
+    def read_region(self, frame: np.ndarray, name: str, seen: list[TextLine] | None = None) -> Reading:
+        """读一块区域。seen 是已经认过的大块里的文字，里面有就不用再认一遍。"""
+
         entry = self.item("regions", name)
-        lines = self._read_tight(frame, entry["box"])
+        if seen:
+            area = parse_region(entry["box"], (frame.shape[1], frame.shape[0]))
+            reading = self._interpret(entry, [line for line in seen if _center_in(line.box, area)])
+            if reading.value is not None or (reading.text and entry.get("read") != "number" and "pattern" not in entry):
+                return reading
+        return self._interpret(entry, self._read_tight(frame, entry["box"]))
+
+    def _interpret(self, entry: dict[str, Any], lines: list[TextLine]) -> Reading:
         text = " ".join(line.text for line in lines).strip()
         if not text:
             return Reading()
-        score = min(line.score for line in lines)
+        wanted = [line for line in lines if re.search(r"\d", line.text.translate(_DIGITS))]  # 旁边的图标常被认成低分的怪字
+        score = min(line.score for line in wanted or lines)
         if entry.get("read") == "number":
             found = re.search(r"\d+", text.translate(_DIGITS))
             value: Any = int(found.group(0)) if found else None
         elif pattern := entry.get("pattern"):
-            found = re.search(pattern, text)
+            single = next((line for line in lines if re.search(pattern, line.text)), None)
+            found = re.search(pattern, single.text if single else text)
+            score = single.score if single else score
             groups = found.groups() if found else ()
             digits = [part for part in groups if part and part.isdigit()]
             value = (int(digits[0]) if len(digits) == 1 else tuple(int(part) for part in digits)) if digits else None
@@ -228,7 +240,8 @@ class Perception:
         cards: list[UnitInfo | None] = []
         for index, box in enumerate(boxes):
             lines = [line for line in seen if _center_in(line.box, box)]
-            if not self.occupied(frame, "shop", index) and not lines:
+            worded = any(re.search(r"[^\W\d_a-zA-Z]", line.text) for line in lines)  # 空牌位的花纹会被认成数字
+            if not self.occupied(frame, "shop", index) and not worded:
                 cards.append(None)
                 continue
 
@@ -284,13 +297,25 @@ class Perception:
     # ---- 角色详情 ----
 
     def read_detail(self, frame: np.ndarray) -> UnitDetail:
-        name = self.read_region(frame, "detail_name").text
-        cost = self.read_region(frame, "detail_cost").value
+        """整块面板先认一遍，缺的再单独放大认。"""
+
+        names = ("detail_name", "detail_cost", "detail_position", "detail_bonds", "detail_sell")
+        boxes = [parse_region(self.item("regions", key)["box"], (frame.shape[1], frame.shape[0])) for key in names]
+        areas = [box for box in boxes if box is not None]
+        left, top = min(box.x for box in areas), min(box.y for box in areas)
+        right, bottom = max(box.x + box.width for box in areas), max(box.y + box.height for box in areas[:-1])
+        seen = [
+            line
+            for line in self.read_lines(frame, f"{left} {top} {right - left} {bottom - top}")
+            if line.score >= float(self.ui["min_text_score"])
+        ]
+        name = self.read_region(frame, "detail_name", seen).text
+        cost = self.read_region(frame, "detail_cost", seen).value
         if not name or not isinstance(cost, int):
             raise ValueError(f"角色详情读不清：名字「{name}」，费用「{cost}」")
-        words = self.read_region(frame, "detail_position").text
+        words = self.read_region(frame, "detail_position", seen).text
         position = next((value for word, value in self.ui["position_words"].items() if word in words), UNKNOWN)
-        bonds = self.profile.known_bonds(re.split(r"[\s|]+", self.read_region(frame, "detail_bonds").text))
+        bonds = self.profile.known_bonds(re.split(r"[\s|]+", self.read_region(frame, "detail_bonds", seen).text))
         price = self.read_region(frame, "detail_sell").value
         info = self.resolve_unit(name, cost, bonds, position)
         amount = price if isinstance(price, int) else None
@@ -301,7 +326,8 @@ class Perception:
     def read_options(self, look: Look) -> list[tuple[str, Rect]]:
         """把选项区域里的文字按左右分成几栏，返回（整栏文字, 点击范围）。"""
 
-        area = parse_region(self.item("regions", "options")["box"], look.size)
+        name = f"options_{look.screen_id}"
+        area = parse_region(self.item("regions", name if name in self.ui["regions"] else "options")["box"], look.size)
         lines = [line for line in look.lines if area is None or _center_in(line.box, area)]
         lines = [line for line in lines if line.score >= float(self.ui["min_text_score"])]
         columns: list[list[TextLine]] = []

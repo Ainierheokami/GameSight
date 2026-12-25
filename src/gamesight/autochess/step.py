@@ -130,8 +130,6 @@ def _options(params: dict[str, str]) -> Options:
         choices=params.get("choices", "").strip().lower() or "auto",
         skip_if_full=_flag(params, "skip_if_full", True),
     )
-    if options.mode not in {"", "standard", "overclock"}:
-        raise ValueError("auto_chess 的 mode 只能是 standard、overclock 或留空")
     if options.choices not in {"auto", "agent"}:
         raise ValueError("auto_chess 的 choices 只能是 auto 或 agent")
     return options

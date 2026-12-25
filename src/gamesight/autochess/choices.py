@@ -5,6 +5,7 @@ from __future__ import annotations
 from collections import Counter
 from dataclasses import dataclass, field
 import re
+from typing import Any
 
 from gamesight.autochess.models import GameState
 from gamesight.autochess.profile import ChessProfile, clean_name
@@ -18,8 +19,8 @@ class Scored:
     reasons: list[str] = field(default_factory=list)
 
 
-def score_options(profile: ChessProfile, state: GameState, options: list[str]) -> list[Scored]:
-    """从高到低排好；分数相同时靠左的在前。空选项不会被选。"""
+def score_options(profile: ChessProfile, state: GameState, options: list[str], target: Any = None) -> list[Scored]:
+    """从高到低排好；分数相同时靠左的在前。空选项不会被选。target 是正在凑的攻略阵容。"""
 
     rules = profile.strategy["choices"]
     held: Counter[str] = Counter()
@@ -28,7 +29,7 @@ def score_options(profile: ChessProfile, state: GameState, options: list[str]) -
     names = {unit.name for unit in state.units()}
     result = []
     for index, text in enumerate(options):
-        plain = clean_name(text)
+        plain = clean_name(re.sub(r"(刷新|剩余)次数\D{0,2}\d*", "", text))
         if not plain:
             continue
         item = Scored(index, text)
@@ -45,6 +46,9 @@ def score_options(profile: ChessProfile, state: GameState, options: list[str]) -
             if len(clean_name(name)) >= 2 and clean_name(name) in plain:
                 item.score += float(rules["held_unit"] if name in names else rules["new_unit"]) + 0.2 * info.cost
                 item.reasons.append(f"给 {name}")
+                if target is not None and name in target.areas:
+                    item.score += float(rules["lineup_unit"]) * (1.5 if name in target.carries else 1.0)
+                    item.reasons.append("攻略阵容要用")
         result.append(item)
     return sorted(result, key=lambda item: (-item.score, item.index))
 

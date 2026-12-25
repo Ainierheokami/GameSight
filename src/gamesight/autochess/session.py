@@ -41,6 +41,7 @@ _MAX_FAILURES = 4
 _MAX_RELOOKS = 12
 _MAX_ORBS = 14
 _MAX_DIFFICULTY_STEPS = 60
+_STANDING = {"rank": "职级", "promotion_level": "晋升等级", "promotion": "周额外晋升点"}
 _AREA_NAMES = {"front": "前台", "back": "后台", "bench": "备战席"}
 
 
@@ -81,7 +82,7 @@ class Options:
     max_rounds: int = 0
     max_minutes: float = 0.0
     difficulty: int = 0  # 敌人难度最高多少；0 表示打已解锁的最高难度
-    mode: str = ""  # standard 才打会影响职级的标准模式，其余都只打超频
+    mode: str = ""  # ui.json 的 modes 里的一种；空就用它的 default_mode
     choices: str = "auto"  # auto 本地规则；agent 先问 agent
     skip_if_full: bool = True
 
@@ -111,6 +112,12 @@ class ChessSession:
         self.see = perception
         self.options = options
         self.planner = Planner(profile)
+        self.mode = options.mode or str(profile.ui["default_mode"])
+        if self.mode not in profile.ui["modes"]:
+            known = "、".join(f"{key}（{item['name']}）" for key, item in profile.ui["modes"].items())
+            raise ValueError(f"没有「{self.mode}」这种模式，可选：{known}")
+        self._mode_seen = False
+        self._standing: dict[str, list[str]] = {}
         self.summary = Summary()
         self.timing = profile.ui["timing"]
         self.started = device.clock()
@@ -158,6 +165,10 @@ class ChessSession:
 
     def _report(self) -> None:
         done, metric = self.summary, self.device.metric
+        metric("chess_mode", "模式", self._mode_entry()["name"] + ("" if self._mode_seen else "（从对局中途接着打，没有核对）"))
+        for key, label in _STANDING.items():
+            if texts := self._standing.get(key):
+                metric(f"chess_{key}", label, texts[0] if texts[0] == texts[-1] else f"{texts[0]} → {texts[-1]}")
         metric("chess_games", "打完的对局", done.games, "局")
         if done.wins + done.losses:
             metric("chess_wins", "通关", done.wins, "局")
@@ -269,6 +280,9 @@ class ChessSession:
         elif screen == "boss_preview":
             if not self._press("next", look, "看完首领，下一步"):
                 raise ValueError("首领预览里没找到「下一步」")
+        elif screen == "battle_end":
+            if not self._press("next_fight", look, "这一战结束，继续"):
+                raise ValueError("战斗结束页里没找到继续的按钮")
         elif screen == "detail":
             self._close_detail()
         elif screen == "result":
@@ -340,6 +354,9 @@ class ChessSession:
             self._pause(0.4)
             reading = self.see.read_region(self.device.frame(), name)
         if reading.value is None:
+            screen = self._look().screen_id
+            if screen not in self.see.item("regions", name)["screens"]:
+                raise LookAgain("读数时换了画面")  # 选补给、选策略会突然弹出来
             raise ValueError(f"读不清「{name}」，画面上是「{reading.text or '没有文字'}」")
         return reading.value
 
@@ -513,6 +530,15 @@ class ChessSession:
         shown = self._until(lambda image: self.see.read_region(image, "detail_cost").value is not None)
         if shown is None:
             raise ValueError(f"点开{_slot_name(slot)}后没看到角色详情")
+        for _ in range(3):  # 面板展开时字还没出全
+            try:
+                detail = self.see.read_detail(shown)
+                if detail.star is not None:
+                    return detail
+            except ValueError:
+                pass
+            self._pause(0.4)
+            shown = self.device.frame()
         return self.see.read_detail(shown)
 
     def _inspect(self, slot: Slot) -> Unit:
@@ -757,7 +783,7 @@ class ChessSession:
             why = "难度最低"
         else:
             state = GameState(bench=[item.unit for item in self._board.values()])
-            ranked = score_options(self.profile, state, texts)
+            ranked = score_options(self.profile, state, texts, self.planner.followed or self.planner.closest(state))
             picked, why = ranked[0].index, "、".join(ranked[0].reasons[:4]) or "没有更好的，选最左边的"
         text, box = options[picked]
         log_service.info("SCRIPT", f"♟️ {name}：选「{text[:40]}」（{why}）", {"options": texts})
@@ -765,34 +791,45 @@ class ChessSession:
         self._pause(float(self.timing["settle_seconds"]))
         after = self._look()
         if after.screen_id == screen:
-            self._press("confirm_choice", after, "确认选择")
+            name = f"confirm_{screen}"
+            self._press(name if name in self.profile.ui["buttons"] else "confirm_choice", after, "确认选择")
 
     # ---- 局外 ----
 
-    @property
-    def _standard(self) -> bool:
-        """标准模式会升降职级，只有用户明确要求才打。"""
-
-        return self.options.mode == "standard"
+    def _mode_entry(self) -> dict[str, Any]:
+        return self.profile.ui["modes"][self.mode]
 
     def _resume(self, look: Look) -> bool:
-        """接着没打完的对局。看不出是哪个模式时不替用户接，免得动到职级。"""
+        """接着没打完的对局。是另一种模式，或看不出是哪种时停下，不替用户决定。"""
 
         if self.see.find_button(look, "resume") is None:
             return False
-        if not self._standard and not any("超频" in line.text for line in look.lines):
-            raise ChessStuck(
-                "有一局没打完，看不出是不是超频博弈，没有接着打（标准博弈会影响职级）。"
-                "请自己点进对局再启动，或用 mode=standard 明确允许",
-                expected=True,
-            )
-        return self._press("resume", look, "接着上次没打完的对局")
+        name, title = self._mode_entry()["name"], self.see.read_region(look.frame, "mode_title").text
+        if name not in title:
+            other = next((item["name"] for item in self.profile.ui["modes"].values() if item["name"] in title), "")
+            what = f"有一局「{other}」没打完" if other else "有一局没打完，看不出是哪种模式"
+            raise ChessStuck(f"{what}，这次选的是「{name}」，没有接着打，也没有改打别的模式", expected=True)
+        self._read_standing(look)
+        if not self._press("resume", look, f"接着没打完的{name}"):
+            return False
+        self._mode_seen = True
+        return True
+
+    def _read_standing(self, look: Look) -> None:
+        """记下职级和晋升点；开打前、打完后各一次，报告里写前后变化。"""
+
+        for name in _STANDING:
+            entry = self.profile.ui["regions"].get(name)
+            if entry and entry.get("calibrated") and look.screen_id in entry["screens"]:
+                reading = self.see.read_region(look.frame, name)
+                text = "/".join(map(str, reading.value)) if isinstance(reading.value, tuple) else reading.text
+                if text:
+                    self._standing.setdefault(name, []).append(text)
 
     def _lobby(self, look: Look) -> bool:
         """主界面：接着打或去选模式；本周期积分已满、不用再打时返回 True。"""
 
-        if self._resume(look):
-            return False
+        self._read_standing(look)
         if self.see.item("regions", "points").get("calibrated"):
             points = self._number("points", look.frame)
             if isinstance(points, tuple) and len(points) == 2:
@@ -810,32 +847,46 @@ class ChessSession:
 
         if self._resume(look):
             return
-        mode, name = ("standard", "标准博弈") if self._standard else ("overclock", "超频博弈")
-        if self._press(f"enter_{mode}", look, f"进入{name}"):
+        name = self._mode_entry()["name"]
+        if self.see.find_button(look, f"enter_{self.mode}") is not None:
+            self._read_standing(look)
+            if self._mode_entry().get("ranked"):
+                word = str(self.profile.ui.get("promotion_text", ""))
+                promotion = bool(word) and any(word in line.text for line in look.lines)
+                log_service.info("SCRIPT", f"♟️ {name}会影响职级" + ("；这一局是晋升赛" if promotion else "，这一局不是晋升赛"))
+                self.device.metric("chess_promotion", "晋升赛", "是" if promotion else "否")
+            self._press(f"enter_{self.mode}", look, f"进入{name}")
             return
-        if self._visits["modes"] > 2 or not self._press(f"pick_{mode}", look, f"选{name}"):
+        if self._visits["modes"] > 2 or not self._press(f"pick_{self.mode}", look, f"选{name}"):
             raise ChessStuck(f"进不了{name}，没有开始，也没有改打别的模式", expected=True)
 
     def _start_game(self, look: Look) -> None:
-        if not self._standard and "超频" not in self._badge(look.frame):
-            raise ChessStuck("开始前没有看到「超频博弈」的标记，没有开始（标准博弈会影响职级）", expected=True)
+        name = self._mode_entry()["name"]
+        if name not in self._badge(look.frame):
+            raise ChessStuck(f"开始前没有看到「{name}」的标记，没有开始", expected=True)
         if not self._chose_difficulty:
             self._set_difficulty(look)
             self._chose_difficulty = True
             look = self._look()
             if look.screen_id != "difficulty":
                 raise LookAgain("选难度时换了画面")
-        if not self._press("start", look, "开始对局"):
+        if not self._press("start", look, f"开始{name}"):
             raise ValueError("没找到开始对局的按钮")
+        self._mode_seen = True
 
     def _badge(self, frame: np.ndarray) -> str:
         self.see.require("regions", "mode_badge")
         return self.see.read_region(frame, "mode_badge").text
 
     def _set_difficulty(self, look: Look) -> None:
-        """超频默认打已解锁的最高难度；写了 difficulty 就往下选到不超过它。标准模式的难度由职级定，不动。"""
+        """默认打已解锁的最高难度；写了 difficulty 就往下选到不超过它。难度由职级决定的模式不能选，只记下来。"""
 
-        if self._standard:
+        if not self._mode_entry().get("pick_level", True):
+            level = self._number("enemy_difficulty", self.device.frame(), needed=False)
+            if self.options.difficulty:
+                log_service.warn("SCRIPT", f"♟️ {self._mode_entry()['name']}的难度由职级决定，difficulty 不起作用")
+            if level is not None:
+                self.device.metric("chess_difficulty", "敌人难度", level)
             return
         if self._press("highest", look, "选最高难度"):
             self._pause(float(self.timing["settle_seconds"]))

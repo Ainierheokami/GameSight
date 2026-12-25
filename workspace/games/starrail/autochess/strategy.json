@@ -82,6 +82,7 @@
     "bond_per_member": 0.7,
     "held_unit": 1.0,
     "new_unit": 0.2,
+    "lineup_unit": 2.0,
     "keywords": [
       {"pattern": "金币", "score": 2.0, "why": "给金币"},
       {"pattern": "利息", "score": 1.5, "why": "利息更多"},

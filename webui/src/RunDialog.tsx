@@ -1,21 +1,8 @@
 import { useState } from "react";
+import { defaultText, optionsOf, type Param } from "./runParams";
 
-type Param = {
-  name: string;
-  type: "integer" | "number" | "text" | "boolean";
-  description?: string;
-  default?: string | number | boolean;
-  min?: number | string;
-  max?: number | string;
-  choices?: Record<string, string> | string[];
-};
 export type RunRequest = { kind: "scripts" | "tasks"; id: string; name: string; params: Param[] };
 export type RunOptions = { assist: boolean; skipQuiet: boolean };
-
-const optionsOf = (param: Param): [string, string][] => {
-  if (param.type === "boolean") return [["true", "是"], ["false", "否"]];
-  return Array.isArray(param.choices) ? param.choices.map((item) => [item, item]) : Object.entries(param.choices ?? {});
-};
 
 export default function RunDialog({
   request,
@@ -59,7 +46,7 @@ export default function RunDialog({
             {request.params.map((param) => {
               const options = optionsOf(param);
               const value = values[param.name] ?? "";
-              const fallback = param.default === undefined ? "不指定" : `默认 ${param.default}`;
+              const fallback = defaultText(param);
               const change = (next: string) => setValues({ ...values, [param.name]: next });
               return (
                 <label key={param.name}>

@@ -72,8 +72,8 @@ class FakeGame:
         self.actions = 0
         self.keys: list[str] = []
         self.forbidden_name = ""
-        self.points, self.unfinished = "0/18000", ""
-        self.mode, self.overclock_locked = "标准", False
+        self.points, self.unfinished = "0/18000", ""  # unfinished：没打完那局的标题
+        self.mode, self.locked = "标准", ""
         self.level, self.applied = 40, ""
         self.sim.state.plane, self.sim.state.node = 1, 1
         self.see = PlainPerception(profile, reader=self)
@@ -110,7 +110,7 @@ class FakeGame:
                 self._after_battle()
                 return self.frame()
             self._write(f"{state.plane}-{state.node} 进度{self.battle_frames}", regions["battle_top"]["box"])
-            self._write("伤害", "0.80 0.15 0.20 0.12")
+            self._write("伤害", "0.92 0.19 0.04 0.02")
         elif self.screen == "environment":
             self._write("投资环境", "0.40 0.02 0.20 0.06")
             for index, text in enumerate(("失去 10 点生命", "获得 6 金币", "随机装备")):
@@ -129,13 +129,16 @@ class FakeGame:
             self._write("开始「货币战争」", buttons["begin"]["region"])
             self._write("数据银行", "0.75 0.50 0.08 0.06")
             self._write(self.points, regions["points"]["box"])
-            if self.unfinished:
-                self._write(self.unfinished, "0.75 0.80 0.10 0.04")
         elif self.screen == "modes":
             self._write("标准博弈", buttons["pick_standard"]["region"])
             self._write("超频博弈", buttons["pick_overclock"]["region"])
-            self._write("触发晋升赛", "0.80 0.80 0.10 0.04")
-            self._write(f"进入{self.mode}博弈", buttons["enter_standard"]["region"])
+            self._write("A5 紫金9", regions["rank"]["box"])
+            self._write(self.unfinished or f"{self.mode}博弈", regions["mode_title"]["box"])
+            if self.unfinished:
+                self._write("继续进度", buttons["resume"]["region"])
+            else:
+                self._write("触发晋升赛", "0.80 0.80 0.10 0.04")
+                self._write(f"进入{self.mode}博弈", buttons["enter_standard"]["region"])
         elif self.screen == "difficulty":
             self._write("开始对局", buttons["start"]["region"])
             self._write("当前职级难度效果", "0.40 0.28 0.10 0.03")
@@ -158,7 +161,7 @@ class FakeGame:
             for index, unit in enumerate(state.bench):
                 if unit:
                     self._paint(frame, "bench", index, f"{unit.name}{unit.star}{unit.items}")
-            for index in range(min(4, state.spare_items)):
+            for index in range(min(len(ui["slots"]["items"]["centers"]), state.spare_items)):
                 self._paint(frame, "items", index, f"item{state.spare_items}{index}")
             if self.screen == "prep":
                 self._prep(frame)
@@ -266,9 +269,11 @@ class FakeGame:
             self.screen = "modes"
         elif self.screen == "modes":
             assert "晋升赛" not in hit
-            if hit.startswith("进入"):
+            if hit == "继续进度":
+                self.screen = "prep"
+            elif hit.startswith("进入"):
                 self.screen = "difficulty"
-            elif hit == "标准博弈" or (hit == "超频博弈" and not self.overclock_locked):
+            elif hit in {"标准博弈", "超频博弈"} and hit != self.locked:
                 self.mode = hit[:2]
         elif self.screen == "difficulty":
             if hit == "开始对局":
@@ -435,49 +440,83 @@ def test_unknown_screen_waits_then_asks_and_goes_on_after_help() -> None:
     assert len(game.asked) == 1 and "没见过的界面" in game.asked[0]
 
 
-def test_from_the_lobby_only_overclock_is_played_at_the_highest_difficulty() -> None:
+def test_ranked_mode_is_the_default_and_reports_promotion_and_rank() -> None:
+    game = FakeGame(_profile(), nodes=1)
+    game.screen, game.mode, game.level = "lobby", "超频", 33
+    assert _session(game).run().games == 1
+    assert game.mode == "标准" and game.level == 33 and game.asked == []  # 难度由职级定，不去调
+    assert game.metrics["chess_mode"] == "标准博弈" and game.metrics["chess_promotion"] == "是"
+    assert game.metrics["chess_rank"] == "A5 紫金9" and game.metrics["chess_difficulty"] == 33
+
+
+def test_overclock_is_played_at_the_highest_difficulty_when_chosen() -> None:
     game = FakeGame(_profile(), nodes=1)
     game.screen, game.level = "lobby", 33
-    assert _session(game).run().games == 1
+    assert _session(game, mode="overclock").run().games == 1
     assert game.mode == "超频" and game.level == 40 and game.asked == []
+    assert game.metrics["chess_mode"] == "超频博弈" and "chess_promotion" not in game.metrics
 
 
 def test_difficulty_can_be_capped() -> None:
     game = FakeGame(_profile(), nodes=1)
     game.screen = "lobby"
-    _session(game, difficulty=30).run()
+    _session(game, mode="overclock", difficulty=30).run()
     assert game.level == 30
     game = FakeGame(_profile())
     game.screen, game.mode = "difficulty", "超频"
     with pytest.raises(ChessStuck, match="降不到"):
-        _session(game, difficulty=3).run()
+        _session(game, mode="overclock", difficulty=3).run()
 
 
-def test_locked_overclock_stops_instead_of_playing_ranked() -> None:
+@pytest.mark.parametrize(("mode", "other", "locked"), [("standard", "超频", "标准博弈"), ("overclock", "标准", "超频博弈")])
+def test_never_switches_to_the_other_mode(mode, other, locked) -> None:
     game = FakeGame(_profile())
-    game.screen, game.overclock_locked = "lobby", True
+    game.screen, game.mode, game.locked = "lobby", other, locked
     with pytest.raises(ChessStuck, match="没有改打别的模式") as stopped:
-        _session(game).run()
+        _session(game, mode=mode).run()
     assert stopped.value.expected and game.screen == "modes" and game.step == 0
-
-
-def test_ranked_needs_an_explicit_mode_and_the_badge_is_checked_before_starting() -> None:
-    game = FakeGame(_profile(), nodes=1)
-    game.screen = "difficulty"
-    with pytest.raises(ChessStuck, match="职级"):
-        _session(game).run()
-    assert game.screen == "difficulty" and game.actions == 0
-    game.screen = "lobby"
-    assert _session(game, mode="standard").run().games == 1
-    assert game.mode == "标准" and game.level == 40
-
-
-def test_an_unfinished_game_of_unknown_mode_is_left_alone() -> None:
     game = FakeGame(_profile())
-    game.screen, game.unfinished = "lobby", "继续对局"
-    with pytest.raises(ChessStuck, match="没打完"):
-        _session(game).run()
-    assert game.actions == 0
+    game.screen, game.mode = "difficulty", other  # 开始前的标记不对
+    with pytest.raises(ChessStuck, match="标记"):
+        _session(game, mode=mode).run()
+    assert game.screen == "difficulty" and game.actions == 0
+
+
+def test_only_an_unfinished_game_of_the_chosen_mode_is_continued() -> None:
+    for title, words in (("超频博弈", "超频博弈」没打完"), ("？？", "看不出是哪种模式")):
+        game = FakeGame(_profile())
+        game.screen, game.unfinished = "modes", title
+        with pytest.raises(ChessStuck, match=words):
+            _session(game).run()
+        assert game.actions == 0
+    game = FakeGame(_profile(), nodes=1)
+    game.screen, game.unfinished = "modes", "超频博弈"
+    assert _session(game, mode="overclock").run().games == 1
+
+
+def test_unknown_mode_is_refused() -> None:
+    with pytest.raises(ValueError, match="标准博弈.*超频博弈"):
+        _session(FakeGame(_profile()), mode="ranked")
+
+
+def test_shipped_task_declares_both_modes_and_checks_values() -> None:
+    import json
+
+    from gamesight.core.run_params import declared_params, normalize_params, resolve_params, task_script_ids
+
+    folder = FOLDER.parent
+    scripts = []
+    for path in (folder / "scripts").glob("*.json"):
+        data = json.loads(path.read_text(encoding="utf-8"))
+        scripts.append(SimpleNamespace(**{**data, "params": normalize_params(data.get("params"))}))
+    task = json.loads((folder / "tasks" / "starrail_task_currency_wars.json").read_text(encoding="utf-8"))
+    declared = declared_params(SimpleNamespace(scripts=lambda: scripts, paths=None), task_script_ids(SimpleNamespace(**task)))
+    assert set(next(item for item in declared if item["name"] == "mode")["choices"]) == set(_profile().ui["modes"])
+    assert resolve_params(declared, {})["mode"] == _profile().ui["default_mode"] == "standard"
+    assert resolve_params(declared, {"mode": "overclock", "difficulty": 30})["mode"] == "overclock"
+    for wrong in ({"mode": "ranked"}, {"difficulty": "很难"}, {"difficulty": 0}):
+        with pytest.raises(ValueError):
+            resolve_params(declared, wrong)
 
 
 def test_full_points_end_the_run_before_starting() -> None:
@@ -639,6 +678,7 @@ def test_step_with_uncalibrated_data_stops_and_says_what_is_missing(tmp_path: Pa
 
 
 def test_step_rejects_bad_parameters(tmp_path: Path) -> None:
+    shutil.copytree(FOLDER, tmp_path / "games" / "starrail" / "autochess")
     game = SimpleNamespace(id="starrail", ocr_lang="")
     for params in ({"runs": "x"}, {"mode": "hard"}, {"choices": "me"}):
         with pytest.raises(ValueError):

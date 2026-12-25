@@ -6,7 +6,7 @@
   "description": "登录到大世界，打开星际和平指南，进到货币战争主界面；已经在货币战争里（包括对局打到一半）就什么也不做",
   "enabled": true,
   "steps": [
-    "if_not_text(text=\"羁绊链路|进入超频博弈|进入标准博弈|开始对局|出战|收起|本场对局首领|我方行动中|敌方行动中\", timeout=2, then_script=\"starrail_helper_cw_open\", on_failure=\"continue\")"
+    "if_not_text(text=\"羁绊链路|进入超频博弈|进入标准博弈|继续进度|开始对局|出战|收起|本场对局首领|我方行动中|敌方行动中\", timeout=2, then_script=\"starrail_helper_cw_open\", on_failure=\"continue\")"
   ],
   "scope": "game"
 }
