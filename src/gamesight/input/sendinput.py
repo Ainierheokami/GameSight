@@ -9,15 +9,17 @@ from ctypes import wintypes
 
 
 class _MouseInput(ctypes.Structure):
-    _fields_ = [("dx", wintypes.LONG), ("dy", wintypes.LONG), ("mouseData", wintypes.DWORD), ("dwFlags", wintypes.DWORD), ("time", wintypes.DWORD), ("dwExtraInfo", ctypes.POINTER(ctypes.c_ulong))]
+    _fields_ = [("dx", wintypes.LONG), ("dy", wintypes.LONG), ("mouseData", wintypes.DWORD), ("dwFlags", wintypes.DWORD), ("time", wintypes.DWORD), ("dwExtraInfo", ctypes.c_size_t)]
 class _KeyInput(ctypes.Structure):
-    _fields_ = [("wVk", wintypes.WORD), ("wScan", wintypes.WORD), ("dwFlags", wintypes.DWORD), ("time", wintypes.DWORD), ("dwExtraInfo", ctypes.POINTER(ctypes.c_ulong))]
+    _fields_ = [("wVk", wintypes.WORD), ("wScan", wintypes.WORD), ("dwFlags", wintypes.DWORD), ("time", wintypes.DWORD), ("dwExtraInfo", ctypes.c_size_t)]
 class _InputUnion(ctypes.Union):
     _fields_ = [("mi", _MouseInput), ("ki", _KeyInput)]
 class _Input(ctypes.Structure):
     _fields_ = [("type", wintypes.DWORD), ("union", _InputUnion)]
 
 _INPUT_MOUSE, _INPUT_KEYBOARD = 0, 1
+# 自己发出的键鼠都带这个标记（"GSQM"），用来和用户、串流软件送来的输入分开
+OWN_INPUT_TAG = 0x4753514D
 _KEY_SCANCODE, _KEY_UP, _KEY_UNICODE, _KEY_EXTENDED = 0x0008, 0x0002, 0x0004, 0x0001
 _MOUSE_MOVE, _MOUSE_ABSOLUTE, _MOUSE_VIRTUAL_DESK = 0x0001, 0x8000, 0x4000
 _MOUSE_WHEEL, _MOUSE_HWHEEL = 0x0800, 0x1000
@@ -48,13 +50,13 @@ class SendInputController:
         flags = _KEY_SCANCODE | (_KEY_UP if key_up else 0)
         if scan_code & 0xFF00:
             flags |= _KEY_EXTENDED
-        self._send_one(_Input(_INPUT_KEYBOARD, _InputUnion(ki=_KeyInput(0, scan_code & 0xFF, flags, 0, None))))
+        self._send_one(_Input(_INPUT_KEYBOARD, _InputUnion(ki=_KeyInput(0, scan_code & 0xFF, flags, 0, OWN_INPUT_TAG))))
 
     def type_text(self, text: str) -> None:
         for index in range(0, len(text.encode("utf-16-le")), 2):
             unit = int.from_bytes(text.encode("utf-16-le")[index:index + 2], "little")
-            self._send_one(_Input(_INPUT_KEYBOARD, _InputUnion(ki=_KeyInput(0, unit, _KEY_UNICODE, 0, None))))
-            self._send_one(_Input(_INPUT_KEYBOARD, _InputUnion(ki=_KeyInput(0, unit, _KEY_UNICODE | _KEY_UP, 0, None))))
+            self._send_one(_Input(_INPUT_KEYBOARD, _InputUnion(ki=_KeyInput(0, unit, _KEY_UNICODE, 0, OWN_INPUT_TAG))))
+            self._send_one(_Input(_INPUT_KEYBOARD, _InputUnion(ki=_KeyInput(0, unit, _KEY_UNICODE | _KEY_UP, 0, OWN_INPUT_TAG))))
 
     def move_to(self, x: int, y: int) -> None:
         user32 = ctypes.windll.user32
@@ -72,7 +74,7 @@ class SendInputController:
         dx = round((target_x - left) * 65535 / max(1, width - 1))
         dy = round((target_y - top) * 65535 / max(1, height - 1))
         flags = _MOUSE_MOVE | _MOUSE_ABSOLUTE | _MOUSE_VIRTUAL_DESK
-        self._send_one(_Input(_INPUT_MOUSE, _InputUnion(mi=_MouseInput(dx, dy, 0, flags, 0, None))))
+        self._send_one(_Input(_INPUT_MOUSE, _InputUnion(mi=_MouseInput(dx, dy, 0, flags, 0, OWN_INPUT_TAG))))
 
     def move_relative(self, dx: int, dy: int, *, steps: int = 1, interval_seconds: float = 0.0) -> None:
         """发送相对鼠标位移（用于 3D 游戏镜头转向，不触发绝对坐标映射）。"""
@@ -92,7 +94,7 @@ class SendInputController:
             sent_dx = next_dx
             sent_dy = next_dy
             if step_dx != 0 or step_dy != 0:
-                self._send_one(_Input(_INPUT_MOUSE, _InputUnion(mi=_MouseInput(step_dx, step_dy, 0, _MOUSE_MOVE, 0, None))))
+                self._send_one(_Input(_INPUT_MOUSE, _InputUnion(mi=_MouseInput(step_dx, step_dy, 0, _MOUSE_MOVE, 0, OWN_INPUT_TAG))))
             if idx < segments and delay > 0:
                 time.sleep(delay)
 
@@ -101,11 +103,11 @@ class SendInputController:
 
     def scroll(self, dx: int, dy: int) -> None:
         if dy:
-            self._send_one(_Input(_INPUT_MOUSE, _InputUnion(mi=_MouseInput(0, 0, (dy * 120) & 0xFFFFFFFF, _MOUSE_WHEEL, 0, None))))
+            self._send_one(_Input(_INPUT_MOUSE, _InputUnion(mi=_MouseInput(0, 0, (dy * 120) & 0xFFFFFFFF, _MOUSE_WHEEL, 0, OWN_INPUT_TAG))))
         if dx:
-            self._send_one(_Input(_INPUT_MOUSE, _InputUnion(mi=_MouseInput(0, 0, (dx * 120) & 0xFFFFFFFF, _MOUSE_HWHEEL, 0, None))))
+            self._send_one(_Input(_INPUT_MOUSE, _InputUnion(mi=_MouseInput(0, 0, (dx * 120) & 0xFFFFFFFF, _MOUSE_HWHEEL, 0, OWN_INPUT_TAG))))
 
     def _button(self, button: str, index: int) -> None:
         try: flag = _BUTTONS[button][index]
         except KeyError as error: raise ValueError(f"Unsupported mouse button: {button}") from error
-        self._send_one(_Input(_INPUT_MOUSE, _InputUnion(mi=_MouseInput(0, 0, 0, flag, 0, None))))
+        self._send_one(_Input(_INPUT_MOUSE, _InputUnion(mi=_MouseInput(0, 0, 0, flag, 0, OWN_INPUT_TAG))))

@@ -1743,7 +1743,10 @@ def launch_game(game_id: str, wait_seconds: float = _LAUNCH_BIND_WAIT_SECONDS) -
     else:
         from gamesight.core.script_runner import launch_executable
 
-        pid = launch_executable(game.launch_path, args=game.launch_args, cwd=game.launch_cwd, auto_elevate=True)
+        quiet = script_runner.launch_quietly(game, outside_run=True)
+        pid = launch_executable(
+            game.launch_path, args=game.launch_args, cwd=game.launch_cwd, auto_elevate=True, activate=not quiet
+        )
         launched = {"started": True, "pid": pid or 0, "capture_bound": False}
     _audit("launch_game", game_id=game.id, pid=launched.get("pid"))
     result: dict[str, object] = {"game_id": game.id, "already_running": False, "launched": True, **launched}

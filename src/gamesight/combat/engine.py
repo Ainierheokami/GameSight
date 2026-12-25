@@ -119,7 +119,10 @@ class CombatEngine:
         control_check: Callable[[], None] | None = None,
         ocr_lang: str = "",
         ocr_provider: Callable[[np.ndarray, str, str], tuple[bool, str]] | None = None,
+        clock: Callable[[], float] = time.monotonic,
     ) -> None:
+        """``clock``：战斗计时用的钟；安静模式下等用户停手的时间不算进去。"""
+        self.clock = clock
         self.paths = paths
         self.frame_provider = frame_provider
         self.step_executor = step_executor
@@ -128,10 +131,10 @@ class CombatEngine:
         self.ocr_provider = ocr_provider
 
     def _safe_sleep(self, seconds: float) -> None:
-        deadline = time.monotonic() + max(0.0, float(seconds))
-        while time.monotonic() < deadline:
+        deadline = self.clock() + max(0.0, float(seconds))
+        while self.clock() < deadline:
             self.control_check()
-            time.sleep(min(0.08, max(0.0, deadline - time.monotonic())))
+            time.sleep(min(0.08, max(0.0, deadline - self.clock())))
 
     def _run_translated(self, expr: str, adapter: CombatAdapter, profile: CombatProfile, tempo: float) -> None:
         for atomic in adapter.resolve_step(expr, profile, tempo=tempo):
@@ -238,7 +241,7 @@ class CombatEngine:
             trigger_counts[rule.id] = trigger_counts.get(rule.id, 0) + 1
             log_service.info("SCRIPT", f"⚡ 触发战斗插轴 [{rule.name or rule.id}]")
             for k, ttl in rule.set_flags.items():
-                blackboard[k] = time.monotonic() + max(0.1, float(ttl))
+                blackboard[k] = self.clock() + max(0.1, float(ttl))
             for k in rule.reset_flags:
                 blackboard.pop(k, None)
             for step_expr in rule.steps:
@@ -270,14 +273,14 @@ class CombatEngine:
             flag_name = kv.get("name") or kv.get("_0", "")
             ttl = float(kv.get("ttl") or kv.get("_1") or "8.0")
             if flag_name:
-                blackboard[flag_name] = time.monotonic() + max(0.1, ttl)
+                blackboard[flag_name] = self.clock() + max(0.1, ttl)
             return absent_streak
 
         if name == "if_state":
             cond_expr = kv.get("cond") or kv.get("condition") or kv.get("_0", "")
             then_raw = kv.get("then") or kv.get("_1", "")
             else_raw = kv.get("else") or kv.get("_2", "")
-            now = time.monotonic()
+            now = self.clock()
             frame = self.frame_provider()
             readings: dict[str, IndicatorReading] = {}
             if frame is not None and profile.indicators:
@@ -309,9 +312,9 @@ class CombatEngine:
             cond_expr = kv.get("cond") or kv.get("condition") or kv.get("_0", "")
             wait_sec = max(0.2, float(kv.get("timeout") or kv.get("timeout_seconds") or kv.get("_1") or "5.0"))
             while_waiting = kv.get("while_waiting") or kv.get("while") or kv.get("_2", "")
-            wait_deadline = min(deadline, time.monotonic() + wait_sec)
+            wait_deadline = min(deadline, self.clock() + wait_sec)
             while True:
-                now = time.monotonic()
+                now = self.clock()
                 self.control_check()
                 frame = self.frame_provider()
                 readings = {}
@@ -325,9 +328,9 @@ class CombatEngine:
                     self._fire_triggers(
                         profile, adapter, readings, blackboard, last_fired, trigger_counts, tempo=tempo, now=now
                     )
-                if evaluate_condition_expr(cond_expr, readings, blackboard, now=time.monotonic()):
+                if evaluate_condition_expr(cond_expr, readings, blackboard, now=self.clock()):
                     return absent_streak
-                if time.monotonic() >= wait_deadline:
+                if self.clock() >= wait_deadline:
                     return absent_streak
                 if while_waiting:
                     for sub in [s.strip() for s in while_waiting.split(";") if s.strip()]:
@@ -357,7 +360,7 @@ class CombatEngine:
             ocr_provider=self.ocr_provider,
         )
 
-        start = time.monotonic()
+        start = self.clock()
         deadline = start + max(1.0, max_duration)
         initial_frame = self.frame_provider()
         identified_squad = self._maybe_identify_squad(profile, initial_frame)
@@ -376,7 +379,7 @@ class CombatEngine:
         try:
             if profile.opener_steps:
                 for expr in profile.opener_steps:
-                    if time.monotonic() >= deadline:
+                    if self.clock() >= deadline:
                         break
                     absent_streak = self._execute_combat_step(
                         expr,
@@ -394,14 +397,14 @@ class CombatEngine:
                 opener_executed = True
 
             while loops_completed < profile.completion.max_loops:
-                now = time.monotonic()
+                now = self.clock()
                 if now >= deadline:
                     stop_reason = f"达到战斗超时上限 ({max_duration:.1f}s)"
                     break
                 self.control_check()
 
                 for step_expr in loop_body:
-                    now = time.monotonic()
+                    now = self.clock()
                     if now >= deadline:
                         stop_reason = f"达到战斗超时上限 ({max_duration:.1f}s)"
                         break
@@ -443,7 +446,7 @@ class CombatEngine:
                     loops_completed += 1
                     frame = self.frame_provider()
                     if frame is not None and profile.indicators:
-                        readings = perception.evaluate_all(frame, profile.indicators, now=time.monotonic())
+                        readings = perception.evaluate_all(frame, profile.indicators, now=self.clock())
                         done, reason, absent_streak = self._check_completion(
                             profile,
                             readings,
@@ -462,7 +465,7 @@ class CombatEngine:
             profile_id=profile.id,
             profile_name=profile.name,
             adapter=adapter.info.id,
-            duration_seconds=round(time.monotonic() - start, 2),
+            duration_seconds=round(self.clock() - start, 2),
             loops_completed=loops_completed,
             opener_executed=opener_executed,
             stop_reason=stop_reason,

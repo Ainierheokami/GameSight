@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import ctypes
 import sys
+from contextlib import AbstractContextManager, nullcontext
 from dataclasses import asdict, dataclass
 from threading import Event, RLock, Thread, current_thread
 from typing import Any, Callable, Literal
@@ -18,6 +19,7 @@ from gamesight.input.macro import (
     macro_to_semantic_steps,
     macro_to_task_steps,
 )
+from gamesight.input.quiet import InputCancelled
 from gamesight.input.sendinput import SendInputController
 
 MacroState = Literal["idle", "recording", "playing"]
@@ -50,11 +52,14 @@ class MacroRuntime:
         install_input_hooks: bool = True,
         move_interval_ms: int = 16,
         snapshot_provider: Callable[[int, int], tuple[Any, tuple[int, int]] | None] | None = None,
+        session_factory: Callable[[Event], AbstractContextManager[Any]] | None = None,
     ) -> None:
+        """``session_factory``：回放前后借用和归还焦点（安静模式）。"""
         self._controller_factory = controller_factory
         self._install_input_hooks = install_input_hooks
         self._move_interval_ms = max(1, move_interval_ms)
         self._snapshot_provider = snapshot_provider
+        self._session_factory = session_factory or (lambda _stop: nullcontext())
         self._lock = RLock()
         self._state: MacroState = "idle"
         self._recorder: MacroRecorder | None = None
@@ -273,7 +278,10 @@ class MacroRuntime:
 
     def _run_playback(self, macro: Macro) -> None:
         try:
-            MacroReplayer().play(macro, self._controller_factory(), self._play_stop)
+            with self._session_factory(self._play_stop):
+                MacroReplayer().play(macro, self._controller_factory(), self._play_stop)
+        except InputCancelled:
+            pass
         except Exception as error:
             with self._lock:
                 self._last_error = str(error)
