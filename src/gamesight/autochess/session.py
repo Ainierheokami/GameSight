@@ -763,7 +763,12 @@ class ChessSession:
     def _survey_fielded(self, frame: np.ndarray) -> None:
         """选主角途中看看场上有谁。这时商店和经验锁着、点角色弹出的是小卡片，没法按平常的备战来读。"""
 
-        state = GameState()
+        state = GameState(level=0)
+        for name, field_name in (("hp", "hp"), ("gold", "gold"), ("level", "level")):
+            if isinstance(value := self.see.read_region(frame, name).value, int):
+                setattr(state, field_name, value)
+        if isinstance(value := self.see.read_region(frame, "stage").value, tuple):
+            state.plane, state.node = value
         for area in ("front", "back"):
             self.see.require("slots", area)
             for index in range(len(state.area(area))):
@@ -1160,7 +1165,8 @@ class ChessSession:
             self._last_choice = entry
             self._choices_made += 1
             self.memory.choices = self._choices_made
-        where = f"{self._stage[0]}-{self._stage[1]} 之后 " if self._stage else "开局 "
+        stage = self._stage or ((self._seen.plane, self._seen.node) if self._seen else None)
+        where = f"{stage[0]}-{stage[1]} 之后 " if stage else "开局 "
         self.device.metric(f"chess_choice_{self._choices_made}", f"{where}{name}", f"{text[:60]}（{by}：{why[:160]}）")
 
     def _hp_now(self, look: Look) -> int | None:
