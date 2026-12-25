@@ -10,13 +10,14 @@ from collections import Counter
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass, replace
 import difflib
+import math
 import re
 import time
 from typing import Any, Protocol
 
 import numpy as np
 
-from gamesight.autochess.choices import fits_aura, is_deadly, pick_encounter, score_options, unsure_why
+from gamesight.autochess.choices import fits_aura, hp_loss, is_deadly, pick_encounter, score_options, unsure_why
 from gamesight.autochess.engine import Planner
 from gamesight.autochess.guides import UNKNOWN_UNIT, GuideReader, GuideStore
 from gamesight.autochess.memory import MatchMemory
@@ -934,8 +935,9 @@ class ChessSession:
                 look = self._look()
             if look.screen_id != "prep":
                 raise LookAgain("打开战利品后换了画面")
-            if find_orbs(self.see, look.frame) == orbs:
-                return  # 点了没反应，不是能开的东西
+            left = find_orbs(self.see, look.frame)
+            if len(left) >= len(orbs) and any(math.dist(orbs[0], spot) < look.frame.shape[0] * 0.02 for spot in left):
+                return  # 点了没反应：备战席满了打不开，或不是能开的东西；光球会微微晃，位置不会完全一样
             frame = look.frame
 
     # ---- 执行一个动作并核对 ----
@@ -1219,6 +1221,8 @@ class ChessSession:
             button = f"confirm_{screen}"
             self._press(button if button in self.profile.ui["buttons"] else "confirm_choice", after, "确认选择")
             self._until_left(screen)
+        if hp_loss(text, hp) != 0:
+            self._hp = None
         self._note_choice(name, text, by, f"{why}{waited}")
 
     def _note_choice(self, name: str, text: str, by: str, why: str) -> None:
@@ -1234,10 +1238,15 @@ class ChessSession:
         self.device.metric(f"chess_choice_{self._choices_made}", f"{where}{name}", f"{text[:60]}（{by}：{why[:160]}）")
 
     def _hp_now(self, look: Look) -> int | None:
-        """小队现在的生命。画面上有就看画面；没有就用最近读到的，中间打过一场的不算数。"""
+        """小队现在的生命：备战时读到的，中间打过一场或选过会扣生命的就不算数，那时才看这一页上有没有。
 
-        value = self.see.read_region(look.frame, "hp").value
-        return value if isinstance(value, int) else self._hp
+        选主角这类页面不显示生命，同一个位置飘过的东西会被读成数字。
+        """
+
+        if self._hp is not None:
+            return self._hp
+        value = self.see.read_region(look.frame, "hp").value if look.screen_id != "protagonist" else None
+        return value if isinstance(value, int) else None
 
     def _local_choice(self, screen: str, texts: list[str], hp: int | None) -> tuple[int, str, str, str] | None:
         """本地规则的选择：（第几个，理由，拿不准的原因，给 agent 看的打分）；每个都可能输掉整局时返回 None。"""

@@ -1156,6 +1156,29 @@ def test_a_unit_that_is_where_we_expect_it_is_not_opened_again(monkeypatch) -> N
         session._sync_board(game.sim.state.clone())
 
 
+def test_the_protagonist_page_does_not_change_the_known_hp(monkeypatch) -> None:
+    session = _session(FakeGame(_profile()))
+    monkeypatch.setattr(session.see, "read_region", lambda *_a, **_k: Reading("1", 1.0, 1))  # 飘过的彩纸
+    page = SimpleNamespace(screen_id="protagonist", frame=None)
+    assert session._hp_now(page) is None
+    session._hp = 85
+    assert session._hp_now(page) == 85
+    session._hp = None
+    assert session._hp_now(SimpleNamespace(screen_id="strategy", frame=None)) == 1
+
+
+def test_loot_that_does_not_open_is_clicked_once(monkeypatch) -> None:
+    game = FakeGame(_profile())
+    game.screen = "prep"
+    session, clicks = _session(game), []
+    game.profile.ui["regions"]["orbs"]["calibrated"] = True
+    wobble = iter(((1380 + n % 3, 458), (1444, 474 - n % 2)) for n in range(99))
+    monkeypatch.setattr("gamesight.autochess.session.find_orbs", lambda *_a: list(next(wobble)))
+    monkeypatch.setattr(game, "click", lambda *_a: clicks.append(1))
+    session._collect_orbs(game.frame())
+    assert len(clicks) == 1
+
+
 def test_choices_say_what_a_streak_is_worth() -> None:
     game = FakeGame(_profile())
     state = GameState(gold=41, streak=6)
