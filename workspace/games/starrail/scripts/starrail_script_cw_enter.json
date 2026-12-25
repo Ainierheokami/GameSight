@@ -6,7 +6,7 @@
   "description": "从当前画面一路走到货币战争主界面；已经在货币战争里（包括战斗中、几选一这些打到一半的画面）就什么也不做，由下一步接着打",
   "enabled": true,
   "steps": [
-    "ensure_screen(screen=\"cw_lobby|cw_modes|cw_difficulty|cw_match|cw_aura|cw_side|cw_pick|cw_detail|cw_boss|cw_battle|cw_battle_end|cw_leave\", timeout_seconds=600)"
+    "ensure_screen(screen=\"cw_lobby|cw_modes|cw_difficulty|cw_match|cw_aura|cw_side|cw_pick|cw_detail|cw_boss|cw_battle|cw_battle_end|cw_result|cw_leave\", timeout_seconds=600)"
   ],
   "scope": "game"
 }
