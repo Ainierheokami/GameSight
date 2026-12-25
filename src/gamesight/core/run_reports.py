@@ -44,6 +44,7 @@ class RunOptions:
     assist: bool = False
     assist_timeout_seconds: float = 180.0
     assist_limit: int = 5
+    quiet: bool | None = None  # 这次要不要安静模式，不填按设置
 
 
 def new_run_id(target_id: str, root: Path | None = None) -> str:

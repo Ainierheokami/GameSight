@@ -443,14 +443,16 @@ def test_input_goes_through_the_input_session_and_can_be_withdrawn(play, monkeyp
     class Session:
         def __init__(self, kind: str, reason: str) -> None:
             sessions.append((kind, reason))
+            self.waited = 0.0
 
         def __enter__(self):
             gate.wait(5)
+            return self
 
         def __exit__(self, *_exc):
             return False
 
-    monkeypatch.setattr(ScriptRunner, "input_session", lambda self, kind="tap", reason="": Session(kind, reason), raising=False)
+    monkeypatch.setattr(ScriptRunner, "input_session", lambda self, kind="tap", reason="", **_options: Session(kind, reason), raising=False)
     monkeypatch.setattr(assist_module, "_START_WAIT_SECONDS", 0.2)
     play.fail["b"] = (1, None)
     play.start("do(b)")

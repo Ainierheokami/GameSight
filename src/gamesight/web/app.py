@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import ctypes
 from contextlib import asynccontextmanager
+from dataclasses import replace
 import json
 import os
 from pathlib import Path
@@ -35,7 +36,7 @@ from gamesight.core.overlay import LogOverlay
 from gamesight.core.managed import ManagedPrograms, NotManagedError, game_process_name
 from gamesight.core.assist import MAX_TIMEOUT_SECONDS, MIN_TIMEOUT_SECONDS, AssistError
 from gamesight.core.run_reports import INTERRUPTED_REASON, RunOptions, new_run_id, run_reports
-from gamesight.core.script_runner import ScriptRunner, _bring_to_foreground, _process_is_elevated
+from gamesight.core.script_runner import ScriptRunner, _process_is_elevated
 from gamesight.core.stealth_bar import (
     StealthBarConfig,
     compute_stealth_snapshot,
@@ -46,6 +47,8 @@ from gamesight.hud import HudSettingsRegistry
 from gamesight.core.overlay import HudStyle
 from gamesight.input.guarded import GuardedInputController
 from gamesight.input.macro_runtime import MacroRuntime
+from gamesight.input.quiet import QuietSettingsStore
+from gamesight.input.quiet_win import quiet_desktop
 from gamesight.input.sendinput import SendInputController
 from gamesight.osd import OsdRegistry, OsdTarget
 from gamesight.platform_windows import enable_per_monitor_dpi_awareness
@@ -128,7 +131,7 @@ def _collect_stealth_snapshot(cfg: StealthBarConfig):
         virtual_display_enabled=bool(exec_status.virtual_display),
         script_running=bool(exec_status.is_running and not exec_status.is_paused),
         script_paused=bool(exec_status.is_paused),
-        snap_back=bool(exec_status.snap_back),
+        snap_back=bool(exec_status.snap_back or exec_status.quiet.get("enabled")),
         input_borrowing=stealth_status_bar.input_borrowing_active(),
         cursor_clipped=bool(probe.get("cursor_clipped")),
         foreground_on_managed=bool(probe.get("foreground_on_managed")),
@@ -241,13 +244,27 @@ capture_manager = CaptureManager()
 live_viewer = LiveViewer()
 macro_runtime = MacroRuntime(
     snapshot_provider=_macro_click_snapshot,
-    controller_factory=lambda: GuardedInputController(SendInputController(), programs),
+    controller_factory=lambda: (
+        script_runner._get_controller()
+        if script_runner.quiet_active
+        else GuardedInputController(SendInputController(), programs)
+    ),
+    session_factory=lambda stop: script_runner.input_session(
+        "tap", "播放录制的键鼠", hwnd=getattr(capture_manager.selected, "hwnd", None) or 0, stop_event=stop
+    ),
 )
 hud_registry = HudSettingsRegistry()
 overlay = LogOverlay(lines=4, style=hud_registry.load())
 osd_registry = OsdRegistry()
 profile_registry = ProfileRegistry()
-script_runner = ScriptRunner(overlay, profile_registry=profile_registry, capture_manager=capture_manager)
+quiet_settings = QuietSettingsStore()
+script_runner = ScriptRunner(
+    overlay,
+    profile_registry=profile_registry,
+    capture_manager=capture_manager,
+    quiet_settings=quiet_settings,
+    quiet_desktop=quiet_desktop(),
+)
 programs = ManagedPrograms(lambda: profile_registry.games())
 
 
@@ -274,8 +291,10 @@ _parsec_vdd_manager.add_teardown_listener(_on_vdd_auto_teardown)
 
 
 def _on_vdd_focus_release(hwnds: set[int]) -> None:
-    """串流重连或游戏卡住时把焦点还给主屏；脚本正在操作游戏时不打断，跑完会自己还。"""
-    if not script_runner.get_status().is_running:
+    """串流重连或游戏卡住时把焦点还给主屏；脚本正在操作游戏时只有安静模式会让出，否则跑完自己还。"""
+    if script_runner.get_status().is_running:
+        script_runner.quiet_give_way("屏幕布局变了（多半是串流连接或断开）")
+    else:
         script_runner.release_focus(hwnds)
 
 
@@ -306,6 +325,9 @@ def _trigger_stamina_execution(
     profile_registry.ensure_defaults()
     game = next((g for g in profile_registry.games() if g.id == cfg.game_id), None)
     target = cfg.current_target(target_id)
+    if problem := script_runner.quiet_problem(options.quiet if options else None):
+        log_service.warn("SYSTEM", problem)
+        return False, problem
     if cfg.use_virtual_display:
         try:
             script_runner.set_virtual_display(True)
@@ -1120,6 +1142,7 @@ def _hold_window_size(game: GameProfile, hwnd: int | None) -> dict[str, object] 
 @app.post("/api/games/{game_id}/launch")
 def launch_game(game_id: str) -> dict[str, object]:
     game = _game_profile(game_id)
+    _require_quiet_display()
     if game.launch_script:
         if script_runner.get_status().is_running:
             raise HTTPException(409, "有脚本或任务正在执行，等它结束或先停止再启动游戏")
@@ -1132,11 +1155,14 @@ def launch_game(game_id: str) -> dict[str, object]:
         raise HTTPException(409, "Set an executable path in the game profile first")
     try:
         from gamesight.core.script_runner import launch_executable
+
+        quiet = script_runner.launch_quietly(game, outside_run=True)
         pid = launch_executable(
             game.launch_path,
             args=game.launch_args,
             cwd=game.launch_cwd,
             auto_elevate=True,
+            activate=not quiet,
         )
         bound: dict[str, object] = {"capture_bound": False}
         process_name = game.process_name.strip()
@@ -1156,7 +1182,7 @@ def launch_game(game_id: str) -> dict[str, object]:
                     except Exception as error:
                         log_service.warn("CAPTURE", f"🖥️ 启动后自动移至虚拟屏略过: {error}")
                 if source.hwnd:
-                    _bring_to_foreground(source.hwnd)
+                    script_runner._focus_game(source.hwnd)
                     try:
                         overlay.attach_to_window(source.hwnd)
                     except Exception as error:
@@ -1238,6 +1264,7 @@ class StepRunRequest(BaseModel):
     step_expr: str
     game_id: str = ""
     snap_back: bool | None = None
+    quiet: bool | None = None  # 不填按安静模式的设置
 
 
 @app.post("/api/scripts/step/run")
@@ -1253,7 +1280,7 @@ def run_single_step(request: StepRunRequest) -> dict[str, object]:
         except Exception:
             pass
     try:
-        success = script_runner.run_single_step(step_expr, game=game, snap_back=request.snap_back)
+        success = script_runner.run_single_step(step_expr, game=game, snap_back=request.snap_back, quiet=request.quiet)
         return {"success": success, "step_expr": step_expr}
     except Exception as e:
         log_service.error("SCRIPT", f"单步调试执行失败: {e}")
@@ -1267,16 +1294,22 @@ class RunStartOptions(BaseModel):
     trigger: Literal["web", "mcp"] = "web"
     assist: bool = False
     assist_timeout_seconds: float = Field(default=180.0, ge=MIN_TIMEOUT_SECONDS, le=MAX_TIMEOUT_SECONDS)
+    quiet: bool | None = None  # 不填按安静模式的设置
 
     def options(self, target_id: str) -> RunOptions:
         run_id = self.run_id
         if not run_id or run_reports.path(run_id).exists():
             run_id = new_run_id(target_id, run_reports.root)
-        return RunOptions(run_id, self.trigger, self.assist, self.assist_timeout_seconds)
+        return RunOptions(run_id, self.trigger, self.assist, self.assist_timeout_seconds, quiet=self.quiet)
 
 
 class RunRequest(RunStartOptions):
     params: dict[str, Any] = Field(default_factory=dict)
+
+
+def _require_quiet_display(quiet: bool | None = None) -> None:
+    if problem := script_runner.quiet_problem(quiet):
+        raise HTTPException(409, problem)
 
 
 def _require_idle_runner() -> None:
@@ -1316,6 +1349,7 @@ def run_script(script_id: str, request: RunRequest | None = None) -> dict[str, o
     params = _checked_params([script.id], request.params if request else {})
     _require_idle_runner()
     options = (request or RunRequest()).options(script.id)
+    _require_quiet_display(options.quiet)
     Thread(
         target=script_runner.run_script,
         args=(script,),
@@ -1373,6 +1407,7 @@ def run_task(task_id: str, from_script: str = "", request: RunRequest | None = N
     params = _checked_params(task_script_ids(task, from_script), request.params if request else {})
     _require_idle_runner()
     options = (request or RunRequest()).options(task.id)
+    _require_quiet_display(options.quiet)
     scripts_map = {s.id: s for s in profile_registry.scripts()}
     Thread(
         target=script_runner.run_task,
@@ -1652,6 +1687,35 @@ def save_execution_hotkeys(request: ExecutionHotkeyRequest) -> dict[str, object]
     )
     execution_hotkey_manager.save_config(config)
     return {"hotkeys": config.json()}
+
+
+class QuietSettingsRequest(BaseModel):
+    """没给的项保持原样。"""
+
+    enabled: bool | None = None
+    idle_seconds: float | None = None
+    max_wait_seconds: float | None = None
+    restore_mouse: bool | None = None
+
+
+def _quiet_info() -> dict[str, object]:
+    return {
+        "quiet": quiet_settings.load().json(),
+        "supported": script_runner._quiet_mode is not None,
+        "problem": script_runner.quiet_problem(True),
+    }
+
+
+@app.get("/api/settings/quiet")
+def get_quiet_settings() -> dict[str, object]:
+    """安静模式设置；problem 不为空表示现在没有可用的虚拟屏。"""
+    return _quiet_info()
+
+
+@app.put("/api/settings/quiet")
+def save_quiet_settings(request: QuietSettingsRequest) -> dict[str, object]:
+    quiet_settings.save(replace(quiet_settings.load(), **request.model_dump(exclude_none=True)))
+    return _quiet_info()
 
 
 
@@ -2111,7 +2175,7 @@ def auto_bind_capture(request: CaptureAutoBindRequest) -> dict[str, object]:
         raise HTTPException(404, str(error)) from error
     held = _hold_window_size(game, source.hwnd) if request.game_id else None
     if source.hwnd:
-        _bring_to_foreground(source.hwnd)
+        script_runner._focus_game(source.hwnd)
         try:
             overlay.attach_to_window(source.hwnd)
         except Exception as error:

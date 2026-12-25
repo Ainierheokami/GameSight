@@ -20,6 +20,12 @@ def _logs_in_tmp(tmp_path_factory: pytest.TempPathFactory):
 
 
 @pytest.fixture(autouse=True)
+def _no_quiet_mode(monkeypatch: pytest.MonkeyPatch) -> None:
+    """在 Windows 上跑测试时不动真正的虚拟屏和焦点；要测安静模式的自己换上假桌面。"""
+    monkeypatch.setattr(mcp_server.script_runner, "_quiet_mode", None)
+
+
+@pytest.fixture(autouse=True)
 def _runs_in_tmp(tmp_path, monkeypatch: pytest.MonkeyPatch) -> None:
     real = mcp_artifacts.runs_root
     monkeypatch.setattr(mcp_artifacts, "runs_root", lambda base_dir=None: real(base_dir or tmp_path / "gamesight-runs"))

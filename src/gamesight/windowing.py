@@ -278,6 +278,12 @@ def _is_streaming_adapter(adapter_name: str) -> bool:
     return any(hint in lowered for hint in _STREAMING_ADAPTER_HINTS)
 
 
+def is_virtual_monitor(monitor: MonitorInfo) -> bool:
+    """给游戏用的虚拟屏：不是主屏、不是串流软件的屏，也不是用户的第二块真实显示器。"""
+    adapter = monitor.adapter_name.lower()
+    return not monitor.is_primary and not _is_streaming_adapter(adapter) and ("parsec" in adapter or "virtual" in adapter)
+
+
 def _pick_game_monitor(
     monitors: list[MonitorInfo],
     *,

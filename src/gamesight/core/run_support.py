@@ -231,10 +231,10 @@ class RunSupportMixin:
 
     # ---- 键鼠的集中入口 ----
 
-    def _open_input_session(self, kind: str, reason: str) -> Any:
+    def _open_input_session(self, kind: str, reason: str, **options: Any) -> Any:
         """协助动作发键鼠都从这里进；有安静模式的 input_session 就经过它，没有就直接执行。"""
         session = getattr(self, "input_session", None)
-        return session(kind=kind, reason=reason) if callable(session) else nullcontext()
+        return session(kind=kind, reason=reason, **options) if callable(session) else nullcontext()
 
     # ---- 步骤失败时求助 ----
 
@@ -306,12 +306,13 @@ class RunSupportMixin:
 
     def _worth_asking(self, kind: str, error: Exception) -> bool:
         from gamesight.core.script_runner import GameHungError, SkipScriptException
+        from gamesight.input.quiet import QuietUnavailable
 
         if getattr(error, "expected", False):
             return False
         hopeless = (
             # 卡死只能重开，由重开流程处理；步骤写错了，点什么都没用
-            isinstance(error, (GameHungError, RecursionError, ValueError, NotImplementedError))
+            isinstance(error, (GameHungError, QuietUnavailable, RecursionError, ValueError, NotImplementedError))
             or type(error) is PermissionError  # 权限不够，协助动作同样发不出去
             or (kind in _BRANCH_KINDS and isinstance(error, SkipScriptException))
             # 缺素材可以现裁一张再重试；缺脚本、缺档案点什么都没用
@@ -497,7 +498,10 @@ class RunSupportMixin:
         if controller is None:
             raise RuntimeError("这台机器发不了键鼠。")
         looked_at = time.monotonic()
-        with self._open_input_session("tap", f"协助动作 {request.action}"):
+        # 画面是现在看的：途中让给用户就作废，不能等他停手后点在变了的画面上；调用方撤回后也不再等
+        with self._open_input_session(
+            "tap", f"协助动作 {request.action}", once=True, cancelled=lambda: request.state == "cancelled"
+        ):
             if time.monotonic() - looked_at > 2.0:  # 等用户空出键鼠期间画面可能已经变了
                 frame = self._checked_assist_frame(session, game)
             send, detail = self._plan_assist_input(request, frame, (width, height), game, controller)

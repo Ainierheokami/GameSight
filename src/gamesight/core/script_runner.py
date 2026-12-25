@@ -19,11 +19,12 @@ from gamesight.core.run_params import declared_params, fill_params, launch_phase
 from gamesight.core.logging_service import log_service
 from gamesight.core.overlay import LogOverlay
 from gamesight.input.contracts import InputController
-from gamesight.core.managed import ManagedPrograms, game_process_name
+from gamesight.core.managed import ManagedPrograms, NotManagedError, game_process_name
 from gamesight.core.run_reports import RunOptions
 from gamesight.core.run_support import RunSupportMixin
 from gamesight.input.guarded import GuardedInputController
-from gamesight.input.sendinput import SendInputController
+from gamesight.input.quiet import InputCancelled, InputInterrupted, InputSession, QuietSettingsStore, QuietUnavailable
+from gamesight.input.sendinput import OWN_INPUT_TAG, SendInputController
 from gamesight.profiles import ScriptProfile, TaskProfile
 from gamesight.window_match import window_matches
 
@@ -56,6 +57,11 @@ _MAX_RELAUNCHES = 1
 _CLOSE_WAIT_SECONDS = 20.0
 # 刚切到前台后，游戏要过几帧才开始接收输入
 _ACTIVATION_SETTLE_SECONDS = 0.3
+_SW_SHOWNOACTIVATE = 4
+# 进来前等用户超过这么久，之前认出的位置就不作数了
+_STALE_SCREEN_SECONDS = 1.0
+# 单步试跑时调用方在等着，不能等上十分钟
+_SINGLE_STEP_WAIT_SECONDS = 20.0
 
 _INPUT_STEP_KINDS = {
     "press_chord",
@@ -113,6 +119,8 @@ def check_step_programs(programs: ManagedPrograms, kind: str, params: dict[str, 
 
 
 import threading
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
 from dataclasses import asdict, dataclass, field
 
 
@@ -170,6 +178,10 @@ class ExecutionStatus:
     relaunches: int = 0
     # 启动时传的参数，只对这一次运行有效
     params: dict[str, Any] = field(default_factory=dict)
+    # 安静模式：{"enabled", "waiting": 正在等用户停手, "reason", "waited_seconds": 这次运行累计等了多久}
+    quiet: dict[str, Any] = field(
+        default_factory=lambda: {"enabled": False, "waiting": False, "reason": "", "waited_seconds": 0.0}
+    )
     # 这次运行的报告编号（var/runs/<run_id>/report.json）
     run_id: str = ""
     # 正在求助时的现场；不在求助时为 None
@@ -204,6 +216,7 @@ class ExecutionStatus:
             "stuck_at": self.stuck_at,
             "game_hung": self.game_hung,
             "relaunches": self.relaunches,
+            "quiet": dict(self.quiet),
             "run_id": self.run_id,
             "assist": self.assist,
             "assist_enabled": self.assist_enabled,
@@ -614,7 +627,9 @@ def launch_executable(
     args: str = "",
     cwd: str | Any | None = None,
     auto_elevate: bool = True,
+    activate: bool = True,
 ) -> int | None:
+    """``activate=False``：请程序打开窗口时不要抢焦点（安静模式）。"""
     exe_p = Path(executable).resolve()
     if not exe_p.is_file():
         raise FileNotFoundError(f"可执行文件不存在: {executable}")
@@ -624,8 +639,14 @@ def launch_executable(
     cmd = [str(exe_p)] + arg_list
     log_service.info("SCRIPT", f"启动程序: {' '.join(cmd)} (工作目录: {work_dir_str})")
 
+    options: dict[str, Any] = {}
+    if not activate and sys.platform == "win32":
+        startup = subprocess.STARTUPINFO()
+        startup.dwFlags |= subprocess.STARTF_USESHOWWINDOW
+        startup.wShowWindow = _SW_SHOWNOACTIVATE
+        options["startupinfo"] = startup
     try:
-        proc = subprocess.Popen(cmd, cwd=work_dir_str)
+        proc = subprocess.Popen(cmd, cwd=work_dir_str, **options)
         return proc.pid
     except (PermissionError, OSError) as e:
         is_elevation_error = getattr(e, "winerror", None) == 740 or "740" in str(e)
@@ -638,7 +659,7 @@ def launch_executable(
                 str(exe_p),
                 args or None,
                 work_dir_str,
-                1,  # SW_SHOWNORMAL
+                1 if activate else _SW_SHOWNOACTIVATE,  # 1 = SW_SHOWNORMAL
             )
             if h_inst > 32:
                 log_service.info("SCRIPT", f"已成功通过 Windows UAC 提升权限启动程序「{exe_p.name}」。")
@@ -779,8 +800,8 @@ def _bring_to_foreground(hwnd: int) -> bool:
         # 4. 模拟按下并释放 Alt 键（Windows 核心机制：允许拥有物理输入事件的线程转移前台控制权）。
         # 若脚本本身正在长按 Alt，则绝不能补发 Alt-up，否则游戏会立刻失去长按状态。
         if not (user32.GetAsyncKeyState(0x12) & 0x8000):
-            user32.keybd_event(0x12, 0, 0, 0)  # VK_MENU down
-            user32.keybd_event(0x12, 0, 2, 0)  # VK_MENU up
+            user32.keybd_event(0x12, 0, 0, OWN_INPUT_TAG)  # VK_MENU down
+            user32.keybd_event(0x12, 0, 2, OWN_INPUT_TAG)  # VK_MENU up
 
         # 5. 强制提升 Z-order 到最顶层后再解除常驻置顶，实现瞬间弹至最上层并不遮挡用户后续操作
         # HWND_TOPMOST = -1, HWND_NOTOPMOST = -2
@@ -836,7 +857,10 @@ class ScriptRunner(RunSupportMixin):
         overlay: LogOverlay | None = None,
         profile_registry: Any | None = None,
         capture_manager: Any | None = None,
+        quiet_settings: QuietSettingsStore | None = None,
+        quiet_desktop: Any | None = None,
     ) -> None:
+        """给了 ``quiet_settings`` 和 ``quiet_desktop`` 才有安静模式。"""
         self._overlay = overlay
         self._profile_registry = profile_registry
         self._capture_manager = capture_manager
@@ -868,6 +892,14 @@ class ScriptRunner(RunSupportMixin):
         self._virtual_display: bool = False
         self._last_work_hwnd: int | None = None
         self._last_work_pos: tuple[int, int] | None = None
+        self._quiet_mode: Any | None = None
+        if quiet_settings is not None and quiet_desktop is not None:
+            from gamesight.core.quiet_run import QuietMode
+
+            self._quiet_mode = QuietMode(self, quiet_settings, quiet_desktop)
+        # 正在执行的步骤用哪个停止信号；等用户停手时靠它马上停下
+        self._step_stop: Event | None = None
+        self._quiet_wait_limit: float | None = None
 
         self._init_run_support()
 
@@ -888,8 +920,145 @@ class ScriptRunner(RunSupportMixin):
                 self._current_status.elapsed_seconds = round(time.time() - self._current_status.started_at, 1)
             self._current_status.snap_back = self._snap_back
             self._current_status.virtual_display = self._virtual_display
+            if self._quiet_mode is not None:
+                self._current_status.quiet = self._quiet_mode.json()
             self._current_status.assist = self._assist_desk.snapshot()
             return self._current_status
+
+    # ---- 安静模式 ----
+
+    @property
+    def quiet_active(self) -> bool:
+        """现在是不是安静模式：只在发键鼠时借一下焦点，窗口只放虚拟屏。"""
+        return self._quiet_mode is not None and self._quiet_mode.active
+
+    def quiet_problem(self, quiet: bool | None = None) -> str:
+        """安静模式下没有虚拟屏可用时的说明；能启动就返回空。启动前先问，好马上告诉调用方。"""
+        return self._quiet_mode.problem(quiet) if self._quiet_mode is not None else ""
+
+    def quiet_waited_seconds(self) -> float:
+        """这次运行为了等用户停手，累计等了多少秒。"""
+        return self._quiet_mode.lease.waited_seconds if self._quiet_mode is not None else 0.0
+
+    def quiet_give_way(self, reason: str) -> bool:
+        """外部得知用户要用电脑了（如串流重连）时调用：马上让出焦点。"""
+        if not self.quiet_active:
+            return False
+        self._quiet_mode.lease.give_way(reason)
+        return True
+
+    @contextmanager
+    def input_session(
+        self,
+        kind: str = "tap",
+        reason: str = "",
+        *,
+        hwnd: int = 0,
+        stop_event: Event | None = None,
+        once: bool = False,
+        cancelled: Callable[[], bool] | None = None,
+    ) -> Iterator[InputSession]:
+        """发键鼠前进来：等用户停手、把焦点借给游戏；出去时归还。可以套着用。
+
+        ``kind="burst"``：一整段连续输入（如战斗），中间不还焦点，开始前要求用户停手更久。
+        进来后用 ``_get_controller()`` 发，或直接 ``execute_step("click(...)")``。
+        等太久抛 ``InputWaitTimeout``，停止抛 ``InputCancelled``；直接用控制器发时用户动了键鼠会抛
+        ``InputInterrupted``，应重新看画面再来（``execute_step`` 里的步骤会自己重来）。
+        ``once=True``：途中让给用户后不再接着做，里面后续的操作抛 ``InputAbandoned``（看过画面才能点的场合用）。
+        ``cancelled``：等用户停手时，返回真就不等了，同停止一样处理。
+        ``session.waited`` 大于 0 说明进来前等过，之前认出的位置可能已经变了。
+        安静模式关着时什么也不做。
+        """
+        if not self.quiet_active:
+            yield InputSession(kind)
+            return
+        evt = stop_event or self._step_stop or self._stop_event
+        with self._quiet_mode.lease.session(
+            kind,
+            reason,
+            hwnd=hwnd,
+            stopped=lambda: evt.is_set() or (cancelled is not None and cancelled()),
+            max_wait=self._quiet_wait_limit,
+            once=once,
+        ) as session:
+            yield session
+
+    def _focus_game(self, hwnd: int) -> None:
+        """非安静模式下直接切到前台；安静模式下只在发键鼠时借焦点。"""
+        if not self.quiet_active:
+            _bring_to_foreground(hwnd)
+
+    def _input_target_window(self) -> int:
+        """键鼠该发给哪个窗口：正在操作的游戏，没有就用正在看的窗口（如启动器）。"""
+        game = self._step_game
+        found = (
+            _find_window_by_process(getattr(game, "process_name", ""), getattr(game, "name", ""))
+            if game is not None
+            else None
+        )
+        selected = getattr(self._capture_manager, "selected", None)
+        return int(found or getattr(selected, "hwnd", None) or self._current_status.captured_hwnd or 0)
+
+    def _place_input_window(self, hwnd: int) -> None:
+        """借焦点前确认窗口在虚拟屏上，放不上去就不操作。"""
+        from gamesight.core.managed import _window_program
+        from gamesight.core.quiet_run import NO_DISPLAY, on_game_monitor
+
+        _ensure_input_access(hwnd)
+        game = self._step_game
+        if self._programs is not None:
+            exe, title, _pid = _window_program(hwnd)
+            game = self._programs.window_owner(exe, title)
+            if game is None:
+                raise NotManagedError("要操作的窗口不是已添加的游戏，没有发送键鼠操作。")
+        self._quiet_mode.desktop.unminimize(hwnd)
+        if not on_game_monitor(hwnd):
+            try:
+                self._ensure_window_on_virtual_display(hwnd, game, ensure_vdd=True, hide_from_taskbar=False)
+            except Exception as error:
+                raise QuietUnavailable(f"安静模式下没能把游戏放到虚拟屏，没有发送键鼠操作：{error}") from error
+            if not on_game_monitor(hwnd):
+                raise QuietUnavailable(NO_DISPLAY)
+
+    def launch_quietly(self, game: Any | None, *, outside_run: bool = False) -> bool:
+        """启动程序前调用。安静模式下先备好虚拟屏并看着新窗口，返回 True；没有虚拟屏时抛错，不启动。"""
+        if not self.quiet_active:
+            return False
+        self._quiet_mode.before_launch(game)
+        if outside_run:
+            self._quiet_mode.launched_outside_run()
+        return True
+
+    def _check_still_ours(self) -> None:
+        if self.quiet_active and self._quiet_mode.lease.interrupted():
+            raise InputInterrupted("操作途中让给了用户")
+
+    def _quiet_choice(self) -> bool | None:
+        return self._active_run.options.quiet if self._active_run is not None else None
+
+    def _begin_quiet(self, quiet: bool | None) -> str:
+        """开始一次运行；返回不能启动的原因。"""
+        if self._quiet_mode is None:
+            return ""
+        problem = self._quiet_mode.problem(quiet)
+        if not problem:
+            self._quiet_mode.begin(quiet)
+        return problem
+
+    def _end_quiet(self) -> None:
+        if self._quiet_mode is None:
+            return
+        try:
+            self._quiet_mode.end()
+        except Exception as error:
+            log_service.warn("SCRIPT", f"结束安静模式时出错: {error}")
+
+    def _refuse_start(self, problem: str) -> None:
+        with self._lock:
+            self._current_status.is_running = False
+            self._current_status.status = "failed"
+            self._current_status.error_message = problem
+        log_service.error("SCRIPT", problem)
 
     def get_virtual_display(self) -> bool:
         with self._lock:
@@ -905,7 +1074,7 @@ class ScriptRunner(RunSupportMixin):
     def _should_use_virtual_display(self, game: Any | None) -> bool:
         with self._lock:
             global_on = self._virtual_display
-        return bool(global_on or (game is not None and getattr(game, "virtual_display", False)))
+        return bool(global_on or self.quiet_active or (game is not None and getattr(game, "virtual_display", False)))
 
     def _ensure_window_on_virtual_display(
         self,
@@ -924,7 +1093,7 @@ class ScriptRunner(RunSupportMixin):
             log_service.warn("CAPTURE", f"窗口 [{hwnd}] 暂时没有响应，先不移动它。")
             return None
         from gamesight.vdd import parsec_vdd_manager
-        from gamesight.windowing import _is_streaming_adapter, list_monitors, move_window_to_monitor
+        from gamesight.windowing import _is_streaming_adapter, is_virtual_monitor, list_monitors, move_window_to_monitor
 
         proc_name = str(getattr(game, "process_name", "") or "").strip() if game is not None else ""
         monitors = list_monitors()
@@ -943,6 +1112,7 @@ class ScriptRunner(RunSupportMixin):
                 and current is not None
                 and not current.is_primary
                 and not _is_streaming_adapter(current.adapter_name)
+                and (not self.quiet_active or is_virtual_monitor(current))
             ):
                 if parsec_vdd_manager.is_managed_monitor(current):
                     parsec_vdd_manager.register_managed_window(
@@ -953,31 +1123,8 @@ class ScriptRunner(RunSupportMixin):
                     )
                 return {"moved": False, "already_on_virtual_display": True, "monitor": current.json()}
 
-        has_non_streaming_secondary = any(
-            not m.is_primary and not _is_streaming_adapter(m.adapter_name) for m in monitors
-        )
-        if not has_non_streaming_secondary and monitor_index is None and not device_name:
-            if ensure_vdd:
-                from gamesight.vdd import find_parsec_vdd_device_paths
-
-                if find_parsec_vdd_device_paths():
-                    # 之前挂过的屏还在、只是没在桌面上（刚挂载或被串流重连踢掉）：接回来，不再多挂一块
-                    with parsec_vdd_manager._lock:
-                        has_pending_vdd = bool(parsec_vdd_manager._indices)
-                    if has_pending_vdd:
-                        deadline = time.monotonic() + 4.0
-                        while time.monotonic() < deadline:
-                            monitors = list_monitors()
-                            if any(not m.is_primary and not _is_streaming_adapter(m.adapter_name) for m in monitors):
-                                has_non_streaming_secondary = True
-                                break
-                            parsec_vdd_manager.reattach_display()
-                            time.sleep(0.5)
-                        if not has_non_streaming_secondary:
-                            parsec_vdd_manager.remove_display("all")
-                    if not has_non_streaming_secondary:
-                        res = str(getattr(game, "window_size", "") or getattr(game, "reference_resolution", "") or "1920x1080")
-                        parsec_vdd_manager.add_display(res, auto_install=False)
+        if ensure_vdd and monitor_index is None and not device_name:
+            self._ensure_game_monitor(game)
 
         result = move_window_to_monitor(
             int(hwnd),
@@ -998,6 +1145,32 @@ class ScriptRunner(RunSupportMixin):
             f"🖥️ 已将窗口 [{hwnd}] 移至独立屏幕 {result['monitor'].get('device_name') or result['monitor'].get('index')}",
         )
         return result
+
+    def _ensure_game_monitor(self, game: Any | None = None) -> None:
+        """没有能放游戏的副屏时，接回或新建一块虚拟屏（装了驱动才行）。"""
+        from gamesight.vdd import find_parsec_vdd_device_paths, parsec_vdd_manager
+        from gamesight.windowing import _is_streaming_adapter, is_virtual_monitor, list_monitors
+
+        def has_monitor() -> bool:
+            if self.quiet_active:  # 不能放到用户的第二块显示器上
+                return any(is_virtual_monitor(m) for m in list_monitors())
+            return any(not m.is_primary and not _is_streaming_adapter(m.adapter_name) for m in list_monitors())
+
+        if has_monitor() or not find_parsec_vdd_device_paths():
+            return
+        # 之前挂过的屏还在、只是没在桌面上（刚挂载或被串流重连踢掉）：接回来，不再多挂一块
+        with parsec_vdd_manager._lock:
+            has_pending_vdd = bool(parsec_vdd_manager._indices)
+        if has_pending_vdd:
+            deadline = time.monotonic() + 4.0
+            while time.monotonic() < deadline:
+                if has_monitor():
+                    return
+                parsec_vdd_manager.reattach_display()
+                time.sleep(0.5)
+            parsec_vdd_manager.remove_display("all")
+        res = str(getattr(game, "window_size", "") or getattr(game, "reference_resolution", "") or "1920x1080")
+        parsec_vdd_manager.add_display(res, auto_install=False)
 
     def get_snap_back(self) -> bool:
         with self._lock:
@@ -1047,13 +1220,23 @@ class ScriptRunner(RunSupportMixin):
         from gamesight.windowing import restore_focus_snapshot
 
         try:
-            restore_focus_snapshot(prev_hwnd, prev_pos, activator=_bring_to_foreground)
+            restore_focus_snapshot(prev_hwnd, prev_pos, activator=self._activate_work_window)
         except Exception as error:
             log_service.debug("SCRIPT", f"归还工作窗口焦点略过: {error}")
+
+    def _activate_work_window(self, hwnd: int) -> bool:
+        if self.quiet_active:
+            return self._quiet_mode.desktop.activate(hwnd, may_attach=False)
+        return _bring_to_foreground(hwnd)
 
     def escape_focus(self) -> dict[str, object]:
         """紧急逃脱：解除 ClipCursor 锁鼠并把焦点与鼠标归位到主屏工作窗口。"""
         from gamesight.windowing import escape_to_primary_monitor
+
+        if self.quiet_active and self._quiet_mode.desktop.foreground() and not self._quiet_mode.owns_foreground():
+            # 焦点本来就在用户手里，只解锁鼠标，不动他的窗口和光标
+            self._quiet_mode.desktop.release_clip()
+            return {"ok": True, "cursor_unlocked": True, "focus_restored": True}
 
         with self._lock:
             game_hwnd = self._current_status.captured_hwnd
@@ -1063,7 +1246,7 @@ class ScriptRunner(RunSupportMixin):
             exclude_hwnd=game_hwnd,
             preferred_hwnd=work_hwnd,
             preferred_pos=work_pos,
-            activator=_bring_to_foreground,
+            activator=self._activate_work_window,
         )
         if result.get("ok"):
             log_service.info("SCRIPT", "🔓 已解除游戏锁鼠并将焦点归位到主屏工作窗口。")
@@ -1082,8 +1265,8 @@ class ScriptRunner(RunSupportMixin):
 
     def _remember_work_window(self, game: Any | None) -> bool:
         """记下开始前用户所在的窗口；游戏用虚拟屏时返回 True，表示结束后要还焦点。"""
-        if sys.platform != "win32" or not self._should_use_virtual_display(game):
-            return False
+        if sys.platform != "win32" or self.quiet_active or not self._should_use_virtual_display(game):
+            return False  # 安静模式每次发完键鼠就还，不用等到跑完
         self._capture_work_focus(game)
         return True
 
@@ -1160,6 +1343,12 @@ class ScriptRunner(RunSupportMixin):
 
     def _release_held_inputs(self) -> None:
         """Release only keys/buttons pressed by this runner after failure/stop."""
+        if self.quiet_active:
+            self._quiet_mode.lease.finish()  # 按着的键在这里松开，焦点一并还掉
+            with self._lock:
+                self._held_scan_codes.clear()
+                self._held_mouse_buttons.clear()
+            return
         controller = self._controller
         if controller is None:
             return
@@ -1179,18 +1368,40 @@ class ScriptRunner(RunSupportMixin):
             except Exception as error:
                 log_service.warn("INPUT", f"清理鼠标状态失败 (按键: {button}): {error}")
 
+    def _hold_key_quietly(self, scan_code: int, seconds: float, controller: Any, evt: Event) -> bool:
+        """按住一段时间；中途让给用户的话，轮到时把剩下的时间按完。"""
+        left = seconds
+        while True:
+            started = None
+            try:
+                with self.input_session("tap", "长按按键"):
+                    controller.key_down(scan_code)
+                    started = time.monotonic()
+                    while time.monotonic() - started < left:
+                        self._check_still_ours()
+                        if not self._wait_if_paused(evt):
+                            return False
+                        time.sleep(min(0.05, max(0.001, left - (time.monotonic() - started))))
+                    controller.key_up(scan_code)
+                return True
+            except InputInterrupted:
+                left -= time.monotonic() - started if started is not None else 0.0
+                if left <= 0.05:
+                    return True
+
     def _track_key_down(self, scan_code: int, controller: InputController) -> None:
         with self._lock:
             self._held_scan_codes.add(scan_code)
         try:
-            controller.key_down(scan_code)
+            with self.input_session("tap", "按住按键"):
+                controller.key_down(scan_code)
         except Exception:
             with self._lock:
                 self._held_scan_codes.discard(scan_code)
             raise
 
     def _track_key_up(self, scan_code: int, controller: InputController) -> None:
-        controller.key_up(scan_code)
+        self._send_up(("key", scan_code), lambda: controller.key_up(scan_code))
         with self._lock:
             self._held_scan_codes.discard(scan_code)
 
@@ -1198,16 +1409,25 @@ class ScriptRunner(RunSupportMixin):
         with self._lock:
             self._held_mouse_buttons.add(button)
         try:
-            controller.mouse_down(button)
+            with self.input_session("tap", "按住鼠标"):
+                controller.mouse_down(button)
         except Exception:
             with self._lock:
                 self._held_mouse_buttons.discard(button)
             raise
 
     def _track_mouse_up(self, button: str, controller: InputController) -> None:
-        controller.mouse_up(button)
+        self._send_up(("button", button), lambda: controller.mouse_up(button))
         with self._lock:
             self._held_mouse_buttons.discard(button)
+
+    def _send_up(self, item: tuple[str, int | str], send: Callable[[], None]) -> None:
+        if self.quiet_active and self._quiet_mode.lease.forget_suspended(item):
+            return
+        with self.input_session("tap", "松开按键"):
+            send()
+            with self._lock:  # 离开时要看还有没有按着的，决定还不还焦点
+                (self._held_scan_codes if item[0] == "key" else self._held_mouse_buttons).discard(item[1])
 
     def _raise_if_window_stuck(self, hwnd: int | None) -> None:
         """画面来源窗口连续未响应太久就报错，不对着一张定住的画面空等到超时。"""
@@ -1357,6 +1577,8 @@ class ScriptRunner(RunSupportMixin):
             try:
                 self._ensure_window_on_virtual_display(hwnd, game, ensure_vdd=True, hide_from_taskbar=is_game)
             except Exception as error:
+                if self.quiet_active:
+                    raise QuietUnavailable(f"安静模式下没能把窗口放到虚拟屏：{error}") from error
                 log_service.warn("CAPTURE", f"🖥️ 自动移至虚拟屏略过: {error}")
         if is_game:
             # 启动器不跟着锁定成游戏的窗口大小
@@ -1416,39 +1638,46 @@ class ScriptRunner(RunSupportMixin):
             detail,
         )
 
-        if hwnd_target and sys.platform == "win32":
+        if controller and action != "none":
+            with self.input_session("tap", success_message, hwnd=int(hwnd_target or 0)) as session:
+                if session.waited > _STALE_SCREEN_SECONDS:
+                    raise InputInterrupted("等用户停手期间画面可能变了，重新认一次")
+                self._click_screen_point(controller, action, screen_x, screen_y, hwnd_target)
+        elif hwnd_target and sys.platform == "win32":
+            self._focus_game(hwnd_target)
+        return screen_x, screen_y
+
+    def _click_screen_point(self, controller: Any, action: str, screen_x: int, screen_y: int, hwnd_target: int | None) -> None:
+        if hwnd_target and sys.platform == "win32" and not self.quiet_active:
             _bring_to_foreground(hwnd_target)
             time.sleep(0.06)
-
-        if controller and action != "none":
-            if action in {"click", "click_left"}:
-                controller.move_to(screen_x, screen_y)
-                time.sleep(0.08)
-                controller.mouse_down("left")
-                time.sleep(0.08)
-                controller.mouse_up("left")
-                time.sleep(0.04)
-            elif action == "double_click":
-                controller.move_to(screen_x, screen_y)
-                time.sleep(0.08)
-                controller.mouse_down("left")
-                time.sleep(0.06)
-                controller.mouse_up("left")
-                time.sleep(0.08)
-                controller.mouse_down("left")
-                time.sleep(0.06)
-                controller.mouse_up("left")
-                time.sleep(0.04)
-            elif action in {"right_click", "click_right"}:
-                controller.move_to(screen_x, screen_y)
-                time.sleep(0.08)
-                controller.mouse_down("right")
-                time.sleep(0.08)
-                controller.mouse_up("right")
-                time.sleep(0.04)
-            elif action == "move":
-                controller.move_to(screen_x, screen_y)
-        return screen_x, screen_y
+        if action in {"click", "click_left"}:
+            controller.move_to(screen_x, screen_y)
+            time.sleep(0.08)
+            controller.mouse_down("left")
+            time.sleep(0.08)
+            controller.mouse_up("left")
+            time.sleep(0.04)
+        elif action == "double_click":
+            controller.move_to(screen_x, screen_y)
+            time.sleep(0.08)
+            controller.mouse_down("left")
+            time.sleep(0.06)
+            controller.mouse_up("left")
+            time.sleep(0.08)
+            controller.mouse_down("left")
+            time.sleep(0.06)
+            controller.mouse_up("left")
+            time.sleep(0.04)
+        elif action in {"right_click", "click_right"}:
+            controller.move_to(screen_x, screen_y)
+            time.sleep(0.08)
+            controller.mouse_down("right")
+            time.sleep(0.08)
+            controller.mouse_up("right")
+            time.sleep(0.04)
+        elif action == "move":
+            controller.move_to(screen_x, screen_y)
 
     def _resolve_screen_point(self, x: int, y: int, game: Any | None = None) -> tuple[int, int]:
         """把游戏画面帧内像素坐标转换为 Windows 桌面坐标（兼容窗口位于独立虚拟屏或副屏的情况）。"""
@@ -1835,9 +2064,12 @@ class ScriptRunner(RunSupportMixin):
                         break
             if not acted and scancode > 0 and controller:
                 log_service.info("SCRIPT", f"🔁 第 {attempt}/{max_attempts} 次敲击按键: {scan_code_name}")
-                controller.key_down(scancode)
-                time.sleep(0.03)
-                controller.key_up(scancode)
+                with self.input_session("tap", "按键") as session:
+                    if session.waited > _STALE_SCREEN_SECONDS:
+                        raise InputInterrupted("等用户停手期间画面可能变了，重新认一次")
+                    controller.key_down(scancode)
+                    time.sleep(0.03)
+                    controller.key_up(scancode)
                 acted = True
 
             # 动作后短轮询等待界面跳转，一旦达成目标立即放行
@@ -1951,7 +2183,7 @@ class ScriptRunner(RunSupportMixin):
         target = next((rule for rule in rules if rule.id == wanted), None)
         if target is None:
             raise ValueError(f"screens.json 里没有画面「{wanted}」，可选: {', '.join(r.id for r in rules) or '（这个游戏还没有画面规则）'}")
-        deadline = time.monotonic() + max(5.0, float(params.get("timeout_seconds", "90")))
+        deadline = self._active_clock() + max(5.0, float(params.get("timeout_seconds", "90")))
         attempts: dict[str, int] = {}
         # 不认识的画面先等动画过去，再依次试这几种通用退法
         fallback = [None, None, 'press_scan_codes(scan_code="Esc")', None, 'press_scan_codes(scan_code="Esc")', None]
@@ -1961,7 +2193,7 @@ class ScriptRunner(RunSupportMixin):
         last_name = ""
         seen: list[str] = []
         reason = ""
-        while time.monotonic() < deadline:
+        while self._active_clock() < deadline:
             if stop_event.is_set():
                 return False
             rule, seen = self._recognize_screen(rules, game)
@@ -2043,7 +2275,7 @@ class ScriptRunner(RunSupportMixin):
         min_score = float(params.get("min_score_pixels", "120"))
         sure_score = float(params.get("sure_score_pixels", "400"))
         timeout = max(5.0, float(params.get("timeout_seconds", "75")))
-        deadline = time.monotonic() + timeout
+        deadline = self._active_clock() + timeout
 
         def act(expr: str) -> None:
             if not self.execute_step(expr, game=game, stop_event=stop_event, depth=depth + 1, max_depth=max_depth):
@@ -2069,14 +2301,14 @@ class ScriptRunner(RunSupportMixin):
         stalled = 0
         side = "D"
         try:
-            while time.monotonic() < deadline:
+            while self._active_clock() < deadline:
                 if arrived():
                     log_service.info("SCRIPT", f"✅ 已走到目标旁，出现「{wanted}」")
                     return True
                 hit = observe()
                 if hit.score < sure_score:
                     best, best_at, turned = hit, 0, 0
-                    while turned + turn < full_turn and time.monotonic() < deadline:
+                    while turned + turn < full_turn and self._active_clock() < deadline:
                         rotate(turn)
                         turned += turn
                         seen = observe()
@@ -2588,10 +2820,14 @@ class ScriptRunner(RunSupportMixin):
             if controller is not None and self._programs is not None:
                 controller = GuardedInputController(controller, self._programs, self._refocus_game)
             self._controller = controller
+        if self.quiet_active and self._controller is not None:
+            return self._quiet_mode.controller(self._controller)
         return self._controller
 
     def _refocus_game(self) -> None:
         """脚本跑到一半焦点被别的窗口抢走时，把正在操作的游戏切回前台。"""
+        if self.quiet_active:
+            return  # 焦点没了就当是用户要用，由 input_session 重新等
         selected = getattr(self._capture_manager, "selected", None)
         hwnd = getattr(selected, "hwnd", None) or self._current_status.captured_hwnd
         if hwnd and self._programs is not None and self._programs.owns_hwnd(hwnd):
@@ -2617,6 +2853,30 @@ class ScriptRunner(RunSupportMixin):
         max_depth: int,
         on_failure: str = "",
     ) -> bool:
+        """真正做这一步。安静模式下发键鼠途中让给了用户时，等他停手后重来，这不算失败。"""
+        previous_stop, self._step_stop = self._step_stop, stop_event or self._stop_event
+        try:
+            while True:
+                try:
+                    return self._perform_step_once(step_expr, game, stop_event, depth, max_depth, on_failure)
+                except InputCancelled:
+                    return False
+                except InputInterrupted as error:
+                    if _parse_step_expression(step_expr)[0] not in _INPUT_STEP_KINDS:
+                        raise
+                    log_service.info("SCRIPT", f"🤫 {error}，这一步会重来: {step_expr}")
+        finally:
+            self._step_stop = previous_stop
+
+    def _perform_step_once(
+        self,
+        step_expr: str,
+        game: Any | None,
+        stop_event: Event | None,
+        depth: int,
+        max_depth: int,
+        on_failure: str,
+    ) -> bool:
         if depth > max_depth:
             raise RecursionError(f"脚本嵌套执行超过最大深度限制 ({max_depth})，可能存在循环引用。")
         evt = stop_event or self._stop_event
@@ -2633,7 +2893,7 @@ class ScriptRunner(RunSupportMixin):
             self._step_game = game
         controller = self._get_controller()
 
-        if kind in _INPUT_STEP_KINDS and game and sys.platform == "win32":
+        if kind in _INPUT_STEP_KINDS and game and sys.platform == "win32" and not self.quiet_active:
             process_name = getattr(game, "process_name", "")
             game_title = getattr(game, "name", "")
             input_hwnd = _find_window_by_process(process_name, game_title)
@@ -2688,7 +2948,7 @@ class ScriptRunner(RunSupportMixin):
                             self._ensure_window_on_virtual_display(hwnd, game, ensure_vdd=True)
                         except Exception as error:
                             log_service.warn("CAPTURE", f"🖥️ 自动移至虚拟屏略过: {error}")
-                    _bring_to_foreground(hwnd)
+                    self._focus_game(hwnd)
                     self._sync_capture_and_overlay(hwnd, proc_name, game)
                     log_service.info("SCRIPT", f"已定位并聚焦所属游戏窗口: [{hwnd}] (进程: {proc_name})")
                     return True
@@ -2719,7 +2979,7 @@ class ScriptRunner(RunSupportMixin):
                     hwnd = _find_window_by_process(proc_name, game_title)
                     if hwnd:
                         if foreground:
-                            _bring_to_foreground(hwnd)
+                            self._focus_game(hwnd)
                         self._sync_capture_and_overlay(hwnd, proc_name, game)
                         log_service.info("SCRIPT", f"窗口已就绪{'并置顶' if foreground else ''}: [{hwnd}] (进程: {proc_name})")
                         return True
@@ -2771,7 +3031,7 @@ class ScriptRunner(RunSupportMixin):
                 hwnd = _find_window_by_process(proc_name, game_title)
                 if hwnd:
                     log_service.info("SCRIPT", f"💡 检测到游戏「{game_title or proc_name}」已在运行中 (窗口: [{hwnd}])，自动跳过启动并聚焦窗口。")
-                    _bring_to_foreground(hwnd)
+                    self._focus_game(hwnd)
                     self._sync_capture_and_overlay(hwnd, proc_name, game)
                     return True
 
@@ -2786,7 +3046,8 @@ class ScriptRunner(RunSupportMixin):
                     cwd = game.launch_cwd
             if not executable:
                 raise ValueError("启动进程步骤未指定路径，且所属游戏档案中未配置启动项。")
-            launch_executable(executable, args=args, cwd=cwd, auto_elevate=True)
+            self.launch_quietly(game)
+            launch_executable(executable, args=args, cwd=cwd, auto_elevate=True, activate=not self.quiet_active)
             then_script_id = params.get("then_script", "").strip()
             if then_script_id:
                 # 启动的是启动器：由这个脚本去点「开始游戏」，不在这里干等游戏窗口
@@ -2809,7 +3070,7 @@ class ScriptRunner(RunSupportMixin):
                         return False
                     hwnd = _find_window_by_process(proc_name, game_title)
                     if hwnd:
-                        _bring_to_foreground(hwnd)
+                        self._focus_game(hwnd)
                         self._sync_capture_and_overlay(hwnd, proc_name, game)
                         log_service.info("SCRIPT", f"程序启动后已自动绑定窗口与捕获源: [{hwnd}]")
                         break
@@ -2827,7 +3088,7 @@ class ScriptRunner(RunSupportMixin):
             hwnd = _find_window_by_process(proc_name, game_title) if (proc_name or game_title) else None
             if hwnd:
                 log_service.info("SCRIPT", f"✅ 进程状态检测: 目标「{game_title or proc_name}」正在运行 (窗口: [{hwnd}])")
-                _bring_to_foreground(hwnd)
+                self._focus_game(hwnd)
                 self._sync_capture_and_overlay(hwnd, proc_name, game)
             else:
                 log_service.warn("SCRIPT", f"⚠️ 进程状态检测: 目标「{game_title or proc_name}」当前未在运行。")
@@ -2899,18 +3160,24 @@ class ScriptRunner(RunSupportMixin):
                 return True
             log_service.info("SCRIPT", f"按键组合: {'+'.join(tokens)} (扫描码: {scancodes})")
             if controller:
-                for sc in scancodes:
-                    controller.key_down(sc)
-                time.sleep(0.04)
-                for sc in reversed(scancodes):
-                    controller.key_up(sc)
+                with self.input_session("tap", "组合键"):
+                    for sc in scancodes:
+                        controller.key_down(sc)
+                    time.sleep(0.04)
+                    for sc in reversed(scancodes):
+                        controller.key_up(sc)
             return True
 
         elif kind == "type_text":
             text = params.get("text", "")
             log_service.info("SCRIPT", f"输入文本: \"{text}\"")
-            if controller:
-                controller.type_text(text)
+            while controller and text:
+                try:
+                    with self.input_session("tap", "输入文字"):
+                        controller.type_text(text)
+                    break
+                except InputInterrupted as error:  # 前面的字已经进了游戏，接着打剩下的
+                    text = error.rest or text
             return True
 
         elif kind == "press_scan_codes":
@@ -2918,9 +3185,10 @@ class ScriptRunner(RunSupportMixin):
             sc = _resolve_scancode(raw_code)
             if sc > 0 and controller:
                 log_service.info("SCRIPT", f"敲击按键: {raw_code} (扫描码: {sc})")
-                controller.key_down(sc)
-                time.sleep(0.03)
-                controller.key_up(sc)
+                with self.input_session("tap", "按键"):
+                    controller.key_down(sc)
+                    time.sleep(0.03)
+                    controller.key_up(sc)
             return True
 
         elif kind == "sleep":
@@ -2945,19 +3213,22 @@ class ScriptRunner(RunSupportMixin):
             else:
                 log_service.info("SCRIPT", f"点击坐标: ({sx}, {sy}) 键: {btn}")
             if controller:
-                controller.move_to(sx, sy)
-                time.sleep(0.06)
-                controller.mouse_down(btn)
-                time.sleep(0.08)
-                controller.mouse_up(btn)
+                with self.input_session("tap", "点击") as session:
+                    if session.waited > _STALE_SCREEN_SECONDS:
+                        sx, sy = self._resolve_screen_point(x, y, game)  # 窗口可能挪过
+                    controller.move_to(sx, sy)
+                    time.sleep(0.06)
+                    controller.mouse_down(btn)
+                    time.sleep(0.08)
+                    controller.mouse_up(btn)
             return True
 
         elif kind == "input_move":
             x = int(params.get("x", "0"))
             y = int(params.get("y", "0"))
-            sx, sy = self._resolve_screen_point(x, y, game)
             if controller:
-                controller.move_to(sx, sy)
+                with self.input_session("tap", "移动鼠标"):
+                    controller.move_to(*self._resolve_screen_point(x, y, game))
             return True
 
         elif kind == "input_move_rel":
@@ -2969,7 +3240,13 @@ class ScriptRunner(RunSupportMixin):
                 move_rel = getattr(controller, "move_relative", None)
                 if not callable(move_rel):
                     raise NotImplementedError("当前输入控制器不支持相对鼠标位移 move_relative")
-                move_rel(dx, dy, steps=steps, interval_seconds=interval)
+                while True:
+                    try:
+                        with self.input_session("tap", "转动视角"):
+                            move_rel(dx, dy, steps=steps, interval_seconds=interval)
+                        break
+                    except InputInterrupted as error:  # 已经转过的不重复转
+                        dx, dy, steps = error.rest or (dx, dy, steps)
             return True
 
         elif kind == "hold_key":
@@ -2979,6 +3256,8 @@ class ScriptRunner(RunSupportMixin):
             if sc <= 0:
                 raise ValueError(f"hold_key 无法识别按键名: {raw_code}")
             log_service.info("SCRIPT", f"长按按键: {raw_code} ({secs:.2f} 秒)")
+            if controller and self.quiet_active:
+                return self._hold_key_quietly(sc, secs, controller, evt)
             if controller:
                 self._track_key_down(sc, controller)
                 try:
@@ -3009,7 +3288,8 @@ class ScriptRunner(RunSupportMixin):
             dx = int(params.get("dx", "0"))
             dy = int(params.get("dy", "0"))
             if controller:
-                controller.scroll(dx, dy)
+                with self.input_session("tap", "滚轮"):
+                    controller.scroll(dx, dy)
             return True
 
         elif kind == "input_key_down":
@@ -3363,15 +3643,18 @@ class ScriptRunner(RunSupportMixin):
                 step_executor=_exec_atomic,
                 control_check=_control_check,
                 ocr_lang=getattr(game, "ocr_lang", "") if game else "",
+                clock=self._active_clock,
             )
             log_service.info("SCRIPT", f"⚔️ 启动战斗轴档案「{profile.name}」(adapter={adapter_override or profile.adapter})")
             try:
-                engine.run(
-                    profile,
-                    adapter_override=adapter_override,
-                    timeout_seconds=timeout_override,
-                    tempo_override=tempo_override,
-                )
+                # 战斗轴讲究节奏，整场都拿着焦点；用户动了键鼠仍会让出，停手后从下一个动作接着打
+                with self.input_session("burst", "战斗"):
+                    engine.run(
+                        profile,
+                        adapter_override=adapter_override,
+                        timeout_seconds=timeout_override,
+                        tempo_override=tempo_override,
+                    )
                 return True
             except _CombatAborted:
                 return False
@@ -3613,6 +3896,7 @@ class ScriptRunner(RunSupportMixin):
         game: Any | None = None,
         *,
         snap_back: bool | None = None,
+        quiet: bool | None = None,
     ) -> bool:
         resolved_game = _resolve_game_for_script(ScriptProfile("", "", ""), game, self._profile_registry) if game is None else game
         evt = Event()
@@ -3620,12 +3904,17 @@ class ScriptRunner(RunSupportMixin):
         kind, _ = _parse_step_expression(step_expr)
         work_hwnd: int | None = None
         work_pos: tuple[int, int] | None = None
+        own_quiet = self._quiet_mode is not None and not self._current_status.is_running
+        if own_quiet:
+            self._quiet_mode.begin(quiet)
+            self._quiet_wait_limit = _SINGLE_STEP_WAIT_SECONDS
+        use_snap_back = use_snap_back and not self.quiet_active
         if use_snap_back and kind in _INPUT_STEP_KINDS:
             work_hwnd, work_pos = self._capture_work_focus(resolved_game)
-        # 单步试跑没有「这次的值」，用同一个游戏的脚本声明的默认值
-        self._run_params = self._start_params([s.id for s in self._same_game_scripts(resolved_game)] if "{" in step_expr else [], None)
-        log_service.info("SCRIPT", f"🛠️ 运行本步动作: {step_expr}")
         try:
+            # 单步试跑没有「这次的值」，用同一个游戏的脚本声明的默认值
+            self._run_params = self._start_params([s.id for s in self._same_game_scripts(resolved_game)] if "{" in step_expr else [], None)
+            log_service.info("SCRIPT", f"🛠️ 运行本步动作: {step_expr}")
             return self.execute_step(step_expr, game=resolved_game, stop_event=evt, depth=0)
         except Exception as e:
             err_text = str(e)
@@ -3636,6 +3925,9 @@ class ScriptRunner(RunSupportMixin):
             log_service.error("SCRIPT", f"单步运行失败: {err_text}", detail)
             raise e
         finally:
+            if own_quiet:
+                self._quiet_wait_limit = None
+                self._end_quiet()
             if use_snap_back and kind in _INPUT_STEP_KINDS:
                 self._restore_work_focus(work_hwnd, work_pos)
 
@@ -3711,6 +4003,8 @@ class ScriptRunner(RunSupportMixin):
         work_hwnd: int | None = None
         work_pos: tuple[int, int] | None = None
         return_focus = False
+        quiet_problem = self._begin_quiet(self._quiet_choice()) if parent_task is None else ""
+        use_snap_back = use_snap_back and not self.quiet_active
         if parent_task is None:
             evt.clear()
             self._pause_event.set()
@@ -3736,6 +4030,11 @@ class ScriptRunner(RunSupportMixin):
                 )
 
         self._track_script(script)
+        if quiet_problem:
+            self._refuse_start(quiet_problem)
+            self._record_outcome(script, "failed", reason=quiet_problem)
+            return False
+
         skipped: tuple[int, str, str] | None = None
         log_service.info("SCRIPT", f"====== 开始执行脚本「{script.name}」{game_desc}({len(script.steps)} 个动作) ======")
         if resolved_game is not None and getattr(resolved_game, "window_size", "") and sys.platform == "win32":
@@ -3864,6 +4163,8 @@ class ScriptRunner(RunSupportMixin):
                 self._overlay.write(f"{'已跳过' if skipped else '已完成'}: {script.name}")
             return True
         finally:
+            if parent_task is None:
+                self._end_quiet()
             if use_snap_back and parent_task is None:
                 self._restore_work_focus(work_hwnd, work_pos)
             if return_focus:
@@ -3933,6 +4234,8 @@ class ScriptRunner(RunSupportMixin):
         evt.clear()
         self._pause_event.set()
         use_snap_back = self._snap_back if snap_back is None else bool(snap_back)
+        quiet_problem = self._begin_quiet(self._quiet_choice())
+        use_snap_back = use_snap_back and not self.quiet_active
         items = list(task.scripts)
         ids = [str(item.get("script_id")) if isinstance(item, dict) else str(item) for item in items]
         start = ids.index(from_script) if from_script in ids else 0
@@ -3955,6 +4258,10 @@ class ScriptRunner(RunSupportMixin):
                 run_id=self.current_run_id(),
                 assist_enabled=bool(self._active_run and self._active_run.options.assist),
             )
+
+        if quiet_problem:
+            self._refuse_start(quiet_problem)
+            return False
 
         log_service.info("TASK", f"====== 开始执行任务流水线「{task.name}」({len(items) - start} 个步骤{'，从中断处接着跑' if from_script else ''}) ======")
         if self._overlay:
@@ -4060,6 +4367,7 @@ class ScriptRunner(RunSupportMixin):
                 self._overlay.write(f"任务完成: {task.name}")
             return True
         finally:
+            self._end_quiet()
             if use_snap_back:
                 self._restore_work_focus(work_hwnd, work_pos)
             if return_focus:
