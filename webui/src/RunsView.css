@@ -229,3 +229,6 @@
 .runs-list > button > :nth-child(even) {
   justify-self: end;
 }
+.run-assists .bad {
+  color: #b3261e;
+}

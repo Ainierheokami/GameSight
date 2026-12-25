@@ -28,12 +28,13 @@ test("时间按今天、昨天、日期分别写", () => {
   assert.equal(timeText(null, now), "时间未知");
 });
 
-test("旧的运行中记录不会冒充正在跑的那一次", () => {
-  const run = { outcome: "running", target_id: "daily", started_at: 1000 };
-  assert.equal(isLiveRun(run, { is_running: true, target_id: "daily", started_at: 1003 }), true);
-  assert.equal(isLiveRun(run, { is_running: true, target_id: "daily", started_at: 9000 }), false);
-  assert.equal(isLiveRun(run, { is_running: false, target_id: "daily", started_at: 1003 }), false);
-  assert.equal(outcomeOf(run, false).text, "没有结束记录");
+test("步骤进度只对应本服务正在跑的那一次", () => {
+  const run = { outcome: "running", run_id: "daily-2" };
+  assert.equal(isLiveRun(run, { is_running: true, run_id: "daily-2" }), true);
+  assert.equal(isLiveRun(run, { is_running: true, run_id: "daily-1" }), false);
+  assert.equal(isLiveRun(run, { is_running: true }), false);
+  assert.equal(isLiveRun(run, { is_running: false, run_id: "daily-2" }), false);
+  assert.equal(outcomeOf(run).text, "运行中");
 });
 
 test("合并分页去重并按时间倒序，指标按组归类", () => {
@@ -45,5 +46,7 @@ test("合并分页去重并按时间倒序，指标按组归类", () => {
 
 test("求助的处理结果写明是谁", () => {
   assert.match(resolutionText({ by: "agent", resolution: "retry" }), /^助手/);
-  assert.match(resolutionText({ by: "timeout", resolution: "abort" }), /超时/);
+  assert.match(resolutionText({ by: "timeout", resolution: "timeout" }), /超时/);
+  assert.match(resolutionText({ by: "timeout", resolution: "interrupted" }), /中途退出/);
+  assert.match(resolutionText({ by: "user", resolution: "stopped" }), /被停止/);
 });

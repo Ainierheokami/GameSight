@@ -4,6 +4,7 @@ import { isAbort, loadFailure, request, type Loaded } from "./http";
 import {
   NOT_READ,
   SCRIPT_STATUS,
+  assistCountText,
   durationText,
   groupMetrics,
   isLiveRun,
@@ -57,11 +58,13 @@ function Progress({ status }: { status: ExecutionStatus }) {
 function Detail({ report, status, onOpenScript }: { report: RunReport; status: ExecutionStatus; onOpenScript: (id: string) => void }) {
   const live = isLiveRun(report, status);
   // 还没跑完的数据不是「没读到」
-  const pending = (text: string) => (live && text === NOT_READ ? "跑完后显示" : text);
-  const outcome = outcomeOf(report, live);
+  const running = report.outcome === "running";
+  const pending = (text: string) => (running && text === NOT_READ ? "还没有" : text);
+  const outcome = outcomeOf(report);
   const stamina = report.stamina;
   const staminaName = stamina?.name || "体力";
-  const metrics = groupMetrics(report.metrics);
+  // 体力消耗上面已经单独列了
+  const metrics = groupMetrics(report.metrics?.filter((metric) => metric.key !== "stamina_spent" || stamina?.spent == null));
   const scripts = report.scripts ?? [];
   const assists = report.assists ?? [];
   const issues = report.issues ?? [];
@@ -78,12 +81,12 @@ function Detail({ report, status, onOpenScript }: { report: RunReport; status: E
       </p>
       {live && <Progress status={status} />}
       {!live && report.summary && <p className="run-summary">{report.summary}</p>}
-      {report.outcome_reason && report.outcome_reason !== report.summary && <p className="run-reason">{report.outcome_reason}</p>}
+      {report.outcome_reason && !report.summary?.includes(report.outcome_reason) && <p className="run-reason">{report.outcome_reason}</p>}
 
       <dl className="run-facts">
         <div>
           <dt>用时</dt>
-          <dd>{pending(live ? NOT_READ : durationText(report.duration_seconds))}</dd>
+          <dd>{durationText(report.duration_seconds)}</dd>
         </div>
         <div>
           <dt>消耗{staminaName}</dt>
@@ -100,6 +103,12 @@ function Detail({ report, status, onOpenScript }: { report: RunReport; status: E
           <dt>等人处理</dt>
           <dd>{report.waits?.assist_seconds === 0 ? "没有等" : pending(durationText(report.waits?.assist_seconds))}</dd>
         </div>
+        {!!report.waits?.paused_seconds && (
+          <div>
+            <dt>手动暂停</dt>
+            <dd>{durationText(report.waits.paused_seconds)}</dd>
+          </div>
+        )}
       </dl>
 
       <h3>问题</h3>
@@ -129,7 +138,7 @@ function Detail({ report, status, onOpenScript }: { report: RunReport; status: E
           </div>
         ))
       ) : (
-        <p className="run-none">{pending(live ? NOT_READ : "脚本没有记录数据")}</p>
+        <p className="run-none">{running ? "还没有" : "脚本没有记录数据"}</p>
       )}
 
       <h3>各脚本用时</h3>
@@ -158,7 +167,7 @@ function Detail({ report, status, onOpenScript }: { report: RunReport; status: E
           </tbody>
         </table>
       ) : (
-        <p className="run-none">{live ? "第一个脚本跑完后显示" : NOT_READ}</p>
+        <p className="run-none">{running ? "第一个脚本跑完后显示" : "没有跑完的脚本"}</p>
       )}
 
       {!!assists.length && (
@@ -175,13 +184,15 @@ function Detail({ report, status, onOpenScript }: { report: RunReport; status: E
                       <li key={index}>
                         {ACTION_NAMES[action.kind] ?? action.kind} {action.detail}
                         {action.note ? `（${action.note}）` : ""}
+                        {action.result && action.result !== "ok" && <span className="bad">，没做成：{action.result}</span>}
                       </li>
                     ))}
                   </ul>
                 )}
                 <p>
-                  {assist.closed_at || assist.resolution || assist.by ? resolutionText(assist) : "还在等处理"}
+                  {assist.closed_at || assist.resolution ? resolutionText(assist) : "还在等处理"}
                   {assist.opened_at && assist.closed_at ? `，用了 ${durationText(assist.closed_at - assist.opened_at)}` : ""}
+                  {assist.note ? `。备注：${assist.note}` : ""}
                 </p>
               </li>
             ))}
@@ -365,7 +376,7 @@ export default function RunsView({
         <div className="runs-layout">
           <section className="runs-list" aria-label="运行记录列表">
             {current.runs.map((run) => {
-              const outcome = outcomeOf(run, isLiveRun(run, execStatus));
+              const outcome = outcomeOf(run);
               return (
                 <button
                   type="button"
@@ -375,7 +386,7 @@ export default function RunsView({
                 >
                   <b>{run.target_name}</b>
                   <span className={`run-dot ${outcome.tone}`}>{outcome.text}</span>
-                  <small>{gameId || !run.game_name ? "" : `${run.game_name} · `}{timeText(run.started_at)}</small>
+                  <small>{gameId || !run.game_name ? "" : `${run.game_name} · `}{[timeText(run.started_at), assistCountText(run)].filter(Boolean).join(" · ")}</small>
                   <small>{run.outcome === "running" ? "" : durationText(run.duration_seconds)}</small>
                 </button>
               );

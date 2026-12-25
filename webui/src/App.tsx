@@ -20,7 +20,7 @@ import { QuietSettingsCard, QuietWaiting } from "./Quiet";
 import { AssetUsage, ScreenRules, ScriptList, ScriptRelations, TaskList } from "./Relations";
 import RunDialog, { type RunOptions, type RunRequest } from "./RunDialog";
 import RunsView, { type RunsFocus } from "./RunsView";
-import { sendJson } from "./http";
+import { HttpError, sendJson } from "./http";
 import { SCRIPT_GROUPS, buildLinks, scriptGroup, type ScreenRule } from "./relations";
 import type { QuietStatus } from "./quiet";
 import { useScreens } from "./useScreens";
@@ -1081,6 +1081,7 @@ export interface ExecutionStatus {
   error_screenshot?: string | null;
   snap_back?: boolean;
   virtual_display?: boolean;
+  run_id?: string;
   /** 旧后端没有这两项，undefined 就是不支持 */
   assist?: AssistStatus | null;
   quiet?: QuietStatus | null;
@@ -1706,7 +1707,7 @@ export default function App() {
         }
       );
       if (res?.stamina) patchStaminaLocal(res.stamina);
-      showToast("已触发智能清体力任务", "success", res.summary);
+      showToast(res.ok ? "开始清体力" : "没有开始清体力", res.ok ? "success" : "warn", res.summary);
     } catch (err: any) {
       showToast("触发清体力失败", "error", err?.message);
     } finally {
@@ -3057,7 +3058,7 @@ export default function App() {
         const res = await api<{ status: ExecutionStatus; pending_prompts?: AgentPrompt[] }>("/api/execution/status");
         if (!active) return;
         const s = res.status;
-        const eSig = `${s.is_running}|${s.is_paused}|${s.status}|${s.target_id}|${s.current_step_index}|${s.current_step_expr}|${s.current_step_hint || ""}|${s.error_message || ""}|${s.captured_hwnd || ""}|${s.virtual_display}|${JSON.stringify(s.assist)}|${s.quiet ? `${s.quiet.enabled}:${s.quiet.waiting}:${s.quiet.reason}:${Math.floor(s.quiet.waited_seconds ?? 0)}` : s.quiet}`;
+        const eSig = `${s.is_running}|${s.is_paused}|${s.status}|${s.target_id}|${s.current_step_index}|${s.current_step_expr}|${s.current_step_hint || ""}|${s.error_message || ""}|${s.captured_hwnd || ""}|${s.virtual_display}|${s.run_id}|${JSON.stringify(s.assist)}|${s.quiet ? `${s.quiet.enabled}:${s.quiet.waiting}:${s.quiet.reason}:${Math.floor(s.quiet.waited_seconds ?? 0)}` : s.quiet}`;
         if (eSig !== execSigRef.current) {
           execSigRef.current = eSig;
           setExecStatus(s);
@@ -3892,8 +3893,9 @@ export default function App() {
       setNote(`${label}「${res.name}」已开始执行，进度看日志。`);
       showToast(`${label}「${res.name}」开始运行`, "success");
     } catch (err: any) {
+      const busy = err instanceof HttpError && err.status === 409;
       setNote(`启动${label}「${name}」失败: ${err?.message || "请检查服务状态"}`);
-      showToast(`启动${label}失败`, "error", err?.message);
+      showToast(busy ? `「${name}」没有启动` : `启动${label}失败`, busy ? "warn" : "error", err?.message);
     }
   };
 
@@ -6812,6 +6814,7 @@ export default function App() {
                                           <option value="skip_script">⏭️ 跳过本脚本 (提前结束本脚本，继续后续脚本)</option>
                                           <option value="abort">🛑 中断任务并报错</option>
                                           <option value="ask_agent">🙋 先求助 (停在原地等人处理，超时后中断)</option>
+                                          <option value="ask_agent|skip_script">🙋 先求助 (没人处理就跳过本脚本)</option>
                                         </>
                                       ) : (
                                         <>
@@ -6819,6 +6822,7 @@ export default function App() {
                                           <option value="skip">⏭️ 跳过此动作 (继续执行下一步)</option>
                                           <option value="skip_script">⏩ 跳过本脚本 (提前结束本脚本，继续后续脚本)</option>
                                           <option value="ask_agent">🙋 先求助 (停在原地等人处理，超时后中断)</option>
+                                          <option value="ask_agent|skip_script">🙋 先求助 (没人处理就跳过本脚本)</option>
                                         </>
                                       )}
                                     </select>

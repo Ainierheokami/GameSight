@@ -24,6 +24,8 @@ export type RunSummary = {
   metrics?: RunMetric[] | null;
   stamina?: RunStamina | null;
   summary?: string | null;
+  script_count?: number;
+  assist_count?: number;
 };
 export type RunScript = {
   script_id: string;
@@ -39,12 +41,14 @@ export type RunAssist = {
   opened_at?: number | null;
   closed_at?: number | null;
   resolution?: string | null;
-  by?: "agent" | "user" | "timeout" | null;
-  actions?: { kind: string; detail?: string | null; at?: number | null; note?: string | null }[] | null;
+  by?: string | null;
+  note?: string | null;
+  /** result 是 ok 或没做成的原因 */
+  actions?: { kind: string; detail?: string | null; at?: number | null; note?: string | null; result?: string | null }[] | null;
 };
 export type RunReport = RunSummary & {
   scripts?: RunScript[] | null;
-  waits?: { user_seconds?: number | null; assist_seconds?: number | null } | null;
+  waits?: { user_seconds?: number | null; assist_seconds?: number | null; paused_seconds?: number | null } | null;
   assists?: RunAssist[] | null;
   issues?: { level: string; message: string }[] | null;
 };
@@ -113,16 +117,13 @@ const OUTCOMES: Record<RunOutcome, { text: string; tone: Tone }> = {
   failed: { text: "失败", tone: "bad" },
   cancelled: { text: "已中止", tone: "idle" },
 };
-/** 报告停在「运行中」、但现在什么都没在跑：多半是中途退出了，不能一直显示运行中。 */
-export const outcomeOf = (run: Pick<RunSummary, "outcome">, active: boolean): { text: string; tone: Tone } =>
-  run.outcome === "running" && !active ? { text: "没有结束记录", tone: "idle" } : OUTCOMES[run.outcome] ?? { text: "结果未知", tone: "idle" };
+/** 中途退出的运行由后端补记为失败，所以「运行中」就是真的还在跑（可能在另一个进程里）。 */
+export const outcomeOf = (run: Pick<RunSummary, "outcome">): { text: string; tone: Tone } =>
+  OUTCOMES[run.outcome] ?? { text: "结果未知", tone: "idle" };
 
-/** 同一个任务以前可能也停在「运行中」，所以还要对开始时间。 */
-export const isLiveRun = (
-  run: Pick<RunSummary, "outcome" | "target_id" | "started_at">,
-  status: { is_running: boolean; target_id: string; started_at: number }
-): boolean =>
-  run.outcome === "running" && status.is_running && status.target_id === run.target_id && Math.abs(run.started_at - status.started_at) < 120;
+/** 是不是本服务正在跑的那一次；是才有步骤进度可看。 */
+export const isLiveRun = (run: Pick<RunSummary, "outcome" | "run_id">, status: { is_running: boolean; run_id?: string }): boolean =>
+  run.outcome === "running" && status.is_running && status.run_id === run.run_id;
 
 export const SCRIPT_STATUS: Record<RunScript["status"], { text: string; tone: Tone }> = {
   succeeded: { text: "完成", tone: "good" },
@@ -143,17 +144,22 @@ export const RESOLUTIONS = [
 export type Resolution = (typeof RESOLUTIONS)[number]["id"];
 
 export const resolutionText = (assist: Pick<RunAssist, "by" | "resolution">): string => {
-  const who = { agent: "助手", user: "你", timeout: "" }[assist.by ?? "timeout"] ?? "";
+  const who = assist.by === "agent" ? "助手" : assist.by === "user" ? "你" : "";
   const done: Record<string, string> = {
     retry: "重试了这一步",
     continue: "处理好后走了下一步",
     skip_script: "跳过了这个脚本",
     abort: "中止了运行",
   };
-  if (assist.by === "timeout") return "没人处理，超时后按原来的失败设置继续";
+  if (assist.resolution === "interrupted") return "GameSight 中途退出，没有处理完";
+  if (assist.resolution === "stopped") return "运行被停止，没有处理";
+  if (assist.by === "timeout" || assist.resolution === "timeout") return "没人处理，超时后按原来的失败设置继续";
   if (!assist.resolution) return "没有处理结果";
   return `${who}${done[assist.resolution] ?? assist.resolution}`;
 };
+
+/** 列表里的一行补充：中途跳过、求助这些只看结果看不出来。 */
+export const assistCountText = (run: RunSummary): string => (run.assist_count ? `求助 ${run.assist_count} 次` : "");
 
 /** 汇总一句话；有些数据没有就不提，不补 0。 */
 export const statsText = (stats: RunStats): string[] => {

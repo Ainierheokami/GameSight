@@ -14,6 +14,8 @@ export type AssistStatus = {
   expires_at?: number | null;
   actions_left?: number | null;
   screenshot_url?: string | null;
+  /** 停在付费、抽卡这类画面时是画面名，助手不能在这里操作 */
+  forbidden?: string | null;
 };
 
 const failureText = (error: unknown): string => {
@@ -105,7 +107,9 @@ export default function AssistCard({
               <p className="assist-tip">
                 {expired
                   ? "等待时间到了，脚本会按原来的失败设置继续。"
-                  : "可以到游戏里手动处理，再选怎么继续。助手也可能正在处理。"}{" "}
+                  : assist.forbidden
+                    ? `停在「${assist.forbidden}」，助手不能在这里操作，要你自己看一下。`
+                    : "可以到游戏里手动处理，再选怎么继续。助手也可能正在处理。"}{" "}
                 <button type="button" className="link" onClick={onWatch}>看实时画面</button>
               </p>
               <input

@@ -2,7 +2,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import type { ExecutionStatus, GameProcessEntry } from "./App";
 import { isAbort, loadFailure, request, type Loaded } from "./http";
 import { commonRunnables, scriptGroup, type LinkedGame, type LinkedScript, type LinkedTask, type Links } from "./relations";
-import { NOT_READ, durationText, isLiveRun, numberText, outcomeOf, statsText, timeText, type RunStats, type RunSummary } from "./runs";
+import { NOT_READ, durationText, numberText, outcomeOf, statsText, timeText, type RunStats, type RunSummary } from "./runs";
 import "./Overview.css";
 
 type OverviewGame = LinkedGame & { launch_path?: string };
@@ -220,7 +220,7 @@ export default function Overview({
           const counts = new Map(stats.state === "ready" ? stats.data.by_target?.map((item) => [item.target_id, item.runs]) : []);
           const common = commonRunnables(game.id, tasks, scripts, links, counts);
           const run = latest.state === "ready" ? latest.data : null;
-          const outcome = run && outcomeOf(run, isLiveRun(run, execStatus));
+          const outcome = run && outcomeOf(run);
           const busy = busyGameId === game.id;
           return (
             <article className="game-card" key={game.id} aria-label={game.name}>
@@ -315,8 +315,8 @@ export default function Overview({
                 (stats.data.runs ? (
                   <p className="game-card-week">
                     {statsText(stats.data).join("，")}。共用时 {durationText(stats.data.total_seconds)}，
-                    {stats.data.stamina_spent == null
-                      ? `没读到${own?.stamina_name || "体力"}消耗`
+                    {!stats.data.stamina_spent
+                      ? `没有记录到${own?.stamina_name || "体力"}消耗`
                       : `消耗${own?.stamina_name || "体力"} ${numberText(stats.data.stamina_spent)}`}
                     。
                     <button type="button" className="link" onClick={() => onOpenRuns(game.id)}>看全部记录</button>
