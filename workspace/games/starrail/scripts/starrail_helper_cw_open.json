@@ -3,9 +3,10 @@
   "id": "starrail_helper_cw_open",
   "game_id": "starrail",
   "name": "助手-打开货币战争",
-  "description": "指南第 3 个图标页签「旷宇纷争」里选货币战争，点「前往参与」；不要单独运行，由「进入货币战争」调用",
+  "description": "先确认进了大世界，再在指南第 3 个图标页签「旷宇纷争」里选货币战争，点「前往参与」；不要单独运行，由「进入货币战争」调用",
   "enabled": true,
   "steps": [
+    "run_script(script_id=\"2\")",
     "if_not_text(text=\"星际和平指南\", then_script=\"starrail_helper_open_menu\")",
     "if_not_text(text=\"旷宇纷争\", region=\"0 0 0.25 0.12\", then_script=\"starrail_helper_cw_tab\")",
     "find_text(text=\"旷宇纷争\", region=\"0 0 0.25 0.12\", action=\"none\", timeout_seconds=5, on_failure=\"abort\")",

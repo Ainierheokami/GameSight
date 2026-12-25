@@ -9,6 +9,7 @@ from __future__ import annotations
 from collections import Counter
 from collections.abc import Iterable
 from dataclasses import dataclass, field
+from typing import Any
 
 from gamesight.autochess.models import BACK, BOTH, FRONT, Action, GameState, Slot, Unit, UnitInfo, merge_units
 from gamesight.autochess.profile import ChessProfile
@@ -27,6 +28,28 @@ class Lineup:
         return self.front + self.back
 
 
+@dataclass(frozen=True, slots=True)
+class Target:
+    """一套要凑的阵容，来自游戏里的攻略。"""
+
+    title: str
+    areas: dict[str, str]
+    stars: dict[str, int]
+    carries: frozenset[str]
+    roll_level: int = 0
+
+
+def _parse_target(item: dict[str, Any]) -> Target:
+    units = item["units"]
+    return Target(
+        str(item["title"]),
+        {unit["name"]: str(unit.get("area", "")) for unit in units},
+        {unit["name"]: int(unit.get("star", 2)) for unit in units},
+        frozenset(unit["name"] for unit in units if unit.get("carry")),
+        int(item.get("roll_level", 0)),
+    )
+
+
 @dataclass(slots=True)
 class _Phase:
     actions: int = 0
@@ -40,11 +63,36 @@ class Planner:
         self.profile = profile
         self.settings = profile.strategy
         self._phase = _Phase()
+        self.targets = [_parse_target(item) for item in self.settings.get("lineups", [])]
+        self.target: Target | None = None
+        # 游戏里应用了哪套攻略就一直凑哪套
+        self.followed: Target | None = None
 
     # ---- 每个备战阶段 ----
 
     def begin_phase(self) -> None:
         self._phase = _Phase()
+        self.target = self.followed
+
+    def follow(self, title: str) -> Target | None:
+        """改凑某一套攻略；没有这套的数据时返回 None。"""
+
+        found = next((target for target in self.targets if target.title == title), None)
+        if found is not None:
+            self.target = self.followed = found
+        return found
+
+    def closest(self, state: GameState, titles: Iterable[str] | None = None) -> Target | None:
+        """手上的角色最接近哪一套；一样接近时取排在前面的。"""
+
+        allowed = None if titles is None else set(titles)
+        options = [target for target in self.targets if allowed is None or target.title in allowed]
+        units = state.units()
+
+        def held(target: Target) -> float:
+            return sum(unit.info.cost * unit.star for unit in units if unit.name in target.areas)
+
+        return max(options, key=held, default=None)
 
     def block(self, action: Action) -> None:
         """这个动作做了没有效果；这个备战阶段里不再试它。"""
@@ -52,6 +100,8 @@ class Planner:
         self._phase.blocked[action.key()] += 1
 
     def decide(self, state: GameState) -> Action:
+        if self.target is None:  # 一个阶段里不换目标，否则站位和买卖会反复
+            self.target = self.closest(state)
         action = self._choose(state)
         self._phase.actions += 1
         if action.kind == "refresh":
@@ -77,6 +127,10 @@ class Planner:
         value = float(table["cost"].get(str(info.cost), info.cost)) * float(table["star"][str(min(4, unit.star))])
         if info.trial:
             value *= float(table["trial"])
+        if self.target is not None and unit.name in self.target.areas:
+            value *= float(table["in_lineup"])
+            if unit.name in self.target.carries:
+                value *= float(table["carry"])
         return value * (1 + float(table["item"]) * unit.items)
 
     def bond_score(self, units: Iterable[Unit]) -> float:
@@ -99,6 +153,13 @@ class Planner:
             total += bond.weight * per_member * tier
         return total
 
+    def _position(self, unit: Unit) -> str:
+        """该站哪里：两边都能站的按攻略来。"""
+
+        if unit.info.position in {BOTH, ""} and self.target is not None:
+            return self.target.areas.get(unit.name) or unit.info.position
+        return unit.info.position
+
     def _place(self, chosen: list[tuple[Slot, Unit]], front_size: int, back_size: int) -> Lineup:
         """把选好的人分到前后台，并给整套阵容打分。"""
 
@@ -108,7 +169,7 @@ class Planner:
         flexible: list[tuple[Slot, Unit]] = []
         ranked = sorted(chosen, key=lambda item: (-self.power(item[1]), item[1].name))
         for item in ranked:
-            position = item[1].info.position
+            position = self._position(item[1])
             if position == FRONT and len(front) < front_size:
                 front.append(item)
             elif position == BACK and len(back) < back_size:
@@ -258,7 +319,8 @@ class Planner:
             return Action("refresh", reason="有免费刷新")
         cost, urgent = self.profile.refresh_cost, self.in_danger(state) or self.is_final(state)
         spendable = state.gold - self.reserve(state)
-        if not urgent and state.level < int(self.settings["refresh_from_level"]):
+        roll_level = min(self.target.roll_level if self.target else 9, 7) or int(self.settings["refresh_from_level"])
+        if not urgent and state.level < roll_level:
             return None
         # 刷出来还得买得起
         if spendable < cost + int(self.settings["refresh_spare_gold"]):
@@ -332,5 +394,8 @@ class Planner:
         if not ready:
             return None
         # 集中给一个主力，比平摊有用
-        slot, unit = max(ready, key=lambda item: (item[1].items > 0, self.power(item[1]), -item[0].index))
+        carries = self.target.carries if self.target is not None else frozenset()
+        slot, unit = max(
+            ready, key=lambda item: (item[1].name in carries, item[1].items > 0, self.power(item[1]), -item[0].index)
+        )
         return Action("equip", index=0, target=slot, reason=f"装备给 {unit.name}")

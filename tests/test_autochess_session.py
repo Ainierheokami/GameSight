@@ -20,6 +20,7 @@ from gamesight.autochess.session import ChessSession, ChessStuck, LookAgain, Opt
 from gamesight.autochess.simulator import ASSUMED, Simulation
 from gamesight.autochess.step import RunnerDevice, execute_auto_chess
 from gamesight.core.contracts import Rect
+from gamesight.core.script_runner import ScriptRunner
 from gamesight.input.quiet import InputInterrupted, InputWaitTimeout
 from gamesight.vision.ocr import TextLine
 from gamesight.vision.screens import parse_rules
@@ -30,13 +31,24 @@ WIDTH, HEIGHT = 1600, 900
 
 def _profile(calibrated: bool = True):
     profile = load_profile(FOLDER)
-    if calibrated:
-        for item in calibrate.entries(profile.ui).values():
-            item["calibrated"] = True
+    for item in calibrate.entries(profile.ui).values():
+        item["calibrated"] = calibrated
     # 假画面里没有这两样
     profile.ui["regions"]["orbs"]["calibrated"] = False
     profile.ui["regions"]["free_refresh"]["calibrated"] = False
     return profile
+
+
+def _uncalibrated_copy(folder: Path) -> Path:
+    shutil.copytree(FOLDER, folder)
+    (folder / "ui.json").write_text(calibrate.dump_ui(_profile(calibrated=False).ui), encoding="utf-8")
+    return folder
+
+
+class PlainPerception(Perception):
+    """替身 OCR 按整帧坐标给文字，不看像素，所以不放大小块。"""
+
+    _read_tight = Perception.read_lines
 
 
 class FakeGame:
@@ -62,9 +74,9 @@ class FakeGame:
         self.forbidden_name = ""
         self.points, self.unfinished = "0/18000", ""
         self.mode, self.overclock_locked = "标准", False
-        self.level = 40
+        self.level, self.applied = 40, ""
         self.sim.state.plane, self.sim.state.node = 1, 1
-        self.see = Perception(profile, reader=self)
+        self.see = PlainPerception(profile, reader=self)
 
     # 替身 OCR：返回这一帧里落在区域内的文字
     def read(self, frame, *, region: Rect | None = None, lang: str = ""):
@@ -106,6 +118,13 @@ class FakeGame:
         elif self.screen == "result":
             self._write("对局胜利", "0.40 0.20 0.20 0.10")
             self._write("返回", "0.60 0.85 0.10 0.06")
+        elif self.screen == "guide":
+            self._write("攻略", "0.05 0.06 0.05 0.03")
+            self._write("热门攻略", "0.36 0.10 0.08 0.03")
+            for index, title in enumerate(("【没见过的】", "【7追击2小小巨人】K！O！", "【1巡海游侠6击破】流萤")):
+                y = 0.24 + 0.21 * index
+                self._write(title, f"0.10 {y} 0.20 0.02")
+                self._write("应用中" if title == self.applied else "应用攻略", f"0.90 {y + 0.11} 0.06 0.02")
         elif self.screen == "lobby":
             self._write("开始「货币战争」", buttons["begin"]["region"])
             self._write("数据银行", "0.75 0.50 0.08 0.06")
@@ -224,6 +243,14 @@ class FakeGame:
             if "出售" in hit:
                 self.sim.apply(Action("sell", source=self.detail))
             self.detail = None
+        elif self.screen == "guide":
+            if hit == "应用攻略":
+                self.applied = "【7追击2小小巨人】K！O！" if y < HEIGHT * 0.65 else "【1巡海游侠6击破】流萤"
+                assert y > HEIGHT * 0.45
+            else:
+                self.screen = "prep"
+        elif self.screen == "prep" and y < HEIGHT * 0.1:
+            self.screen = "guide"
         elif hit == "商店":
             self.screen = "shop"
         elif hit == "收起":
@@ -328,6 +355,13 @@ def test_plays_a_whole_game_through_the_screen() -> None:
     assert (summary.games, summary.wins) == (1, 1)
     assert summary.fights == game.step
     assert game.metrics["chess_games"] == 1 and game.metrics["chess_reached"] == f"3-{ASSUMED['nodes'][3]}"
+
+
+def test_applies_a_known_guide_from_the_game_and_follows_it() -> None:
+    game = FakeGame(_profile(), nodes=2)
+    session = _session(game)
+    session.run()
+    assert game.applied and session.planner.followed.title in game.applied
 
 
 def test_picks_up_in_the_middle_of_a_game() -> None:
@@ -531,7 +565,7 @@ class FakeRunner:
         self.timeout = False
 
     @contextmanager
-    def input_session(self, kind="tap", reason="", *, stop_event=None):
+    def input_session(self, kind="tap", reason="", **_options):
         if self.timeout:
             raise InputWaitTimeout("用户一直在用电脑")
         self.sessions.append(kind)
@@ -542,6 +576,8 @@ class FakeRunner:
 
     def _resolve_screen_point(self, x, y, game):
         return x, y
+
+    _drag = ScriptRunner._drag
 
     def _track_mouse_down(self, button, controller) -> None:
         controller.mouse_down(button)
@@ -579,7 +615,7 @@ def test_an_interrupted_drag_lets_go_and_is_not_resent(tmp_path: Path) -> None:
     with pytest.raises(LookAgain):
         _device(runner).drag((10, 10), (200, 200), "上场")
     kinds = [item[0] for item in runner.controller.sent]
-    assert kinds.count("down") == 1 and kinds[-1] == "up" and runner.sessions == ["tap"]
+    assert kinds.count("down") == 1 and kinds[-1] == "up"
 
 
 def test_waiting_for_the_user_makes_the_old_position_stale(tmp_path: Path) -> None:
@@ -594,8 +630,8 @@ def test_waiting_for_the_user_makes_the_old_position_stale(tmp_path: Path) -> No
     assert stopped.value.expected
 
 
-def test_step_with_shipped_data_stops_and_says_what_is_missing(tmp_path: Path) -> None:
-    shutil.copytree(FOLDER, tmp_path / "games" / "starrail" / "autochess")
+def test_step_with_uncalibrated_data_stops_and_says_what_is_missing(tmp_path: Path) -> None:
+    _uncalibrated_copy(tmp_path / "games" / "starrail" / "autochess")
     runner = FakeRunner(tmp_path)
     with pytest.raises(RuntimeError, match="还没在真机上校准"):
         execute_auto_chess(runner, {"trial": "true"}, game=SimpleNamespace(id="starrail", ocr_lang=""), stop_event=Event())
@@ -612,6 +648,20 @@ def test_step_rejects_bad_parameters(tmp_path: Path) -> None:
 # ---- 校准 ----
 
 
+def test_small_regions_are_enlarged_and_boxes_map_back() -> None:
+    sizes = []
+
+    class Reader:
+        def read(self, frame, *, region=None, lang=""):
+            sizes.append(frame.shape[:2])
+            return [TextLine("7", 0.9, Rect(20 + 10, 20 + 4, 8, 12), ())]
+
+    see = Perception(load_profile(FOLDER), reader=Reader())
+    (line,) = see._read_tight(np.zeros((720, 1280, 3), np.uint8), "0.5 0.5 0.1 0.05")
+    assert sizes == [(36 * 2 + 40, 128 * 2 + 40)]
+    assert (line.box.x, line.box.y, line.box.width, line.box.height) == (645, 362, 4, 6)
+
+
 def test_shipped_ui_data_is_well_formed_and_only_real_screenshots_count_as_calibrated() -> None:
     profile = load_profile(FOLDER)
     for key, item in calibrate.entries(profile.ui).items():
@@ -621,13 +671,12 @@ def test_shipped_ui_data_is_well_formed_and_only_real_screenshots_count_as_calib
 
 
 def test_calibration_reads_marks_and_only_accepts_what_was_read(tmp_path: Path) -> None:
-    folder = tmp_path / "autochess"
-    shutil.copytree(FOLDER, folder)
+    folder = _uncalibrated_copy(tmp_path / "autochess")
     game = FakeGame(_profile())
     game.screen = "prep"
     frame = game.frame()
     profile = load_profile(folder)
-    see = Perception(profile, reader=game, trial=True)
+    see = PlainPerception(profile, reader=game, trial=True)
     result = calibrate.inspect(profile, frame, see)
     assert result["screen"] == "prep"
     assert result["items"]["regions.gold"]["value"] == game.sim.state.gold

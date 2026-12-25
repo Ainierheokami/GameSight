@@ -1,11 +1,13 @@
 {
-  "note": "取舍权重都是本项目自己定的估计值，用模拟器粗调过，没有真机数据支持。目标是稳定打完一局，不追最高难度。",
+  "note": "取舍权重都是本项目自己定的估计值，用模拟器粗调过，没有真机数据支持。lineups 是游戏内「攻略」页的推荐阵容（4.7，照详情页的站位和星级记），排在前面的优先。",
   "power": {
     "cost": {"0": 0.8, "1": 1.0, "2": 1.5, "3": 2.1, "4": 2.8, "5": 3.7, "7": 5.0},
     "star": {"1": 1.0, "2": 1.9, "3": 3.7, "4": 6.0},
     "trial": 0.92,
     "item": 0.1,
     "bond_member": 0.45,
+    "in_lineup": 1.5,
+    "carry": 1.4,
     "sustain": 1.2,
     "front_in_back": 0.05,
     "back_in_front": 0.55
@@ -22,6 +24,42 @@
   "danger_reserve": 0,
   "reserve_by_plane": {"1": 0, "2": 20, "3": 0},
   "rich_gold": 58,
+  "lineups": [
+    {"title": "1巡海游侠6击破", "pace": "6级搜牌", "roll_level": 6, "units": [
+      {"name": "流萤", "area": "front", "star": 3, "carry": true},
+      {"name": "花火", "area": "front", "star": 2},
+      {"name": "雪衣", "area": "front", "star": 2},
+      {"name": "波提欧", "area": "front", "star": 3},
+      {"name": "忘归人", "area": "back", "star": 3},
+      {"name": "大丽花", "area": "back", "star": 2},
+      {"name": "刻律德菈", "area": "back", "star": 2},
+      {"name": "白露", "area": "back", "star": 2},
+      {"name": "不死途", "area": "back", "star": 1},
+      {"name": "乱破", "area": "back", "star": 1}
+    ]},
+    {"title": "7追击2小小巨人", "pace": "速升9级", "roll_level": 9, "units": [
+      {"name": "飞霄", "area": "front", "star": 2, "carry": true},
+      {"name": "托帕", "area": "front", "star": 3},
+      {"name": "知更鸟", "area": "front", "star": 2},
+      {"name": "缇宝", "area": "front", "star": 2},
+      {"name": "不死途", "area": "back", "star": 2},
+      {"name": "三月七", "area": "back", "star": 2},
+      {"name": "砂金", "area": "back", "star": 2},
+      {"name": "藿藿", "area": "back", "star": 2}
+    ]},
+    {"title": "1巡海游侠5梦境交织", "pace": "7级搜牌", "roll_level": 7, "units": [
+      {"name": "黄泉", "area": "front", "star": 2, "carry": true},
+      {"name": "花火", "area": "front", "star": 2},
+      {"name": "黑天鹅", "area": "front", "star": 2},
+      {"name": "雪衣", "area": "front", "star": 2},
+      {"name": "大丽花", "area": "back", "star": 3},
+      {"name": "千冶·刃", "area": "back", "star": 2},
+      {"name": "缇宝", "area": "back", "star": 2},
+      {"name": "砂金", "area": "back", "star": 2},
+      {"name": "不死途", "area": "back", "star": 2},
+      {"name": "长夜月", "area": "back", "star": 2}
+    ]}
+  ],
   "level_plan": [
     {"plane": 1, "node": 1, "level": 4},
     {"plane": 1, "node": 4, "level": 5},

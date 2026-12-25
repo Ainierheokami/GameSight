@@ -16,6 +16,10 @@ from gamesight.vision.screens import ScreenRule, parse_rules, recognize
 
 _DIGITS = str.maketrans({"O": "0", "o": "0", "Q": "0", "l": "1", "I": "1", "|": "1", "S": "5", "B": "8", "Z": "2"})
 
+_READ_HEIGHT = 1440  # 小块文字放大到相当于这么高的画面再认
+_READ_BORDER = 20
+_LARGE_PART = 0.25  # 占画面高度超过这么多的区域按原图认
+
 
 @dataclass(frozen=True, slots=True)
 class Reading:
@@ -91,18 +95,26 @@ class Perception:
         return self.reader.read(frame, region=parse_region(region, (width, height)), lang=self.lang)
 
     def _read_tight(self, frame: np.ndarray, region: str) -> list[TextLine]:
-        """框太贴着字时 OCR 可能什么都找不到；这时带上周围一圈再认，只留框里的字。"""
+        """小块文字（尤其单个数字）直接认常常什么都找不到：放大并在四周补一圈边再认，坐标换算回原图。"""
 
-        lines = self.read_lines(frame, region)
+        import cv2
+
         height, width = frame.shape[:2]
         box = parse_region(region, (width, height))
-        if lines or box is None:
-            return lines
-        pad = box.height
-        x, y = max(0, box.x - pad), max(0, box.y - pad)
-        right, bottom = min(width, box.x + box.width + pad), min(height, box.y + box.height + pad)
-        around = self.read_lines(frame, f"{x} {y} {right - x} {bottom - y}")
-        return [line for line in around if _center_in(line.box, box)]
+        if box is None or box.height > height * _LARGE_PART:
+            return self.read_lines(frame, region)
+        crop = np.ascontiguousarray(frame[box.y : box.y + box.height, box.x : box.x + box.width, :3])
+        scale = max(1.0, _READ_HEIGHT / height)
+        crop = cv2.resize(crop, None, fx=scale, fy=scale, interpolation=cv2.INTER_CUBIC)
+        crop = cv2.copyMakeBorder(crop, _READ_BORDER, _READ_BORDER, _READ_BORDER, _READ_BORDER, cv2.BORDER_REPLICATE)
+        lines = []
+        for line in self.reader.read(crop, region=None, lang=self.lang):
+            x, y = (line.box.x - _READ_BORDER) / scale, (line.box.y - _READ_BORDER) / scale
+            place = Rect(
+                box.x + round(x), box.y + round(y), max(1, round(line.box.width / scale)), max(1, round(line.box.height / scale))
+            )
+            lines.append(TextLine(line.text, line.score, place, ()))
+        return lines or self.read_lines(frame, region)
 
     def look(self, frame: np.ndarray) -> Look:
         lines = self.read_lines(frame)
@@ -133,7 +145,12 @@ class Perception:
         entry = self.require("buttons", name, by_text=True)
         area = parse_region(entry["region"], look.size)
         lines = [line for line in look.lines if _center_in(line.box, area)]
-        return self._match_button(entry, lines) or self._match_button(entry, self._read_tight(look.frame, entry["region"]))
+        found = self._match_button(entry, lines) or self._match_button(entry, self._read_tight(look.frame, entry["region"]))
+        if found is None and "at" in entry and look.screen_id in entry["screens"]:
+            # 有的按钮字体 OCR 认不稳：画面已经确认了，就按核对过的位置点
+            x, y = (float(value) for value in entry["at"].split())
+            found = Rect(round(x * look.size[0]), round(y * look.size[1]), 1, 1)
+        return found
 
     def _match_button(self, entry: dict[str, Any], lines: list[TextLine]) -> Rect | None:
         banned = [clean_name(word) for word in self.ui.get("never_click", [])]
@@ -201,27 +218,32 @@ class Perception:
         """
 
         height, width = frame.shape[:2]
+        size = (width, height)
         entry = self.item("slots", "shop")
+        boxes = [self.slot_box("shop", index, size) for index in range(self.slot_count("shop"))]
+        left, right = min(box.x for box in boxes), max(box.x + box.width for box in boxes)
+        seen = self.read_lines(frame, f"{left} {boxes[0].y} {right - left} {boxes[0].height}")
+        seen = [line for line in seen if line.score >= float(self.ui["min_text_score"])]
+        trial_word = clean_name(str(self.ui.get("trial_word", "")))
         cards: list[UnitInfo | None] = []
-        for index in range(self.slot_count("shop")):
-            box = self.slot_box("shop", index, (width, height))
-            lines = self.read_lines(frame, f"{box.x} {box.y} {box.width} {box.height}")
-            lines = [line for line in lines if line.score >= float(self.ui["min_text_score"])]
-            if not lines:
-                if self.occupied(frame, "shop", index):
-                    raise ValueError(f"商店第 {index + 1} 张牌有内容，但一个字都没认出来")
+        for index, box in enumerate(boxes):
+            lines = [line for line in seen if _center_in(line.box, box)]
+            if not self.occupied(frame, "shop", index) and not lines:
                 cards.append(None)
                 continue
-            texts = {
-                key: [line for line in lines if _center_in(line.box, parse_region(self._inner(box, entry[key]), (width, height)))]
-                for key in ("name", "cost", "bonds")
-            }
-            cost = self._cost(texts["cost"])
-            bonds = self.profile.known_bonds([line.text for line in texts["bonds"]])
-            name = "".join(line.text for line in texts["name"]).strip()
+
+            def part(key: str, box: Rect = box, lines: list[TextLine] = lines) -> list[TextLine]:
+                area = self._inner(box, entry[key])
+                found = [line for line in lines if _center_in(line.box, parse_region(area, size))]
+                return found or (self._read_tight(frame, area) if key in {"name", "cost"} else [])
+
+            name = "".join(line.text for line in part("name")).strip()
+            cost, bonds = self._cost(part("cost")), self.profile.known_bonds([line.text for line in part("bonds")])
+            known = self.profile.find_unit(name, cost=cost or 0, bonds=bonds) if name else None
+            if cost is None and known is not None:
+                cost = known.cost  # 买完还会核对金币，价格不对会发现
             if not name or cost is None:
                 raise ValueError(f"商店第 {index + 1} 张牌读不清：名字「{name}」，费用「{cost if cost is not None else '？'}」")
-            trial_word = clean_name(str(self.ui.get("trial_word", "")))
             trial = bool(trial_word) and any(trial_word in clean_name(line.text) for line in lines)
             cards.append(self.resolve_unit(name, cost, bonds, self._card_position(frame, box, entry), trial))
         return cards

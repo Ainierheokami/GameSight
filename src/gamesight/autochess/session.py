@@ -20,6 +20,7 @@ from gamesight.autochess.models import Action, GameState, Slot, Unit, UnitInfo, 
 from gamesight.autochess.perception import Look, Perception, Uncalibrated
 from gamesight.autochess.profile import ChessProfile, clean_name
 from gamesight.core.logging_service import log_service
+from gamesight.core.contracts import Rect
 from gamesight.vision.ocr import find_in_lines
 
 # 没有这些就没法打，启动时先查
@@ -123,6 +124,7 @@ class ChessSession:
         self._failures = 0
         self._relooks = 0
         self._asked_choice = ""
+        self._guide_checked = self._equip_failed = False
         self._chose_difficulty = False
 
     # ---- 入口 ----
@@ -204,7 +206,8 @@ class ChessSession:
         unknown_since: float | None = None
         came_from = ""
         self._stage, self._last_hp, self._lost = None, None, False
-        self._chose_difficulty = False
+        self._chose_difficulty = self._guide_checked = False
+        self.planner.followed = None
         self._board.clear()
         while True:
             self._pause(0.0)
@@ -261,6 +264,8 @@ class ChessSession:
             self._prepare(look)
         elif screen == "encounter" or screen in _CHOICES:
             self._choose(screen, look)
+        elif screen in {"guide", "guide_detail"}:
+            self._click_point("guide_back", "离开攻略")
         elif screen == "boss_preview":
             if not self._press("next", look, "看完首领，下一步"):
                 raise ValueError("首领预览里没找到「下一步」")
@@ -310,11 +315,13 @@ class ChessSession:
             raise ValueError("没找到「点击空白处继续」这类提示")
         self.device.click(*hits[0].center, "继续")
 
-    def _close_detail(self) -> None:
-        point = self.see.require("points", "board_blank")
+    def _click_point(self, name: str, reason: str) -> None:
+        x, y = (float(value) for value in self.see.require("points", name)["at"].split())
         height, width = self.device.frame().shape[:2]
-        x, y = (float(value) for value in point["at"].split())
-        self.device.click(round(x * width), round(y * height), "关掉角色详情")
+        self.device.click(round(x * width), round(y * height), reason)
+
+    def _close_detail(self) -> None:
+        self._click_point("board_blank", "关掉角色详情")
 
     def _slot_point(self, slot: Slot, frame: np.ndarray) -> tuple[int, int]:
         self.see.require("slots", slot.area)
@@ -351,6 +358,7 @@ class ChessSession:
             self._lost = self._last_hp is not None and state.hp < self._last_hp
             self._last_hp = state.hp
             self._failures = self._relooks = 0
+            self._equip_failed = False
             self.planner.begin_phase()
             log_service.info(
                 "SCRIPT", f"♟️ 备战 {state.plane}-{state.node}：生命 {state.hp}，金币 {state.gold}，等级 {state.level}"
@@ -358,6 +366,9 @@ class ChessSession:
             self._collect_orbs(look.frame)
         state.last_fight_lost = self._lost
         self._sync_board(state)
+        if not self._guide_checked:
+            self._guide_checked = True
+            self._follow_guide(state)
         opened = False
         for _ in range(3 * int(self.profile.strategy["max_actions_per_phase"])):
             if not opened and not state.shop:
@@ -387,6 +398,39 @@ class ChessSession:
                 self._help(f"连续 {self._failures} 个动作都没有效果，最后一个是「{action.reason or action.kind}」")
             return  # 从头看一遍画面再决定
         self._help("这个备战阶段做了太多动作还没出战")
+
+    def _follow_guide(self, state: GameState) -> None:
+        """在游戏自带的攻略里应用一套有数据的阵容；没有认识的就按手上的角色自己凑。"""
+
+        if not self.planner.targets or not self.see.item("points", "guide_book").get("calibrated"):
+            return
+        self._click_point("guide_book", "看攻略")
+        self._pause(float(self.timing["settle_seconds"]))
+        look = self._look()
+        if look.screen_id != "guide":
+            raise LookAgain("攻略没有打开")
+        rows = {}
+        for target in self.planner.targets:
+            row = next((line for line in look.lines if clean_name(target.title) in clean_name(line.text)), None)
+            if row is not None:
+                rows[target.title] = row.box
+        height = look.size[1]
+
+        def below(text: str, title: Rect) -> Rect | None:
+            """标题所在那一条里的文字。"""
+            hits = find_in_lines(look.lines, text)
+            return next((hit.box for hit in hits if -0.02 * height < hit.box.y - title.y < 0.16 * height), None)
+
+        applied = next((title for title, box in rows.items() if below("应用中", box) or below("取消应用", box)), "")
+        wanted = self.planner.closest(state, rows)
+        if applied:
+            self.planner.follow(applied)
+        elif wanted is not None and (button := below("应用攻略", rows[wanted.title])) is not None:
+            self.device.click(button.x + button.width // 2, button.y + button.height // 2, f"应用攻略「{wanted.title}」")
+            self.planner.follow(wanted.title)
+        chosen = self.planner.followed
+        log_service.info("SCRIPT", f"♟️ 阵容：{chosen.title if chosen else '攻略里没有认识的，按手上的角色凑'}")
+        raise LookAgain("看完攻略，回到棋盘")
 
     def _toggle_shop(self, look: Look, *, want_open: bool) -> Look:
         wanted, words = ("shop", "打开商店") if want_open else ("prep", "收起商店")
@@ -423,8 +467,9 @@ class ChessSession:
         state.free_refresh = self._number("free_refresh", frame, needed=False) or 0
         if self.see.item("regions", "node_kind").get("calibrated"):
             state.last_node_of_plane = str(self.profile.ui["boss_word"]) in self.see.read_region(frame, "node_kind").text
-        if self.see.item("slots", "items").get("calibrated"):
-            state.spare_items = sum(self.see.occupied(frame, "items", i) for i in range(self.see.slot_count("items")))
+        if self.see.item("slots", "items").get("calibrated") and not self._equip_failed:
+            count = self.see.slot_count("items")  # 从上往下连着排，遇到空的就到头了
+            state.spare_items = next((i for i in range(count) if not self.see.occupied(frame, "items", i)), count)
         self.summary.hp = hp
         return state
 
@@ -613,8 +658,10 @@ class ChessSession:
         after = self._until(
             lambda image: any(not self.see.same_signature(before[i], self.see.signature(image, "items", i)) for i in range(count))
         )
-        if after is None:
-            return False
+        if after is None:  # 有的不是能穿的装备；这个阶段先不管，不影响打
+            log_service.info("SCRIPT", "♟️ 这件装备给不出去，先留着")
+            state.spare_items, self._equip_failed = 0, True
+            return True
         unit = state.at(slot)
         assert unit is not None
         unit = replace(unit, items=min(3, unit.items + 1))
@@ -807,9 +854,7 @@ class ChessSession:
         self.device.metric("chess_difficulty", "敌人难度", level)
 
     def _lower_difficulty(self, level: int) -> int | None:
-        x, y = (float(value) for value in self.see.require("points", "easier")["at"].split())
-        height, width = self.device.frame().shape[:2]
-        self.device.click(round(x * width), round(y * height), "降一档难度")
+        self._click_point("easier", "降一档难度")
         frame = self._until(lambda image: self.see.read_region(image, "enemy_difficulty").value not in {None, level})
         return None if frame is None else self._number("enemy_difficulty", frame)
 

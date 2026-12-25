@@ -140,6 +140,27 @@ def test_options_prefer_held_bonds_and_avoid_costs(profile) -> None:
     assert ranked[0].index == 1 and ranked[-1].index == 0 and len(ranked) == 2
 
 
+def test_lineups_from_the_guide_use_known_units_and_legal_positions(profile) -> None:
+    for item in profile.strategy["lineups"]:
+        areas = [unit["area"] for unit in item["units"]]
+        assert areas.count("front") <= 4 and len(areas) <= 10 and any(unit.get("carry") for unit in item["units"])
+        for unit in item["units"]:
+            position = profile.units[unit["name"]].position
+            assert position in {"both", unit["area"]} or unit["name"] == "黑天鹅"  # 攻略就是把她放在前台
+
+
+def test_follows_the_applied_guide_and_otherwise_the_closest_one(profile) -> None:
+    planner = Planner(profile)
+    state = GameState(gold=1, capacity=3)
+    state.bench[0] = Unit(profile.units["飞霄"])
+    assert planner.closest(state).title.startswith("7追击")
+    planner.follow("1巡海游侠6击破")
+    planner.begin_phase()
+    state.shop = [profile.units["托帕"], profile.units["波提欧"]]
+    assert planner.decide(state).index == 1
+    assert planner.follow("没见过的攻略") is None and planner.followed.title == "1巡海游侠6击破"
+
+
 def test_encounter_takes_the_lowest_difficulty_or_gives_up() -> None:
     assert pick_encounter(["敌人难度 5 奖励多", "敌人难度 2", "敌人难度 3"]) == 1
     assert pick_encounter(["看不懂", "敌人难度 2"]) is None

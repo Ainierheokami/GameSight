@@ -74,6 +74,7 @@ _INPUT_STEP_KINDS = {
     "input_mouse_down",
     "input_mouse_up",
     "input_scroll",
+    "drag",
     "input_key_down",
     "input_key_up",
     "hold_key",
@@ -273,6 +274,7 @@ def _get_step_hint(step_expr: str) -> str:
         "input_mouse_down": "🔽 按住鼠标按键",
         "input_mouse_up": "🔼 松开鼠标按键",
         "input_scroll": "🔄 鼠标滚轮滚动",
+        "drag": "✊ 按住拖动",
         "hold_key": "⏳ 长按按键移动",
         "find_template": "🖼️ 图像素材匹配",
         "wait_ocr": "🔤 OCR 文字等待",
@@ -1416,6 +1418,27 @@ class ScriptRunner(RunSupportMixin):
             with self._lock:
                 self._held_mouse_buttons.discard(button)
             raise
+
+    def _drag(self, points: list[float], seconds: float, controller: InputController, game: Any | None, evt: Event) -> None:
+        """从一点按住拖到另一点再松开；坐标是画面像素。让给用户时会松手并抛 InputInterrupted。"""
+        x, y, to_x, to_y = points
+        moves = max(5, round(seconds / 0.03))
+        with self.input_session("tap", "拖动"):
+            controller.move_to(*self._resolve_screen_point(round(x), round(y), game))
+            time.sleep(0.08)
+            self._track_mouse_down("left", controller)
+            try:
+                time.sleep(0.12)
+                for index in range(1, moves + 1):
+                    if evt.is_set():
+                        break
+                    part = index / moves
+                    at = self._resolve_screen_point(round(x + (to_x - x) * part), round(y + (to_y - y) * part), game)
+                    controller.move_to(*at)
+                    time.sleep(seconds / moves)
+                time.sleep(0.12)
+            finally:
+                self._track_mouse_up("left", controller)
 
     def _track_mouse_up(self, button: str, controller: InputController) -> None:
         self._send_up(("button", button), lambda: controller.mouse_up(button))
@@ -3283,6 +3306,12 @@ class ScriptRunner(RunSupportMixin):
             btn = params.get("button", "left")
             if controller:
                 self._track_mouse_up(btn, controller)
+            return True
+
+        elif kind == "drag":
+            points = [float(params[name]) for name in ("x", "y", "to_x", "to_y")]
+            if controller:
+                self._drag(points, min(10.0, max(0.1, float(params.get("seconds", "0.5") or 0.5))), controller, game, evt)
             return True
 
         elif kind == "input_scroll":

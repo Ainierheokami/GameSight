@@ -78,39 +78,19 @@ class RunnerDevice:
         except InputWaitTimeout as error:
             raise ChessStuck(str(error) or "一直等不到用户停手", expected=True) from error
 
-    def _to_screen(self, point: tuple[float, float]) -> tuple[int, int]:
-        return self._runner._resolve_screen_point(round(point[0]), round(point[1]), self._game)
-
     def click(self, x: int, y: int, reason: str) -> None:
         with self._input(reason) as controller:
-            controller.move_to(*self._to_screen((x, y)))
+            controller.move_to(*self._runner._resolve_screen_point(x, y, self._game))
             time.sleep(0.06)
-            self._hold(controller, lambda: time.sleep(0.06))
-
-    def _hold(self, controller: Any, while_down: Any) -> None:
-        self._runner._track_mouse_down("left", controller)
-        try:
-            while_down()
-        finally:
-            self._runner._track_mouse_up("left", controller)
+            self._runner._track_mouse_down("left", controller)
+            try:
+                time.sleep(0.06)
+            finally:
+                self._runner._track_mouse_up("left", controller)
 
     def drag(self, start: tuple[int, int], end: tuple[int, int], reason: str) -> None:
-        moves = 16
-
-        def move() -> None:
-            time.sleep(0.12)
-            for index in range(1, moves + 1):
-                if self._stop.is_set():
-                    raise Stopped
-                part = index / moves
-                controller.move_to(*self._to_screen(tuple(a + (b - a) * part for a, b in zip(start, end, strict=True))))
-                time.sleep(_DRAG_SECONDS / moves)
-            time.sleep(0.12)
-
         with self._input(reason) as controller:
-            controller.move_to(*self._to_screen(start))
-            time.sleep(0.08)
-            self._hold(controller, move)
+            self._runner._drag([*start, *end], _DRAG_SECONDS, controller, self._game, self._stop)
 
     def key(self, name: str, reason: str) -> None:
         log_service.info("SCRIPT", f"♟️ {reason}（{name}）")

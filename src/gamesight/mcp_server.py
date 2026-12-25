@@ -428,6 +428,7 @@ _KNOWN_STEP_KINDS = {
     "input_mouse_down",
     "input_mouse_up",
     "input_scroll",
+    "drag",
     "input_key_down",
     "input_key_up",
     "hold_key",
@@ -578,6 +579,7 @@ _STEP_REFERENCE: dict[str, object] = {
         "input_move_rel": {"params": "dx=0, dy=0, steps=1, interval_seconds=0.01", "use": "相对位移鼠标（3D 游戏转视角用，steps>1 时分步平滑移动）"},
         "input_mouse_down / input_mouse_up": {"params": "button=left", "use": "按下 / 松开鼠标"},
         "input_scroll": {"params": "dx=0, dy=-3", "use": "滚轮"},
+        "drag": {"params": "x, y, to_x, to_y, seconds=0.5", "use": "从一点按住拖到另一点再松开（画面像素）"},
         "launch_process": {
             "params": "skip_if_running=true, auto_bind=true, wait_window_seconds, then_script",
             "use": "启动游戏（只能启动游戏档案里配置的程序，参数也用档案里的），并自动绑定捕获窗口；启动的是启动器时，then_script 写点「开始游戏」的脚本，游戏已在运行就不会执行",

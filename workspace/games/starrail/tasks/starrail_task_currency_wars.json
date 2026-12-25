@@ -11,10 +11,6 @@
       "enabled": true
     },
     {
-      "script_id": "starrail_script_cw_login",
-      "enabled": true
-    },
-    {
       "script_id": "starrail_script_cw_enter",
       "enabled": true
     },
