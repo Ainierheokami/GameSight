@@ -1984,8 +1984,8 @@ class ChessSession:
                     self._note_standing(look)
                     self._note_gains(look)
                     if not self._press("finish", look, "离开结算"):
-                        # 评价和职级先放一段动画，「下一步」最后才出来
-                        self._until(lambda image: self._can_leave_result(self.see.look(image)), 8.0)
+                        # 评价和职级先放一段动画，「下一步」最后才出来；没通关时等得更久，实测超过 10 秒
+                        self._until(lambda image: self._can_leave_result(self.see.look(image)), 25.0)
                         look = self._look()
                         self._note_standing(look)
                         if not self._press("finish", look, "离开结算"):
