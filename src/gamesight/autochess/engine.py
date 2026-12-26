@@ -436,8 +436,13 @@ class Planner:
         ]
         singles = [item for item in spare if item[2].star < 2]
         wanted = self.target.areas if self.target else {}
-        # 攻略要凑的先留着，除非别的都已经凑到两张
-        singles = [item for item in singles if item[2].name not in wanted and state.copies(item[2].name, 1) < 2] or singles
+        # 攻略要凑的先留着，除非别的都已经凑到两张；攻略只要一星的，有一张就算齐了，比别人的对子还要留
+        done = {name for name in wanted if self.target and self.target.stars.get(name, 0) == 1}
+        singles = (
+            [item for item in singles if item[2].name not in wanted and state.copies(item[2].name, 1) < 2]
+            or [item for item in singles if item[2].name not in done or state.copies(item[2].name) > 1]
+            or singles
+        )
         if not singles:  # 合成过的只在没有别的可卖、阵容里也不要它时才卖
             singles = [item for item in spare if item[2].name not in wanted]
         if not singles:

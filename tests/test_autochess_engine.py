@@ -325,3 +325,15 @@ def test_in_trouble_no_money_goes_into_a_level_it_cannot_reach(profile) -> None:
     assert planner._level_up(state).kind == "buy_exp"
     state.exp, state.hp, state.last_fight_lost = 10, 90, False  # 不急的时候照样按计划攒经验
     assert planner._level_up(state).kind == "buy_exp"
+
+
+def test_a_guide_unit_that_is_already_complete_outlasts_a_useless_pair(profile) -> None:
+    piece, pair = profile.units["景元"], profile.units["刻律德菈"]
+    state = GameState(level=3, capacity=0)
+    state.bench[0], state.bench[1], state.bench[2] = Unit(piece), Unit(pair), Unit(pair)
+    state.front[0] = Unit(next(info for info in profile.units.values() if info.cost == 4), 3)
+    planner = Planner(profile)
+    planner.target = Target("", {"景元": "back"}, {"景元": 1}, frozenset())
+    assert planner._sell_worst(state).source.index in (1, 2)
+    planner.target = Target("", {"景元": "back"}, {"景元": 3}, frozenset())  # 还要升星的，一张不比对子值钱
+    assert planner._sell_worst(state).source is not None
