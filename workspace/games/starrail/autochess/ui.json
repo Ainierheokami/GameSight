@@ -149,6 +149,7 @@
   },
   "points": {
     "board_blank": {"at": "0.5000 0.4819", "screens": ["prep", "detail"], "calibrated": true, "source": "4.7 真机截图", "note": "前后台之间的空地，点一下关掉角色详情"},
+    "guide_popular": {"at": "0.2188 0.1750", "screens": ["guide"], "calibrated": true, "source": "4.7 真机截图", "note": "攻略页左上第二个标签；第一个是随局面变的推荐"},
     "links": {"at": "0.8281 0.4398", "screens": ["lobby"], "calibrated": true, "source": "4.7 真机截图", "note": "主界面右边的「羁绊链路」"},
     "links_camp": {"at": "0.4010 0.1352", "screens": ["links"], "calibrated": true, "source": "4.7 真机截图"},
     "links_style": {"at": "0.5974 0.1352", "screens": ["links"], "calibrated": true, "source": "4.7 真机截图"},

@@ -14,8 +14,8 @@ import pytest
 
 from gamesight.autochess import calibrate
 from gamesight.autochess.choices import hp_loss, score_options, unsure_why
-from gamesight.autochess.guides import UNKNOWN_UNIT, GuideStore
-from gamesight.autochess.links import LinkStore
+from gamesight.autochess.guides import UNKNOWN_UNIT, GuideReader, GuideStore
+from gamesight.autochess.links import LinkStore, LinkTask
 from gamesight.autochess.memory import MatchMemory
 from gamesight.autochess.models import Action, GameState, Slot, Unit
 from gamesight.autochess.perception import Perception, Reading
@@ -85,6 +85,7 @@ class FakeGame:
         self.actions = 0
         self.keys: list[str] = []
         self.forbidden_name = ""
+        self.popular = False
         self.link_tab, self.links_done = "阵营", {"云上五骁"}
         self.points, self.unfinished = "0/18000", ""  # unfinished：没打完那局的标题
         self.running = "标准博弈 1-1"
@@ -173,6 +174,7 @@ class FakeGame:
         elif self.screen == "guide":
             self._write("攻略", "0.05 0.06 0.05 0.03")
             self._write("热门攻略", "0.36 0.10 0.08 0.03")
+            self._write("热门标签", "0.18 0.165 0.08 0.02")
             for index, title in enumerate(GUIDES):
                 y = 0.24 + 0.21 * index
                 self._write(title, f"0.10 {y} 0.20 0.02")
@@ -393,6 +395,8 @@ class FakeGame:
         elif self.screen == "guide":
             if hit == "应用攻略":
                 self.applied = list(GUIDES)[int((y / HEIGHT - 0.24) / 0.21)]
+            elif hit == "热门标签":
+                self.popular = True
             elif hit in GUIDES:
                 self.guide, self.screen = hit, "guide_detail"
             else:
@@ -880,6 +884,16 @@ def test_reads_bond_tasks_first_and_reports_what_got_done(tmp_path: Path) -> Non
     assert session.run().games == 1
     assert seen == [["2反击", "4反击"]] and game.asked == []
     assert game.metrics["chess_links"] == "2/4 → 4/4" and LinkStore.load(links.path, "s").progress == "4/4"
+
+
+def test_goal_looks_at_the_fixed_list_and_keeps_a_guide_it_cannot_apply(tmp_path: Path, monkeypatch) -> None:
+    game, store = FakeGame(_profile(), nodes=1), GuideStore(tmp_path / "guides.json")
+    links = LinkStore(None, "", [LinkTask("击破", 6), LinkTask("击破", 6, True)])
+    session = ChessSession(game.profile, game, game.see, Options(goal="links"), store, links=links)
+    monkeypatch.setattr(GuideReader, "apply", lambda self, title: False)
+    session.run()
+    assert game.popular and store.popular and game.applied == ""
+    assert "6击破" in game.metrics["chess_guide"] and "只照着凑" in game.metrics["chess_guide"]
 
 
 def test_without_the_goal_the_bond_task_page_stays_closed() -> None:

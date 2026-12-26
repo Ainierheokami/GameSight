@@ -97,6 +97,7 @@ class GuideStore:
         self.version = str(data.get("version", ""))
         self.guides: list[dict[str, Any]] = [item for item in data.get("guides", []) if isinstance(item, dict)]
         self.order: list[str] = [str(title) for title in data.get("order", [])]  # 列表里从上到下的标题
+        self.popular = bool(data.get("popular"))  # 顺序记的是哪个标签：热门还是推荐
         self.listed_at = float(data.get("listed_at") or 0)  # 上次把列表翻一遍的时间
 
     def open(self, version: str) -> None:
@@ -120,7 +121,7 @@ class GuideStore:
 
     def _write(self) -> None:
         if self._path:
-            data = {"version": self.version, "listed_at": self.listed_at, "order": self.order, "guides": self.guides}
+            data = {"version": self.version, "listed_at": self.listed_at, "popular": self.popular, "order": self.order, "guides": self.guides}
             write_json(self._path, data)
 
 
@@ -178,10 +179,16 @@ class GuideReader:
         """选一套并在游戏里应用，返回（阵容，原因）；一套都没读够时返回 None。"""
 
         profile, settings = self.session.profile, self.session.profile.strategy["guide_choice"]
+        goal = bool(self.session.link_tasks)
+        if goal:
+            self._show_popular()
         rows = parse_rows(self.look())
         season, versions = str(profile.rules.get("season") or ""), Counter(row.version for row in rows if row.version)
         if versions or not self.store.version.startswith(season):  # 这一眼没读到版本号时，存着的先留着
             self.store.open(" ".join([season, *(version for version, _count in versions.most_common(1))]).strip())
+        if self.store.popular != goal:  # 两个标签里的攻略和顺序不一样
+            self.store.popular = goal
+            self.store.outdated()
         applied = next((row for row in rows if row.applied), None)  # 应用中的那套排在最上面
         if applied and (state.plane, state.node) > (1, 2) and self._usable(guide := self._read(applied)):
             return guide, "游戏里已经应用了这套，中途不换"
@@ -205,7 +212,16 @@ class GuideReader:
         for item in ranked:
             if self.apply(item.guide["title"]):
                 return item.guide, item.why
+            if goal:  # 应用只是让游戏标出要买谁；为了做任务挑的，找不到按钮也照着凑
+                return item.guide, item.why + "；游戏里没应用上，只照着凑"
         return None, ""
+
+    def _show_popular(self) -> None:
+        """切到「热门攻略」：推荐列表随局面变，能做任务的那几套常常不在里面；热门的是固定的一批。"""
+
+        self.look()
+        self.session._click_point("guide_popular", "看热门攻略")
+        self.session._pause(1.5)
 
     def _worth(self, title: str) -> int:
         """只看标题，这套能完成几个羁绊任务。"""
