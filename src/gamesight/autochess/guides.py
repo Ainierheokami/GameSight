@@ -16,6 +16,7 @@ import re
 import time
 from typing import TYPE_CHECKING, Any
 
+from gamesight.autochess.links import LinkTask, guide_tasks, tasks_met, title_counts
 from gamesight.autochess.models import GameState
 from gamesight.autochess.perception import Look
 from gamesight.autochess.profile import ChessProfile, clean_name
@@ -135,8 +136,10 @@ class Ranked:
     why: str
 
 
-def rank_guides(profile: ChessProfile, state: GameState, guides: list[dict[str, Any]]) -> list[Ranked]:
-    """已有角色合不合、多少人用、要花多少钱凑齐，三样加权。"""
+def rank_guides(
+    profile: ChessProfile, state: GameState, guides: list[dict[str, Any]], tasks: list[LinkTask] | None = None
+) -> list[Ranked]:
+    """已有角色合不合、多少人用、要花多少钱凑齐，三样加权；要做羁绊任务时，再加上能完成几个。"""
 
     weights = profile.strategy["guide_choice"]
     owned = {unit.name: unit.info.cost * unit.star for unit in state.units()}
@@ -154,6 +157,9 @@ def rank_guides(profile: ChessProfile, state: GameState, guides: list[dict[str, 
         ease = cheapest / price(guide)
         score = float(weights["held"]) * held + float(weights["popularity"]) * popular + float(weights["ease"]) * ease
         why = f"已有 {len(used)} 个角色用得上，热度 {guide['likes']}，凑齐约 {price(guide)} 金币"
+        if met := guide_tasks(profile, guide, tasks or []):
+            score += float(weights["link_task"]) * len(met)
+            why += f"，能完成 {len(met)} 个羁绊任务：{'、'.join(map(str, met))}"
         result.append(Ranked(guide, score, why))
     return sorted(result, key=lambda item: -item.score)
 
@@ -185,20 +191,39 @@ class GuideReader:
             self.store.listed([row.title for row in rows])
         else:  # 都读过了，不用再翻一遍
             rows = []
-        limit, popular = int(settings["read_limit"]), sorted(rows, key=lambda row: -row.likes)
+            good += self._read_for_tasks(good)
+        limit, popular = int(settings["read_limit"]), sorted(rows, key=lambda row: (-self._worth(row.title), -row.likes))
         for start in (0, limit):  # 热门的一批都没读够，再看下一批
             batch = popular[start : start + limit]
             # 列表刚翻到底，从下往上读，不来回翻
             good += [guide for row in reversed(rows) if row in batch and self._usable(guide := self._read(row))]
             if good:
                 break
-        ranked = rank_guides(profile, state, good)
+        ranked = rank_guides(profile, state, good, self.session.link_tasks)
         for item in ranked:
             log_service.info("SCRIPT", f"♟️ 攻略「{item.guide['title']}」{item.score:.2f} 分：{item.why}")
         for item in ranked:
             if self.apply(item.guide["title"]):
                 return item.guide, item.why
         return None, ""
+
+    def _worth(self, title: str) -> int:
+        """只看标题，这套能完成几个羁绊任务。"""
+
+        profile = self.session.profile
+        return len(tasks_met(profile, title_counts(profile, title), self.session.link_tasks))
+
+    def _read_for_tasks(self, good: list[dict[str, Any]]) -> list[dict[str, Any]]:
+        """列表不用重翻时，标题上看能完成任务、但还没读过的也读一下。"""
+
+        fresh = []
+        wanted = sorted((title for title in self.store.order if self._worth(title)), key=lambda title: -self._worth(title))
+        for title in wanted[: int(self.session.profile.strategy["guide_choice"]["read_limit"])]:
+            if any(same_title(guide["title"], title) for guide in good) or (row := self.find(title)) is None:
+                continue
+            if self._usable(guide := self._read(row)):
+                fresh.append(guide)
+        return fresh
 
     def _usable(self, guide: dict[str, Any]) -> bool:
         return known_share(guide) >= float(self.session.profile.strategy["guide_choice"]["min_known"])

@@ -11,6 +11,7 @@ from typing import Any
 import numpy as np
 
 from gamesight.autochess.guides import GuideStore
+from gamesight.autochess.links import LinkStore
 from gamesight.autochess.memory import MatchMemory
 from gamesight.autochess.perception import Look, Perception
 from gamesight.autochess.profile import load_profile, profile_dir
@@ -179,10 +180,13 @@ def _options(params: dict[str, str]) -> Options:
         choices=params.get("choices", "").strip().lower() or "hybrid",
         ask_seconds=number("ask_seconds", 240),
         unfinished=params.get("unfinished", "").strip().lower() or "continue",
+        goal=params.get("goal", "").strip().lower(),
         skip_if_full=None if params.get("skip_if_full", "").strip().lower() in {"", "auto"} else _flag(params, "skip_if_full", True),
     )
     if options.unfinished not in {"continue", "stop"}:
         raise ValueError("auto_chess 的 unfinished 只能是 continue 或 stop")
+    if options.goal not in {"", "rank", "links"}:
+        raise ValueError("auto_chess 的 goal 只能是 rank 或 links")
     if options.choices not in {"hybrid", "auto", "agent"}:
         raise ValueError("auto_chess 的 choices 只能是 hybrid、auto 或 agent")
     return options
@@ -207,9 +211,10 @@ def execute_auto_chess(
     saved = Path(paths.var_dir) / "autochess" / game_id
     guides = GuideStore(saved / f"{name or 'default'}-guides.json")
     memory = MatchMemory.load(saved / f"{name or 'default'}-match.json", str(profile.rules.get("season") or ""))
+    links = LinkStore.load(saved / f"{name or 'default'}-links.json", str(profile.rules.get("season") or ""))
     see = Perception(profile, lang=str(getattr(game, "ocr_lang", "") or ""), trial=_flag(params, "trial", False))
     device = RunnerDevice(runner, game, stop_event, runner._screen_rules(game), depth, max_depth)
-    session = ChessSession(profile, device, see, options, guides, memory)
+    session = ChessSession(profile, device, see, options, guides, memory, links)
     what = f"打 {options.runs} 局" if action == "play" else "存进度退出对局"
     log_service.info("SCRIPT", f"♟️ 开始自走棋：{what}" + ("（试运行）" if see.trial else ""))
     try:

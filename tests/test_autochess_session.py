@@ -15,6 +15,7 @@ import pytest
 from gamesight.autochess import calibrate
 from gamesight.autochess.choices import hp_loss, score_options, unsure_why
 from gamesight.autochess.guides import UNKNOWN_UNIT, GuideStore
+from gamesight.autochess.links import LinkStore
 from gamesight.autochess.memory import MatchMemory
 from gamesight.autochess.models import Action, GameState, Slot, Unit
 from gamesight.autochess.perception import Perception, Reading
@@ -84,6 +85,7 @@ class FakeGame:
         self.actions = 0
         self.keys: list[str] = []
         self.forbidden_name = ""
+        self.link_tab, self.links_done = "阵营", {"云上五骁"}
         self.points, self.unfinished = "0/18000", ""  # unfinished：没打完那局的标题
         self.running = "标准博弈 1-1"
         self.show_cost = False
@@ -192,6 +194,18 @@ class FakeGame:
             self._write("开始「货币战争」", buttons["begin"]["region"])
             self._write("数据银行", "0.75 0.50 0.08 0.06")
             self._write(self.points, regions["points"]["box"])
+        elif self.screen == "links":
+            self._write("阵营羁绊", "0.36 0.12 0.08 0.03")
+            self._write("流派羁绊", "0.56 0.12 0.08 0.03")
+            name = {"阵营": "云上五骁", "流派": "反击"}[self.link_tab]
+            self._write(name, "0.32 0.44 0.08 0.03")
+            for row, text in enumerate(("激活2", "激活4")):
+                y = 0.531 + 0.075 * row
+                self._write(text + name, f"0.29 {y - 0.01} 0.04 0.02")
+                if name in self.links_done:
+                    continue
+                x, top = round(0.37 * WIDTH), round((y - 0.03) * HEIGHT)
+                frame[top : top + 50, x : x + 70] = 185
         elif self.screen == "modes":
             self._write("标准博弈", buttons["pick_standard"]["region"])
             self._write("超频博弈", buttons["pick_overclock"]["region"])
@@ -429,6 +443,10 @@ class FakeGame:
             self.sim.apply(Action("buy_exp"))
         elif hit == "出战":
             self.screen, self.battle_frames = "battle", 3
+        elif self.screen == "links":
+            self.link_tab = hit[:2]
+        elif self.screen == "lobby" and not hit:
+            self.screen, self.link_tab = "links", "阵营"
         elif self.screen == "lobby":
             assert hit.startswith("开始")
             self.screen = "modes"
@@ -466,7 +484,7 @@ class FakeGame:
     def drag(self, start, end, reason: str) -> None:
         if not self._input():
             return
-        if self.screen == "guide":
+        if self.screen in {"guide", "links"}:
             return  # 列表就三条，翻不动
         if self.screen == "protagonist":
             for area, unit in ((slot, unit) for name in ("front", "back") for slot, unit in self.sim.state.slots(name)):
@@ -507,6 +525,8 @@ class FakeGame:
         if any("Esc" in step for step in steps) and self.screen == "armory":
             assert self.item_shown, "详情没开着，按 Esc 会叫出别的菜单"
             self.item_shown = ""
+        elif any("Esc" in step for step in steps) and self.screen in {"links", "modes"}:
+            self.screen = "lobby"
 
     def ask(self, reason: str) -> str:
         self.asked.append(reason)
@@ -839,6 +859,35 @@ def test_full_points_end_the_run_before_starting() -> None:
     game.screen, game.points = "lobby", "18000/18000"
     summary = _session(game, mode="overclock").run()
     assert summary.games == 0 and "已满" in summary.note and game.actions == 0
+
+
+def test_reads_bond_tasks_first_and_reports_what_got_done(tmp_path: Path) -> None:
+    game = FakeGame(_profile())
+    game.screen, game.after_result = "lobby", "modes"
+    links = LinkStore(tmp_path / "links.json", "s")
+    session = ChessSession(game.profile, game, game.see, Options(goal="links"), links=links)
+    seen, start = [], session._start_game
+
+    def starting(look) -> None:
+        seen.append([str(task) for task in session.link_tasks])
+        start(look)
+
+    def finishing(look, finish=session._finish_game) -> None:
+        game.links_done = {"云上五骁", "反击"}
+        finish(look)
+
+    session._start_game, session._finish_game = starting, finishing
+    assert session.run().games == 1
+    assert seen == [["2反击", "4反击"]] and game.asked == []
+    assert game.metrics["chess_links"] == "2/4 → 4/4" and LinkStore.load(links.path, "s").progress == "4/4"
+
+
+def test_without_the_goal_the_bond_task_page_stays_closed() -> None:
+    game = FakeGame(_profile(), nodes=1)
+    game.screen, game.after_result = "lobby", "modes"
+    session = _session(game)
+    session._read_links = lambda: pytest.fail("没选这个目标就不该打开")
+    assert session.run().games == 1 and session.link_tasks == []
 
 
 def test_paid_and_forbidden_screens_stop_without_asking() -> None:

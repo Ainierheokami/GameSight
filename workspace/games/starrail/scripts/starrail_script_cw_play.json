@@ -7,7 +7,7 @@
   "enabled": true,
   "steps": [
     "foreground_window",
-    "auto_chess(runs=\"{runs}\", max_rounds=\"{max_rounds}\", max_minutes=\"{max_minutes}\", difficulty=\"{difficulty}\", mode=\"{mode}\", choices=\"{choices}\", ask_seconds=\"{ask_seconds}\", skip_if_full=\"{skip_if_full}\", unfinished=\"{unfinished}\", trial=\"{trial}\", on_failure=\"abort\")"
+    "auto_chess(runs=\"{runs}\", max_rounds=\"{max_rounds}\", max_minutes=\"{max_minutes}\", difficulty=\"{difficulty}\", mode=\"{mode}\", choices=\"{choices}\", ask_seconds=\"{ask_seconds}\", skip_if_full=\"{skip_if_full}\", unfinished=\"{unfinished}\", goal=\"{goal}\", trial=\"{trial}\", on_failure=\"abort\")"
   ],
   "scope": "game",
   "params": [
@@ -20,6 +20,16 @@
         "overclock": "超频博弈（不影响职级，不能晋级）"
       },
       "default": "standard"
+    },
+    {
+      "name": "goal",
+      "type": "text",
+      "description": "这次图什么：只管打赢，还是优先挑能完成「羁绊链路」没做过的任务的阵容（要通关才算；每个羁绊最后一档只在标准博弈、投资大师以上算）",
+      "choices": {
+        "rank": "只管打赢",
+        "links": "顺便完成羁绊任务"
+      },
+      "default": "rank"
     },
     {
       "name": "difficulty",

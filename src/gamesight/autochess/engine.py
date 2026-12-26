@@ -11,6 +11,7 @@ from collections.abc import Iterable
 from dataclasses import dataclass, field
 from typing import Any
 
+from gamesight.autochess.links import LinkTask, bond_counts, tasks_met
 from gamesight.autochess.models import BACK, BOTH, FRONT, Action, GameState, Slot, Unit, UnitInfo, merge_units
 from gamesight.autochess.profile import ChessProfile
 
@@ -67,6 +68,10 @@ class Planner:
         self._phase = _Phase()
         # 局里花选择堆在某个羁绊上的次数（奇美拉）：人数不够它就全失效，阵容里要算进去
         self.invested: dict[str, int] = {}
+        # 还没完成的羁绊任务，和现在一个值多少分：越到后面越要紧，只看通关那一刻
+        self.links: list[LinkTask] = []
+        self._link_worth = 0.0
+        self._link_needs: dict[str, list[int]] = {}  # 羁绊 → 各个任务要的人数；打分时按羁绊查，不逐个任务过
         self.targets = [_parse_target(item) for item in self.settings.get("lineups", [])]
         self.target: Target | None = None
         # 游戏里应用了哪套攻略就一直凑哪套
@@ -116,6 +121,10 @@ class Planner:
     def decide(self, state: GameState) -> Action:
         if self.target is None:  # 一个阶段里不换目标，否则站位和买卖会反复
             self.target = self.closest(state)
+        self._link_worth = self._worth_of_link(state) if self.links else 0.0
+        self._link_needs = {}
+        for task in self.links if self._link_worth else ():
+            self._link_needs.setdefault(task.bond, []).append(task.need)
         action = self._choose(state)
         self._phase.actions += 1
         if action.kind == "refresh":
@@ -125,6 +134,10 @@ class Planner:
         elif action.kind == "buy" and action.index < len(state.shop) and (info := state.shop[action.index]):
             self._phase.bought.add(info.name)
         return action
+
+    def _worth_of_link(self, state: GameState) -> float:
+        worth = self.settings["link_worth"]
+        return float(worth["final"] if self.is_final(state) else worth.get(str(state.plane), 0.0))
 
     def _choose(self, state: GameState) -> Action:
         over = self._phase.actions >= int(self.settings["max_actions_per_phase"])
@@ -171,6 +184,9 @@ class Planner:
             total += bond.weight * per_member * tier
             if tier:
                 total += float(self.settings.get("invested_bond", 1.5)) * self.invested.get(name, 0)
+            for need in self._link_needs.get(name, ()):
+                if count == need if bond.exact else count >= need:
+                    total += self._link_worth
         return total
 
     def _position(self, unit: Unit) -> str:
@@ -242,10 +258,17 @@ class Planner:
         pool = [copies[name] for name in sorted(copies)]
         shape = (len(state.front), len(state.back))
         best = self._improve([], pool, size, shape)
-        for name in self.invested:  # 一次换一个人凑不出差两个人的羁绊，所以再从「先凑够它」起头找一遍
-            bond = self.profile.bonds.get(name)
-            members = [item for item in pool if bond and name in item[1].info.bonds and item[1].star >= bond.min_star]
-            need = min(bond.tiers) if bond else 0
+        needs = {name: min(self.profile.bonds[name].tiers) for name in self.invested if name in self.profile.bonds}
+        if self._link_worth:
+            # 只替攻略本来就能凑到的这么找，别的碰巧凑到才算；全找一遍每一步要慢几倍
+            stars = {unit.name: unit.star for _slot, unit in pool}
+            aimed = tasks_met(self.profile, bond_counts(self.profile, self.target.stars), self.links) if self.target else []
+            for task in tasks_met(self.profile, bond_counts(self.profile, stars), aimed):
+                if task.need <= size:
+                    needs[task.bond] = max(needs.get(task.bond, 0), task.need)
+        for name, need in needs.items():  # 一次换一个人凑不出差两个人的羁绊，所以再从「先凑够它」起头找一遍
+            bond = self.profile.bonds[name]
+            members = [item for item in pool if name in item[1].info.bonds and item[1].star >= bond.min_star]
             if 0 < need <= min(len(members), size):
                 seed = sorted(members, key=lambda item: -self.power(item[1]))[:need]
                 other = self._improve(seed, [item for item in pool if item not in seed], size, shape)

@@ -22,6 +22,7 @@ from gamesight.autochess.engine import Planner
 from gamesight.autochess.guides import UNKNOWN_UNIT, GuideReader, GuideStore
 from gamesight.autochess.memory import MatchMemory, load_effects, save_effects
 from gamesight.autochess.models import Action, GameState, Slot, Unit, UnitInfo, merge_units
+from gamesight.autochess.links import LinkStore, LinkTask, bond_counts, parse_links, read_total, tasks_met
 from gamesight.autochess.perception import Look, Perception, Uncalibrated
 from gamesight.autochess.profile import ChessProfile, clean_name
 from gamesight.core.logging_service import log_service
@@ -55,7 +56,10 @@ _MAX_WAIT_SECONDS = 300  # 载入这类要等的画面最多等多久
 _HOME = {"armory", "recruit", "hack", "chimera", "prep", "shop", "detail", "guide", "guide_detail", "partners", "shop_odds", "equip_track", "bond_shop", "bond_shop_card", "bond_tip"}
 _STANDING = {"rank": "职级", "promotion_level": "晋升等级", "promotion": "周额外晋升点"}
 _OUTSIDE = {"lobby", "modes", "difficulty"}
-_NOT_A_SIGN = {"rank_up", "result", "result_sum", "reward", "loading", "network", "season", "mode_rules", "leave", *_OUTSIDE}  # 看到这些不能说明在打一局
+_NOT_A_SIGN = {"links", "rank_up", "result", "result_sum", "reward", "loading", "network", "season", "mode_rules", "leave", *_OUTSIDE}  # 看到这些不能说明在打一局
+_MAX_LINK_TRIES = 3  # 羁绊任务页被打断后最多重读几次
+_MAX_LINK_PAGES = 6
+_LINK_REWARD = 20  # 每个任务给的星琼，和页面上的总数对账用
 _MAX_BREAKS = 3  # 一局里最多接回几次
 _LEFT_LOOKS = 3  # 连着几眼都在局外才算断开
 _AREA_NAMES = {"front": "前台", "back": "后台", "bench": "备战席"}
@@ -103,6 +107,7 @@ class Options:
     mode: str = ""  # ui.json 的 modes 里的一种；空就用它的 default_mode
     choices: str = "hybrid"  # hybrid 本地拿不准才问；auto 只用本地规则；agent 每次都问
     ask_seconds: float = 240.0  # 请人选时最多等多久；本地模型和游戏抢显卡，一轮就要一两分钟
+    goal: str = ""  # links：挑能完成没做过的「羁绊链路」任务的阵容；空或 rank 只管打赢
     unfinished: str = "continue"  # 没打完的是另一种模式：continue 不影响职级的先打完它，stop 一律停下问人
     skip_if_full: bool | None = None  # None：只管不影响职级的模式，影响职级的积分满了也接着打
 
@@ -168,6 +173,7 @@ class ChessSession:
         options: Options,
         guides: GuideStore | None = None,
         memory: MatchMemory | None = None,
+        links: LinkStore | None = None,
     ) -> None:
         self.profile = profile
         self.device = device
@@ -229,11 +235,21 @@ class ChessSession:
         self._unanswered = self._choices_made = self._guide_tries = 0
         self._last_choice: tuple[Any, ...] = ()
         self._seen: GameState | None = None  # 最近一次读到的棋盘，几选一时拿来参考
+        self.links = links or LinkStore(season=str(profile.rules.get("season") or ""))
+        self._link_tries = 0
+        self._links_from = ""  # 这次运行开始时做完了几个
+        self._link_hopes: list[LinkTask] = []  # 最后一战的阵容能完成的
         self._guides = GuideReader(self, guides or GuideStore())
         self._guide_checked = self._equip_failed = False
         self._equip_misses = 0
         self._chose_difficulty = False
         self._fresh_node = True
+
+    @property
+    def link_tasks(self) -> list[LinkTask]:
+        """这次要顾着的羁绊任务；没选这个目标就是空的。"""
+
+        return self.links.open(ranked=bool(self._mode_entry().get("ranked"))) if self.options.goal == "links" else []
 
     # ---- 入口 ----
 
@@ -264,6 +280,7 @@ class ChessSession:
                     self.mode, self._detour = self._detour, ""
                     self._extra += 1
                     self._mode_seen = self._left_to_check = False
+            self._recheck_links()
         finally:
             self._report()
             self._remember()
@@ -677,6 +694,7 @@ class ChessSession:
         if look.screen_id == "shop":
             look = self._toggle_shop(look, want_open=False)
         state = self._read_state(look.frame)
+        self.planner.links = self.link_tasks
         if self._stage != (state.plane, state.node):
             self._stage = (state.plane, state.node)
             self.summary.reached = max(self.summary.reached, self._stage)
@@ -1191,6 +1209,9 @@ class ChessSession:
             if self._look().screen_id not in {"prep", "shop"}:
                 self.summary.fights += 1
                 self.memory.fights += 1
+                if self.planner.is_final(state):
+                    stars = {unit.name: unit.star for unit in state.units("front", "back")}
+                    self._link_hopes = tasks_met(self.profile, bond_counts(self.profile, stars), self.link_tasks)
                 self._hp = None
                 self._remember()
                 return
@@ -1605,6 +1626,7 @@ class ChessSession:
         if target is not None:
             wanted = "、".join(f"{unit}{'（主C）' if unit in target.carries else ''}" for unit in target.areas)
             lines.append(f"照着打的攻略：{target.title}，要凑 {wanted}")
+        lines += self._link_note(state)
         reply = answer, number, _who, _note = self.device.ask_choice("\n".join(lines), texts, self.options.ask_seconds)
         if answer == "stopped":
             raise Stopped
@@ -1612,6 +1634,20 @@ class ChessSession:
             raise ChessStuck(f"在「{name}」被要求停下", aborted=answer == "abort", expected=True)
         self._unanswered = 0 if number else self._unanswered + (answer != "unavailable")
         return reply
+
+    def _link_note(self, state: GameState | None) -> list[str]:
+        """这局想顺便完成的羁绊任务，和现在凑到几个。"""
+
+        target = self.planner.followed
+        if state is None or target is None or not (tasks := self.link_tasks):
+            return []
+        aimed = tasks_met(self.profile, bond_counts(self.profile, target.stars), tasks)
+        if not aimed:
+            return []
+        now = bond_counts(self.profile, {unit.name: unit.star for unit in state.units("front", "back")})
+        most = {task.bond: max(other.need for other in aimed if other.bond == task.bond) for task in aimed}
+        wanted = "、".join(f"{bond} 要 {need} 个（场上 {now[bond]}）" for bond, need in most.items())
+        return [f"这局还想完成羁绊任务，通关时场上要激活：{wanted}。输了就不算，所以先保证打赢，差不多的选项里再挑帮得上的（星徽、这些羁绊的角色）。"]
 
     def _pick_partners(self, look: Look) -> None:
         """羁绊凑够人数时弹出来，让从场上选几个角色：先选攻略主力，再选投入最多的。"""
@@ -1727,6 +1763,11 @@ class ChessSession:
     def _lobby(self, look: Look) -> bool:
         """主界面：接着打或去选模式；本周期积分已满、不用再打时返回 True。"""
 
+        if self.options.goal == "links" and self._link_tries < _MAX_LINK_TRIES:
+            self._link_tries += 1
+            self._read_links()
+            self._link_tries = _MAX_LINK_TRIES
+            raise LookAgain("看完羁绊任务，回到主界面")
         self._read_standing(look)
         if self.see.item("regions", "points").get("calibrated"):
             points = self._number("points", look.frame)
@@ -1742,6 +1783,64 @@ class ChessSession:
         if not self._press("begin", look, "去选模式"):
             raise ValueError("没找到开始的按钮")
         return False
+
+    def _read_links(self) -> None:
+        """打开「羁绊链路」，两页都翻完，记下哪些还没做。只看不领。"""
+
+        found: dict[tuple[str, int, bool], LinkTask] = {}
+        total = None
+        self._click_point("links", "看羁绊任务")
+        for tab, name in (("links_camp", "阵营羁绊"), ("links_style", "流派羁绊")):
+            if self._until(lambda image: self.see.look(image).screen_id == "links") is None:
+                raise LookAgain("羁绊任务页没有打开")
+            self._click_point(tab, name)
+            stale = 0
+            for _ in range(_MAX_LINK_PAGES):
+                self._pause(1.2)
+                look = self._look()
+                if look.screen_id != "links":
+                    raise LookAgain("看羁绊任务时换了画面")
+                total = read_total(look) or total
+                fresh = {task.key: task for task in parse_links(look, self.profile)}
+                stale = 0 if fresh.keys() - found.keys() else stale + 1
+                found |= fresh
+                if stale:
+                    break
+                width, height = look.size
+                self.device.drag((round(0.885 * width), round(0.444 * height)), (round(0.30 * width), round(0.444 * height)), "翻羁绊任务")
+        self.device.steps(['press_scan_codes(scan_code="Esc")'])
+        self._until(lambda image: self.see.look(image).screen_id == "lobby")
+        if not found:
+            raise ValueError("羁绊任务页一个任务都没读出来")
+        done = sum(task.done for task in found.values())
+        if total and (done * _LINK_REWARD, len(found) * _LINK_REWARD) != total:
+            log_service.warn("SCRIPT", f"♟️ 羁绊任务读到 {done}/{len(found)}，和页面上的 {total[0]}/{total[1]} 对不上，可能有没认出来的")
+        self.links.replace(found.values())
+        self._links_from = self._links_from or self.links.progress
+        names = "、".join(map(str, self.link_tasks))
+        log_service.info("SCRIPT", f"♟️ 羁绊任务完成 {self.links.progress}，这种模式还能做：{names or '没有了'}")
+
+    def _recheck_links(self) -> None:
+        """打完回到主界面再看一遍，报告里写真正完成了几个；没看成不影响这局的结果。"""
+
+        if self.options.goal != "links" or not self.summary.games:
+            return
+        try:
+            look = self._look()
+            if look.screen_id == "modes":
+                self.device.steps(['press_scan_codes(scan_code="Esc")'])
+                if self._until(lambda image: self.see.look(image).screen_id == "lobby") is None:
+                    return
+            elif look.screen_id != "lobby":
+                return
+            self._read_links()
+            self._report_links()
+        except (LookAgain, Uncalibrated, ValueError, ChessStuck) as error:
+            log_service.warn("SCRIPT", f"♟️ 打完没能再看一遍羁绊任务：{error}")
+
+    def _report_links(self) -> None:
+        now = self.links.progress
+        self.device.metric("chess_links", "羁绊任务", now if self._links_from in {"", now} else f"{self._links_from} → {now}")
 
     def _pick_mode(self, look: Look) -> bool:
         """只进要打的那个模式；进不去就停下，绝不换成另一个。返回 True 表示手上这局已经在别处结算完了。"""
@@ -1841,6 +1940,11 @@ class ChessSession:
             self.summary.wins += won
             self.summary.losses += lost
         outcome = "结束了，没看清胜负" if won == lost else "通关了" if won else "没有通关"
+        if self._link_hopes and won:  # 先按最后的阵容记，回到主界面再核对
+            met = {task.key for task in self._link_hopes}
+            self.links.replace(replace(task, done=task.done or task.key in met) for task in self.links.tasks)
+            log_service.info("SCRIPT", f"♟️ 这一局应该完成了羁绊任务：{'、'.join(map(str, self._link_hopes))}")
+        self._link_hopes = []
         if self._promoted:  # 首领没打死、撑到最后也算打完，照样晋升
             outcome, self._promoted = f"打完了，职级升到 {self._promoted}", ""
         log_service.info("SCRIPT", f"♟️ {'上' if leftover else '这'}一局{outcome}")
