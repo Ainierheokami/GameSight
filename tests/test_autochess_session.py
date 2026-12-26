@@ -2375,3 +2375,30 @@ def test_late_encounters_are_never_made_harder_for_a_reward(monkeypatch) -> None
     monkeypatch.setattr(game, "click", lambda x, y, reason="": clicked.append(x))
     session._choose("encounter", look)
     assert clicked == [105]
+
+
+def test_bond_cards_left_of_the_one_with_a_reward_waiting_are_read_too(monkeypatch) -> None:
+    game, at, drags = FakeGame(_profile()), {}, []
+    game.screen = "lobby"
+    cards = {"阵营": ["云上五骁", "仙舟舰队"], "流派": ["反击", "击破", "守护", "群攻", "治疗"]}
+    session = ChessSession(game.profile, game, game.see, Options(goal="links"), links=LinkStore(None, ""))
+
+    def drag(start, end, reason) -> None:
+        drags.append(end[0] > start[0])
+        tab = game.link_tab
+        at[tab] = max(0, min(len(cards[tab]) - 1, at.get(tab, 0) + (-1 if end[0] > start[0] else 1)))
+
+    def read(_look, _profile) -> list[LinkTask]:
+        spot = at.setdefault(game.link_tab, {"阵营": 0, "流派": 3}[game.link_tab])  # 群攻的奖励没领，一打开就停在它那里
+        return [LinkTask(cards[game.link_tab][spot], 4)]
+
+    monkeypatch.setattr(game, "drag", drag)
+    monkeypatch.setattr("gamesight.autochess.session.parse_links", read)
+    monkeypatch.setattr("gamesight.autochess.session.read_total", lambda look: (0, 140))
+    session._read_links()
+    assert {task.bond for task in session.links.tasks} == set(sum(cards.values(), [])) and True in drags
+    at.clear(), drags.clear()
+    game.screen = "lobby"
+    monkeypatch.setattr("gamesight.autochess.session.read_total", lambda look: (0, 80))
+    session._read_links()
+    assert True not in drags  # 往右翻一遍就够数，不再回头

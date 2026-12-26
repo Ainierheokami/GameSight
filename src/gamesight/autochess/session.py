@@ -1957,24 +1957,14 @@ class ChessSession:
         found: dict[tuple[str, int, bool], LinkTask] = {}
         total = None
         self._click_point("links", "看羁绊任务")
-        for tab, name in (("links_camp", "阵营羁绊"), ("links_style", "流派羁绊")):
-            if self._until(lambda image: self.see.look(image).screen_id == "links") is None:
-                raise LookAgain("羁绊任务页没有打开")
-            self._click_point(tab, name)
-            stale = 0
-            for _ in range(_MAX_LINK_PAGES):
-                self._pause(1.2)
-                look = self._look()
-                if look.screen_id != "links":
-                    raise LookAgain("看羁绊任务时换了画面")
-                total = read_total(look) or total
-                fresh = {task.key: task for task in parse_links(look, self.profile)}
-                stale = 0 if fresh.keys() - found.keys() else stale + 1
-                found |= fresh
-                if stale:
-                    break
-                width, height = look.size
-                self.device.drag((round(0.885 * width), round(0.444 * height)), (round(0.30 * width), round(0.444 * height)), "翻羁绊任务")
+        for backward in (False, True):  # 有奖励没领时，一打开就滚到那张卡，它左边的往回翻才看得到
+            for tab, name in (("links_camp", "阵营羁绊"), ("links_style", "流派羁绊")):
+                if self._until(lambda image: self.see.look(image).screen_id == "links") is None:
+                    raise LookAgain("羁绊任务页没有打开")
+                self._click_point(tab, name)
+                total = self._turn_link_pages(found, backward) or total
+            if not total or len(found) * _LINK_REWARD >= total[1]:
+                break
         self.device.steps(['press_scan_codes(scan_code="Esc")'])
         self._until(lambda image: self.see.look(image).screen_id == "lobby")
         if not found:
@@ -1989,6 +1979,27 @@ class ChessSession:
         self._links_from = self._links_from or self.links.progress
         names = "、".join(map(str, self.link_tasks))
         log_service.info("SCRIPT", f"♟️ 羁绊任务完成 {self.links.progress}，这种模式还能做：{names or '没有了'}")
+
+    def _turn_link_pages(self, found: dict[tuple[str, int, bool], LinkTask], backward: bool) -> tuple[int, int] | None:
+        """往一个方向翻到头，读到的放进 found；返回页面上写的总数。"""
+
+        total, last = None, None
+        ends = (0.30, 0.885) if backward else (0.885, 0.30)
+        for _ in range(_MAX_LINK_PAGES):
+            self._pause(1.2)
+            look = self._look()
+            if look.screen_id != "links":
+                raise LookAgain("看羁绊任务时换了画面")
+            total = read_total(look) or total
+            fresh = {task.key: task for task in parse_links(look, self.profile)}
+            found |= fresh
+            if fresh.keys() == last:
+                break
+            last = fresh.keys()
+            width, height = look.size
+            start, end = ((round(x * width), round(0.444 * height)) for x in ends)
+            self.device.drag(start, end, "翻羁绊任务")
+        return total
 
     def _recheck_links(self) -> None:
         """打完回到主界面再看一遍，报告里写真正完成了几个；没看成不影响这局的结果。"""
