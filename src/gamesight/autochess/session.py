@@ -49,6 +49,7 @@ _MAX_FAILURES = 4
 _MAX_RELOOKS = 12
 _MAX_ORBS = 14
 _EQUIP_TRIES = 3  # 一件装备换过几个人都穿不上，就换下一件
+_UNFIT_TIMES = 2  # 同一件给同一个人白拖过几次，这一局就不再试
 _MAX_EQUIP_MISSES = 6  # 一个备战阶段里最多白拖几次
 _MAX_GUIDE_TRIES = 6  # 读攻略要点几十下，用户一动键鼠就得重来，多给几次
 _MAX_UNANSWERED = 2  # 连着这么多次没人回答，这次运行就不再问
@@ -226,6 +227,8 @@ class ChessSession:
         self._promoted = ""
         self._gift_for = ""  # 好运令牌用在了谁身上，几选一时写进材料
         self._tools: list[tuple[np.ndarray, str]] = []  # 见过的道具图标和名字
+        self._unfit: list[tuple[np.ndarray, Counter[str]]] = []  # 装备图标，和谁试过几次都穿不上
+        self._stubborn: list[np.ndarray] = []  # 换装备的道具对它没用的装备图标
         # 装备效果：点「查看详情」读来的，存在对局存档旁边，下次遇到同一件不用再点
         self._effects_path = self.memory.path.with_name("items.json") if self.memory.path else None
         self._effects = load_effects(self._effects_path, self.memory.season)
@@ -444,6 +447,8 @@ class ChessSession:
         self.planner.followed = None
         self._board.clear()
         self._halfway = None
+        self._unfit.clear()
+        self._stubborn.clear()
         while True:
             self._pause(0.0)
             look = self._look()
@@ -860,14 +865,33 @@ class ChessSession:
         if self.see.item("regions", "node_kind").get("calibrated"):
             state.last_node_of_plane = str(self.profile.ui["boss_word"]) in self.see.read_region(frame, "node_kind").text
         if self.see.item("slots", "items").get("calibrated") and not self._equip_failed:
-            count = self.see.slot_count("items")  # 从上往下连着排，遇到空的就到头了
-            state.spare_items = next((i for i in range(count) if not self.see.occupied(frame, "items", i)), count)
+            self._read_bag(state, frame)
         if self.see.item("slots", "tools").get("calibrated"):
             state.tools = self._read_tools(frame)
         self.summary.hp = self._hp = hp
         self._just_fought = False
         self.planner.invested = self.memory.invested
         return state
+
+    def _read_bag(self, state: GameState, frame: np.ndarray) -> None:
+        """装备栏有几件：从上往下连着排，遇到空的就到头了；顺便认出谁都试过穿不上的。"""
+
+        count = self.see.slot_count("items")
+        state.spare_items = next((i for i in range(count) if not self.see.occupied(frame, "items", i)), count)
+        state.no_fit = {}
+        for index in range(state.spare_items) if self._unfit else ():
+            tried = self._tried(self.see.signature(frame, "items", index))
+            if names := frozenset(name for name, times in tried.items() if times >= _UNFIT_TIMES):
+                state.no_fit[index] = names
+
+    def _tried(self, mark: np.ndarray) -> Counter[str]:
+        return next((names for seen, names in self._unfit if self.see.same_signature(seen, mark, 14.0)), Counter())
+
+    def _count_worn(self, frame: np.ndarray, slot: Slot, unit: Unit) -> Unit:
+        """穿了几件以画面为准；两件简易的会合成一件，光靠记会越记越多。"""
+
+        worn = self.see.worn(frame, slot.area, slot.index)
+        return unit if worn is None or worn == unit.items else replace(unit, items=worn)
 
     def _read_tools(self, frame: np.ndarray) -> list[str]:
         """道具只有图标：没见过的点开读名字，记住图标，下次不用再点。读不出来的不用。"""
@@ -943,6 +967,7 @@ class ChessSession:
                 if unit is None:
                     unit = self._inspect(slot, seen)
                     frame = self.device.frame()
+                unit = self._count_worn(seen, slot, unit)
                 self._board[slot] = self._known(seen, slot, unit)
                 state.put(slot, unit)
 
@@ -1214,18 +1239,22 @@ class ChessSession:
         if after is None:  # 多半是这个人穿满了，换个人；换了人还不行就是这件不能穿，换下一件
             self.planner.block(action)
             self.planner.refused[unit.name] += 1
+            if not (tried := self._tried(before[action.index])):
+                self._unfit.append((before[action.index], tried))
+            tried[unit.name] += 1
             self._equip_misses += 1
             log_service.info("SCRIPT", f"♟️ {unit.name} 穿不上这件")
             if self._equip_misses % _EQUIP_TRIES == 0:
-                state.misfits.append(state.item_at)
-                state.item_at += 1
+                if not any(self.see.same_signature(mark, before[action.index], 14.0) for mark in self._stubborn):
+                    state.misfits.append(action.index)
+                state.item_at = action.index + 1
             if self._equip_misses >= _MAX_EQUIP_MISSES:
                 state.spare_items, self._equip_failed = 0, True
             return True
         self.planner.refused.pop(unit.name, None)
-        unit = replace(unit, items=min(3, unit.items + 1))
+        unit = self._count_worn(self._settled(), slot, replace(unit, items=min(3, unit.items + 1)))
         state.put(slot, unit)
-        state.spare_items -= 1
+        self._read_bag(state, self.device.frame())
         self._board[slot] = self._known(after, slot, unit)
         return True
 
@@ -1242,7 +1271,12 @@ class ChessSession:
             return any(not self.see.same_signature(old, self.see.signature(image, *mark)) for old, mark in zip(before, marks, strict=True))
 
         if self._until(used) is None:
-            return False
+            if target.area != "items":
+                return False
+            log_service.info("SCRIPT", f"♟️ {action.reason}：这件换不了，以后不再试")
+            self._stubborn.append(before[target.index])
+            state.misfits.remove(target.index)
+            return True
         self._pause(0.8)
         if self._look().screen_id != "prep":
             self._gift_for = _slot_name(target)
@@ -1250,14 +1284,28 @@ class ChessSession:
                 where = _AREA_NAMES[target.area]
                 self._gift_for = f"{unit.name}（{unit.star} 星，在{where}，已穿 {unit.items} 件）"
             raise LookAgain("用道具后弹出了选择")
-        name = state.tools.pop(action.index)
+        name = state.tools[action.index]
+        frame = self._settled()
+        state.tools = self._read_tools(frame)  # 同一种能叠好几个，用掉一个不一定就没了
         if target.area == "items":
             log_service.info("SCRIPT", f"♟️ {name}换出了一件新装备")
             state.misfits.remove(target.index)
             state.item_at = min(state.item_at, target.index)
             self._equip_misses = 0
             self.planner.forget_item(target.index)
+        else:
+            unit = state.at(target)
+            assert unit is not None
+            state.put(target, replace(unit, items=0))
+            self._board[target] = self._known(frame, target, replace(unit, items=0))
+            self._read_bag(state, frame)
+            state.item_at, state.misfits = 0, []
+            self.planner.forget_items()
         return True
+
+    def _settled(self) -> np.ndarray:
+        self._pause(0.4)
+        return self.device.frame()
 
     def _fight(self, state: GameState) -> None:
         if not state.units("front"):

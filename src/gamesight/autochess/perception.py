@@ -280,6 +280,19 @@ class Perception:
                 best = max(best, sorted(float(side.mean()) for side in sides)[1])
         return best >= float(entry.get("framed_level", 0.8))
 
+    def worn(self, frame: np.ndarray, group: str, index: int) -> int | None:
+        """头像下面排着几件装备；没校准返回 None。图标居中连着排，看有花纹的那一段有多宽。"""
+
+        rule = self.ui.get("worn", {})
+        if not rule.get("calibrated") or group not in rule["below"]:
+            return None
+        height = frame.shape[0]
+        x, y = self.slot_center(group, index, (frame.shape[1], height), frame)
+        top, tall, pitch = (round(float(value) * height) for value in (rule["below"][group], rule["height"], rule["pitch"]))
+        band = frame[y + top : y + top + tall, max(0, x - round(1.38 * pitch)) : x + round(1.38 * pitch), :3].astype(np.float32)
+        busy = np.flatnonzero(band.std(axis=0).max(axis=1) >= float(rule["std"]))
+        return min(3, round((busy[-1] - busy[0] + 1) / pitch)) if busy.size else 0
+
     def signature(self, frame: np.ndarray, group: str, index: int) -> np.ndarray:
         """格子的小缩略图，用来判断里面的角色有没有变，不用素材库。"""
 

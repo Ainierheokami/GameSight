@@ -141,7 +141,7 @@ class Planner:
 
     def _choose(self, state: GameState) -> Action:
         over = self._phase.actions >= int(self.settings["max_actions_per_phase"])
-        steps = (self._buy, self._level_up, self._refresh, self._sell_surplus, self._arrange, self._use_tool, self._equip)
+        steps = (self._buy, self._level_up, self._refresh, self._cash_out, self._sell_surplus, self._arrange, self._use_tool, self._equip)
         if self.is_final(state):  # 最后一战钱没别的用处：升得上去就先升，多上一个人比多买一张牌有用
             steps = (self._level_up, *steps)
         # 动作次数用完时只把人摆好就开打，不再买卖
@@ -297,6 +297,18 @@ class Planner:
                 break
         return best
 
+    def _fielding(self, state: GameState) -> Lineup:
+        """这一场该上谁。羁绊任务只看通关那一刻，前面的场次只按强弱排，凑任务的人先在备战席等着。"""
+
+        if not self._link_worth or self.is_final(state):
+            return self.best_lineup(state)
+        worth, needs = self._link_worth, self._link_needs
+        self._link_worth, self._link_needs = 0.0, {}
+        try:
+            return self.best_lineup(state)
+        finally:
+            self._link_worth, self._link_needs = worth, needs
+
     # ---- 钱 ----
 
     def in_danger(self, state: GameState) -> bool:
@@ -311,7 +323,7 @@ class Planner:
         if self.is_final(state):
             return 0
         step = self.profile.interest_step
-        limit = int(self.settings["danger_reserve"]) if self.in_danger(state) else int(
+        limit = int(self.settings["danger_reserve"]) if self.in_danger(state) else int(self.settings["closing_reserve"]) if self._closing(state) else int(
             self.settings["reserve_by_plane"].get(str(state.plane), step * self.profile.interest_cap)
         )  # fmt: skip
         if state.last_fight_lost:  # 刚输：先把战力补回来，再断一次连胜比少拿利息更亏
@@ -319,6 +331,22 @@ class Planner:
         if state.last_node_of_plane:  # 首领战前舍得花，输了比少拿利息亏
             limit = min(limit, int(self.settings["boss_reserve"]))
         return min(limit, state.gold // step * step)
+
+    def _closing(self, state: GameState) -> float:
+        """最后一个位面里，刷新一次平均能凑齐几个只差一张的角色（按商店概率和同费用的角色数估）。"""
+
+        if state.plane < int(self.profile.rules["match"]["planes"]):
+            return 0.0
+        wanted = {state.at(slot).name for slot in self.best_lineup(state).slots} | set(self.target.areas if self.target else ())  # type: ignore[union-attr]
+        odds, size = self.profile.rules["shop"]["odds"].get(str(state.level), []), int(self.profile.rules["shop"]["size"])
+        same_cost = Counter(info.cost for info in self.profile.units.values())
+        total = 0.0
+        for name in wanted:
+            if state.copies(name) == 2:
+                cost = next(unit.info.cost for unit in state.units() if unit.name == name)
+                if 1 <= cost <= len(odds):
+                    total += size * float(odds[cost - 1]) / 100 / max(1, same_cost[cost])
+        return total
 
     def wanted_level(self, state: GameState) -> int:
         level = 0
@@ -347,6 +375,8 @@ class Planner:
         gain = max(0.0, self.best_lineup(after, horizon).score - before)
         if same < 2:
             progress = float(self.settings["pair_progress" if same else "single_progress"])
+            if not same and self.is_final(state):
+                progress = 0.0  # 没有下一场了，单张攒着没用
             gain += progress * self.power(Unit(info))
         return gain
 
@@ -392,6 +422,11 @@ class Planner:
         if self.settings["finish_level_in_trouble"] and (self.in_danger(state) or state.last_fight_lost):
             if missing and -(-missing // self.profile.exp_gain) * cost > state.gold:
                 return None  # 这一场升不上去，经验帮不上忙，钱留给找角色
+        if missing and (chance := self._closing(state)):
+            # 同样的钱拿去刷商店，多半能凑齐一个升星，就先不升级
+            rolls = -(-missing // self.profile.exp_gain) * cost / (state.refresh_cost or self.profile.refresh_cost)
+            if chance * rolls >= float(self.settings["closing_worth"]):
+                return None
         if missing:
             total = -(-missing // self.profile.exp_gain) * cost  # 升到下一级还要花多少
             left = state.gold - total
@@ -404,12 +439,12 @@ class Planner:
     def _refresh(self, state: GameState) -> Action | None:
         if not state.shop or state.free_slot("bench") is None:
             return None
-        most = int(self.settings["max_refreshes_per_phase"])
+        most = int(self.settings["final_refreshes" if self.is_final(state) else "max_refreshes_per_phase"])
         if state.free_refresh > 0 and self._phase.refreshes < 3 * most:
             return Action("refresh", reason="有免费刷新")
         if self._phase.refreshes >= most:
             return None
-        cost, urgent = state.refresh_cost or self.profile.refresh_cost, self.in_danger(state) or state.last_node_of_plane
+        cost, urgent = state.refresh_cost or self.profile.refresh_cost, self.in_danger(state) or state.last_node_of_plane or self._closing(state) > 0
         spendable = state.gold - self.reserve(state)
         roll_level = min(self.target.roll_level if self.target else 9, 7) or int(self.settings["refresh_from_level"])
         if not urgent and state.level < roll_level:
@@ -440,6 +475,8 @@ class Planner:
         done = {name for name in wanted if self.target and self.target.stars.get(name, 0) == 1}
         singles = (
             [item for item in singles if item[2].name not in wanted and state.copies(item[2].name, 1) < 2]
+            # 攻略里没有、上场也轮不到的二星，不值得为它卖掉攻略要的单张
+            or [item for item in spare if item[2].star == 2 and item[2].name not in wanted and state.copies(item[2].name, 2) < 2]
             or [item for item in singles if item[2].name not in done or state.copies(item[2].name) > 1]
             or singles
         )
@@ -452,6 +489,22 @@ class Planner:
             return None
         return Action("sell", source=Slot("bench", index), reason=f"卖掉用不上的 {unit.name}")
 
+    def _cash_out(self, state: GameState) -> Action | None:
+        """最后一战：备战席上不上场、也凑不成升星的都换成钱，接着刷商店。"""
+
+        if not self.is_final(state) or self._phase.refreshes >= int(self.settings["final_refreshes"]):
+            return None
+        needed = set(self.best_lineup(state).slots)
+        spare = [
+            (self.power(unit), slot.index, unit)
+            for slot, unit in state.slots("bench")
+            if slot not in needed and state.copies(unit.name, unit.star) < 2 and not self._phase.blocked[Action("sell", source=slot).key()]
+        ]
+        if not spare:
+            return None
+        _value, index, unit = min(spare, key=lambda item: item[:2])
+        return Action("sell", source=Slot("bench", index), reason=f"最后一战，卖掉不上场的 {unit.name} 换钱刷商店")
+
     def _sell_surplus(self, state: GameState) -> Action | None:
         if len(state.units("bench")) <= int(self.settings["bench_keep"]):
             return None
@@ -460,7 +513,7 @@ class Planner:
     def _arrange(self, state: GameState) -> Action | None:
         """每次只走一步，每一步都让「该上场的在场上」或「站对地方的」多一个，所以一定会停。"""
 
-        lineup = self.best_lineup(state)
+        lineup = self._fielding(state)
         wanted = {slot: "front" for slot in lineup.front} | {slot: "back" for slot in lineup.back}
         incoming = sorted((slot for slot in wanted if slot.area == "bench"), key=lambda slot: slot.index)
         outgoing = [slot for slot, _unit in state.slots("front", "back") if slot not in wanted]
@@ -486,13 +539,22 @@ class Planner:
         return None
 
     def _use_tool(self, state: GameState) -> Action | None:
-        """道具不留过夜：能挑装备的给主力，能换装备的用在谁都穿不上的那件上。"""
+        """道具不留过夜：能挑装备的给主力，能换装备的用在谁都穿不上的那件上，能拆装备的拆不上场的人。"""
 
         rules = self.settings.get("tools", {})
         for index, name in enumerate(state.tools):
             use = rules.get(name)
             if use == "gift" and (gift := self._equip_target(state, "tool", index)) is not None:
                 return Action("tool", index=index, target=gift[0], reason=f"{name}用在 {gift[1].name} 身上")
+            if use == "strip" and any(unit.items < MAX_ITEMS for unit in state.units("front", "back")):
+                idle = [
+                    (unit.items, -slot.index, slot)
+                    for slot, unit in state.slots("bench")
+                    if unit.items and not self._phase.blocked[Action("tool", index=index, target=slot).key()]
+                ]
+                if idle:
+                    slot = max(idle)[2]
+                    return Action("tool", index=index, target=slot, reason=f"用{name}拆下 {state.at(slot).name} 的装备给场上的人")  # type: ignore[union-attr]
             if use == "reroll" and state.misfits and any(unit.items < MAX_ITEMS for unit in state.units("front", "back")):
                 return Action("tool", index=index, target=Slot("items", state.misfits[0]), reason=f"用{name}把穿不上的装备换一件")
         return None
@@ -504,10 +566,18 @@ class Planner:
         for key in [key for key in self._phase.blocked if key[0] == "equip" and key[1] == index]:
             del self._phase.blocked[key]
 
+    def forget_items(self) -> None:
+        """装备栏整个重排了，按格子记的都不算数。"""
+
+        self.refused.clear()
+        for key in [key for key in self._phase.blocked if key[0] == "equip"]:
+            del self._phase.blocked[key]
+
     def _equip(self, state: GameState) -> Action | None:
-        if state.item_at >= state.spare_items or (found := self._equip_target(state, "equip", state.item_at)) is None:
-            return None
-        return Action("equip", index=state.item_at, target=found[0], reason=f"装备给 {found[1].name}")
+        for index in range(state.item_at, state.spare_items):  # 这件没人能穿就看下一件
+            if (found := self._equip_target(state, "equip", index)) is not None:
+                return Action("equip", index=index, target=found[0], reason=f"装备给 {found[1].name}")
+        return None
 
     def _equip_target(self, state: GameState, kind: str, index: int) -> tuple[Slot, Unit] | None:
         carries = self.target.carries if self.target is not None else frozenset()
@@ -515,6 +585,7 @@ class Planner:
             (slot, unit)
             for slot, unit in state.slots("front", "back")
             if unit.items < MAX_ITEMS
+            and not (kind == "equip" and unit.name in state.no_fit.get(index, ()))
             and (unit.star >= 2 or state.plane >= 2 or unit.name in carries or state.last_node_of_plane or self.in_danger(state))
             and not self._phase.blocked[Action(kind, index=index, target=slot).key()]
         ]

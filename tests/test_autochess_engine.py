@@ -337,3 +337,77 @@ def test_a_guide_unit_that_is_already_complete_outlasts_a_useless_pair(profile) 
     assert planner._sell_worst(state).source.index in (1, 2)
     planner.target = Target("", {"景元": "back"}, {"景元": 3}, frozenset())  # 还要升星的，一张不比对子值钱
     assert planner._sell_worst(state).source is not None
+
+
+def _one_short(profile) -> GameState:
+    """最后一个位面，三个 4 费角色各有两张，差一张升星。"""
+
+    state = GameState(plane=3, node=4, hp=100, gold=31, level=8, exp=28, exp_need=72, capacity=8)
+    fours = [info for info in profile.units.values() if info.cost == 4][:3]
+    for index, info in enumerate(fours):
+        state.front[index] = Unit(info)
+        state.bench[index] = Unit(info)
+    others = [info for info in profile.units.values() if info.cost == 2][:5]
+    for index, info in enumerate(others):
+        state.back[index] = Unit(info, 2)
+    state.shop = [None] * 5
+    return state
+
+
+def test_late_gold_goes_into_finding_the_last_copy_before_a_level(profile) -> None:
+    planner, state = Planner(profile), _one_short(profile)
+    planner.begin_phase()
+    assert planner.decide(state).kind == "refresh"
+    for slot, _unit_ in state.slots("bench"):  # 没有只差一张的，就照旧留着利息
+        state.put(slot, None)
+    planner.begin_phase()
+    assert planner.decide(state).kind != "refresh"
+
+
+def test_the_last_fight_turns_idle_units_into_gold(profile) -> None:
+    planner, state = Planner(profile), _one_short(profile)
+    state.node, state.last_node_of_plane, state.gold, state.level, state.exp_need = 7, True, 0, 8, 72
+    idle = next(info for info in profile.units.values() if info.cost == 1)
+    state.bench[8] = Unit(idle)
+    planner.begin_phase()
+    sold = []
+    while (action := planner.decide(state)).kind == "sell":
+        sold.append(state.at(action.source).name)
+        state.put(action.source, None)
+    assert sold == [idle.name]  # 差一张就升星的不卖
+
+
+def test_link_tasks_do_not_pull_weaker_units_in_before_the_last_fight(profile) -> None:
+    from gamesight.autochess.links import LinkTask
+
+    planner, state = Planner(profile), GameState(plane=3, node=4, capacity=2)
+    state.front[0], state.front[1] = _unit("甲", 4, 2, bonds=("能量",)), _unit("乙", 4, 2, bonds=("治疗",))
+    chasers = [info for info in profile.units.values() if "追击" in info.bonds][:2]
+    state.bench[0], state.bench[1] = Unit(chasers[0]), Unit(chasers[1])
+    planner.followed = Target("攻略", {info.name: "" for info in chasers}, {info.name: 1 for info in chasers}, frozenset())
+    planner.links = [LinkTask("追击", 2)]
+    planner.settings["link_worth"] = {"3": 50.0, "final": 50.0}
+    planner.begin_phase()
+    planner.decide(state)
+    assert {slot.area for slot in planner._fielding(state).slots} == {"front"}
+    state.last_node_of_plane = True
+    planner.decide(state)
+    assert {slot.area for slot in planner._fielding(state).slots} == {"bench"}
+
+
+def test_a_useless_combined_unit_is_sold_before_a_guide_single(profile) -> None:
+    planner, state = Planner(profile), GameState(plane=3, node=2, capacity=1)
+    state.front[0] = _unit("主力", 5, 3)
+    planner.target = planner.followed = Target("攻略", {"要凑的": "front"}, {"要凑的": 2}, frozenset())
+    state.bench[0], state.bench[1], state.bench[2] = _unit("要凑的", 4), _unit("没用的", 1, 2), _unit("替补", 5, 2)
+    assert planner._sell_worst(state).source == Slot("bench", 1)
+
+
+def test_gear_somebody_cannot_wear_goes_to_others_and_does_not_block_the_next_piece(profile) -> None:
+    planner, state = Planner(profile), GameState(plane=2, capacity=2, spare_items=2)
+    state.front[0], state.front[1] = _unit("甲", 4, 2), _unit("乙", 2, 2)
+    planner.begin_phase()
+    state.no_fit = {0: frozenset({"甲"})}
+    assert planner._equip(state).target == Slot("front", 1)
+    state.no_fit = {0: frozenset({"甲", "乙"})}
+    assert planner._equip(state).index == 1

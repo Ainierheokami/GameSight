@@ -101,6 +101,8 @@ class FakeGame:
         self.useless_items = 0  # 最上面几件不是能穿的
         self.twin = False  # 后台最左边多一个召唤出来的分身，整排往右挪
         self.tools: list[str] = []  # 装备栏上面那排道具，从右往左
+        self.stripped: list[str] = []
+        self.stubborn, self.furnace_tries = False, 0  # 冶金炉对那件装备没用
         self.tool_shown = ""
         self.tools_read: list[str] = []
         self.gifted = ""  # 好运令牌用在了谁身上
@@ -290,6 +292,14 @@ class FakeGame:
                 self._shop(frame)
         return frame
 
+    def _wear(self, frame) -> None:
+        rule = self.profile.ui["worn"]
+        tall, pitch = round(rule["height"] * HEIGHT), round(rule["pitch"] * HEIGHT)
+        for slot, unit in self.sim.state.slots():
+            x, y = self.see.slot_center(slot.area, slot.index, (WIDTH, HEIGHT), frame)
+            y, half = y + round(rule["below"][slot.area] * HEIGHT), unit.items * pitch // 2
+            frame[y : y + tall // 2, x - half : x + half] = 230
+
     def _prep(self, frame) -> None:
         regions, buttons, state = self.profile.ui["regions"], self.profile.ui["buttons"], self.sim.state
         if self.twin:
@@ -306,6 +316,7 @@ class FakeGame:
             for index, unit in enumerate(state.area(area)):
                 if unit:
                     self._paint(frame, area, index, f"{unit.name}{unit.star}{unit.items}")
+        self._wear(frame)
         if self.detail is None:
             self._write("商店", buttons["open_shop"]["region"])
             if self.auras:
@@ -528,6 +539,14 @@ class FakeGame:
             name = self.tools[source[1]]
             if name == "好运令牌":
                 self.gifted, self.screen = self.sim.state.at(Slot(*target)).name, "luck_token"
+            elif name == "拆装扳手":
+                unit = self.sim.state.at(Slot(*target))
+                self.stripped.append(unit.name)
+                self.sim.state.spare_items += unit.items
+                self.sim.state.put(Slot(*target), Unit(unit.info, unit.star, 0))
+            elif self.stubborn:
+                self.furnace_tries += 1
+                return
             else:
                 assert name == "冶金炉" and target[0] == "items" and target[1] < self.useless_items
                 self.useless_items -= 1
@@ -2291,3 +2310,29 @@ def test_the_furnace_is_used_only_on_items_nobody_can_wear() -> None:
     _session(game).run()
     assert game.tools == ["拆装扳手"] and game.useless_items == 0
     assert any(unit.items for unit in game.sim.state.units())
+
+
+def test_an_item_the_furnace_cannot_change_is_not_tried_again_every_node() -> None:
+    game = _dressed_game()
+    game.tools, game.sim.state.spare_items, game.useless_items, game.stubborn = ["冶金炉"], 1, 1, True
+    session = _session(game)
+    session.run()
+    assert game.furnace_tries == 1 and game.tools == ["冶金炉"]
+
+
+def test_the_wrench_takes_gear_off_a_benched_character() -> None:
+    game = _dressed_game()
+    spare = list(game.profile.units.values())[0]
+    game.sim.state.put(Slot("bench", 4), Unit(spare, 1, 3))
+    game.tools = ["拆装扳手"]
+    _session(game).run()
+    assert game.stripped == [spare.name] and not game.tools
+    assert sum(unit.items for unit in game.sim.state.units("front", "back")) >= 3
+
+
+def test_worn_gear_is_counted_from_the_picture() -> None:
+    game = _dressed_game()
+    game.sim.state.put(Slot("bench", 8), Unit(list(game.profile.units.values())[4], 1, 2))
+    game.sim.state.put(Slot("front", 1), Unit(list(game.profile.units.values())[1], 2, 3))
+    frame = game.frame()
+    assert [game.see.worn(frame, "bench", 8), game.see.worn(frame, "front", 1), game.see.worn(frame, "front", 0)] == [2, 3, 0]

@@ -63,6 +63,8 @@ class GameState:
     item_at: int = 0
     # 哪几件是换过几个人都穿不上的
     misfits: list[int] = field(default_factory=list)
+    # 哪一格的装备，谁试过穿不上
+    no_fit: dict[int, frozenset[str]] = field(default_factory=dict)
     # 装备栏上面那排道具的名字，从右往左；没认出来的是空字
     tools: list[str] = field(default_factory=list)
     last_fight_lost: bool = False
@@ -99,7 +101,7 @@ class GameState:
         return sum(1 for unit in self.units() if unit.name == name and unit.star == star)
 
     def clone(self) -> GameState:
-        return replace(self, shop=list(self.shop), front=list(self.front), back=list(self.back), bench=list(self.bench), misfits=list(self.misfits), tools=list(self.tools))
+        return replace(self, shop=list(self.shop), front=list(self.front), back=list(self.back), bench=list(self.bench), misfits=list(self.misfits), no_fit=dict(self.no_fit), tools=list(self.tools))
 
 
 @dataclass(frozen=True, slots=True)

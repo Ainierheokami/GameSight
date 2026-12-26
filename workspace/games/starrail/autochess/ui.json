@@ -189,6 +189,7 @@
     "market_blank": {"at": "0.5000 0.7315", "screens": ["market"], "calibrated": true, "source": "4.8 真机截图", "note": "后台和备战席中间的空地，点了会关掉黑市"},
     "tip_blank": {"at": "0.5000 0.9583", "screens": ["bond_tip"], "calibrated": true, "source": "4.7 真机截图"}
   },
+  "worn": {"below": {"front": 0.0741, "back": 0.0741, "bench": 0.0704}, "height": 0.012, "pitch": 0.0398, "std": 16, "calibrated": true, "source": "4.8 真机截图", "note": "头像下面那排装备图标：离格子中心多远、取多高一条、一件多宽；取图标下半段，上半段会沾上头像的光"},
   "slots": {
     "shop": {"centers": ["0.2555 0.1528", "0.3957 0.1528", "0.5355 0.1528", "0.6750 0.1528", "0.8156 0.1528"], "size": "0.1203 0.2403", "screens": ["shop"], "calibrated": true, "source": "4.7 真机截图", "note": "商店五张牌。name/bonds/cost/position_* 是牌内部的相对位置", "center_y_note": "centers 是点击点；牌的上沿见 top", "top": "0.0611", "name": "0.00 0.85 0.62 0.15", "cost": "0.70 0.85 0.30 0.15", "bonds": "0.18 0.44 0.60 0.41", "trial": "0.80 0.20 0.20 0.13", "position_top": "0.902 0.064", "position_bottom": "0.902 0.133"},
     "bench": {"centers": ["0.2289 0.8431", "0.2938 0.8431", "0.3588 0.8431", "0.4237 0.8431", "0.4886 0.8431", "0.5535 0.8431", "0.6184 0.8431", "0.6834 0.8431", "0.7483 0.8431"], "size": "0.0547 0.1111", "screens": ["prep", "shop"], "calibrated": true, "source": "4.7 真机截图"},
