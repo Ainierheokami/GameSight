@@ -164,6 +164,12 @@ def _new_text(look: Look, before: set[str], name: str) -> str:
     return text[:240] if len(re.findall(r"[\u4e00-\u9fff]", text)) >= 6 else ""
 
 
+def _remembered(info: UnitInfo | None, item: dict[str, Any]) -> UnitInfo | None:
+    """存着的那个角色：站位和是不是试用，按当时从画面上读到的来。"""
+
+    return info and replace(info, trial=bool(item["trial"]), position=item.get("position") or info.position)
+
+
 class ChessSession:
     def __init__(
         self,
@@ -304,7 +310,7 @@ class ChessSession:
             memory.board = [
                 {
                     "area": slot.area, "index": slot.index, "name": item.unit.name, "star": item.unit.star, "items": item.unit.items,
-                    "trial": item.unit.info.trial, "stars": item.stars, "signature": item.signature.round().astype(int).tolist(),
+                    "trial": item.unit.info.trial, "position": item.unit.info.position, "stars": item.stars, "signature": item.signature.round().astype(int).tolist(),
                 }
                 for slot, item in self._board.items()
             ]  # fmt: skip
@@ -328,9 +334,9 @@ class ChessSession:
             self._carried, self._own_match = memory.fights, True
             self._choices_made += memory.choices
         for item in memory.board:
-            info = self.profile.units.get(item["name"])
-            if info is not None:
-                unit = Unit(replace(info, trial=bool(item["trial"])), int(item["star"]), int(item["items"]))
+            info = _remembered(self.profile.units.get(item["name"]), item)
+            if info is not None and info.position:  # 不知道该站哪的不接着用，会重新点开看：站错了地方技能不生效
+                unit = Unit(info, int(item["star"]), int(item["items"]))
                 shot = np.array(item["signature"], dtype=np.float32)
                 self._board.setdefault(Slot(item["area"], int(item["index"])), _Known(shot, unit, item["stars"]))
         if memory.guide and not self._guide_checked:
@@ -954,10 +960,10 @@ class ChessSession:
             return False
         state = GameState(plane=stage[0], node=stage[1], last_node_of_plane=True, **memory.numbers)
         for item in memory.board:
-            if (info := self.profile.units.get(item["name"])) is None:
+            if (info := _remembered(self.profile.units.get(item["name"]), item)) is None:
                 return False
             slot = Slot(item["area"], int(item["index"]))
-            state.put(slot, Unit(replace(info, trial=bool(item["trial"])), int(item["star"]), int(item["items"])))
+            state.put(slot, Unit(info, int(item["star"]), int(item["items"])))
         areas = ("front", "back")
         there = {Slot(area, i) for area in areas for i in range(len(state.area(area))) if self.see.occupied(frame, area, i)}
         if not there or there != {slot for slot, _unit in state.slots(*areas)}:

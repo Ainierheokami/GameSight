@@ -2078,3 +2078,18 @@ def test_a_dearer_refresh_is_paid_at_the_price_on_the_button() -> None:
     assert state.refresh_cost == 3 and not state.free_refresh
     assert session._do_refresh(Action("refresh"), state)
     assert state.gold == game.sim.state.gold == 6
+
+
+def test_where_a_unit_stands_is_kept_for_the_next_run(monkeypatch) -> None:
+    game = FakeGame(_profile(), nodes=1)
+    bare = next(name for name, info in game.profile.units.items() if not info.position)
+    shot = np.zeros((2, 2, 3)).tolist()
+    saved = {"area": "bench", "name": bare, "star": 1, "items": 0, "trial": False, "stars": 1, "signature": shot}
+    session = _session(game)
+    session.memory.mode, session.memory.stage = session.mode, (1, 1)
+    session.memory.board = [{**saved, "index": 0, "position": "back"}, {**saved, "index": 1}]
+    monkeypatch.setattr(MatchMemory, "fits", lambda *_args: True)
+    session._attach((1, 1))
+    # 记着该站后台的接着用；老存档里没记的不用，之后会点开重新看
+    assert session._board[Slot("bench", 0)].unit.info.position == "back"
+    assert Slot("bench", 1) not in session._board
