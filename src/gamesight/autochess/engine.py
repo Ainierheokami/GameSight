@@ -71,6 +71,7 @@ class Planner:
         # 还没完成的羁绊任务，和现在一个值多少分：越到后面越要紧，只看通关那一刻
         self.links: list[LinkTask] = []
         self._link_worth = 0.0
+        self._link_pull: dict[str, tuple[float, int]] = {}  # 盯着凑的羁绊 → 每多一个人加多少分、最多要几个人
         self._link_needs: dict[str, list[int]] = {}  # 羁绊 → 各个任务要的人数；打分时按羁绊查，不逐个任务过
         self.targets = [_parse_target(item) for item in self.settings.get("lineups", [])]
         self.target: Target | None = None
@@ -125,6 +126,7 @@ class Planner:
         self._link_needs = {}
         for task in self.links if self._link_worth else ():
             self._link_needs.setdefault(task.bond, []).append(task.need)
+        self._link_pull = self._aim(state) if self.links else {}
         action = self._choose(state)
         self._phase.actions += 1
         if action.kind == "refresh":
@@ -138,6 +140,27 @@ class Planner:
     def _worth_of_link(self, state: GameState) -> float:
         worth = self.settings["link_worth"]
         return float(worth["final"] if self.is_final(state) else worth.get(str(state.plane), 0.0))
+
+    def _aim(self, state: GameState) -> dict[str, tuple[float, int]]:
+        """盯着凑哪几个羁绊：手上的人和攻略里的人合起来最接近凑齐、做成了任务又多的。
+
+        任务要凑满才算，只看凑没凑满的话，差两三个人时每一个都显得没用，永远攒不起来。
+        """
+
+        pull = float(self.settings.get("link_pull", {}).get("final" if self.is_final(state) else str(state.plane), 0.0))
+        if not pull:
+            return {}
+        held = bond_counts(self.profile, {unit.name: 3 for unit in state.units()})
+        guide = bond_counts(self.profile, {name: 3 for name in self.target.areas}) if self.target else {}
+        limit = min(self.profile.max_level, len(state.front) + len(state.back))
+        options = []
+        for bond, needs in self._link_needs.items():
+            needs = [need for need in needs if need <= limit]
+            if needs:
+                close = sum((2 * min(held.get(bond, 0), need) + min(guide.get(bond, 0), need)) / need for need in needs)
+                options.append((close, bond, max(needs)))
+        options.sort(key=lambda option: (-option[0], option[1]))
+        return {bond: (pull, need) for _close, bond, need in options[: int(self.settings["link_focus"])]}
 
     def _choose(self, state: GameState) -> Action:
         over = self._phase.actions >= int(self.settings["max_actions_per_phase"])
@@ -184,6 +207,9 @@ class Planner:
             total += bond.weight * per_member * tier
             if tier:
                 total += float(self.settings.get("invested_bond", 1.5)) * self.invested.get(name, 0)
+            if name in self._link_pull:
+                pull, most = self._link_pull[name]
+                total += pull * min(count, most)
             for need in self._link_needs.get(name, ()):
                 if count == need if bond.exact else count >= need:
                     total += self._link_worth
@@ -304,12 +330,12 @@ class Planner:
 
         if not self._link_worth or self.is_final(state):
             return self.best_lineup(state)
-        worth, needs = self._link_worth, self._link_needs
-        self._link_worth, self._link_needs = 0.0, {}
+        worth, needs, pull = self._link_worth, self._link_needs, self._link_pull
+        self._link_worth, self._link_needs, self._link_pull = 0.0, {}, {}
         try:
             return self.best_lineup(state)
         finally:
-            self._link_worth, self._link_needs = worth, needs
+            self._link_worth, self._link_needs, self._link_pull = worth, needs, pull
 
     # ---- 钱 ----
 

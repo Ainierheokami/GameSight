@@ -433,3 +433,21 @@ def test_late_link_tasks_outside_the_guide_count_when_the_units_are_at_hand(prof
     planner.begin_phase()
     planner.decide(state)
     assert sum("守护" in state.at(slot).info.bonds for slot in planner.best_lineup(state).slots) == 3
+
+
+def test_members_of_an_unfinished_bond_are_worth_buying_before_it_is_complete(profile) -> None:
+    from gamesight.autochess.links import LinkTask
+
+    members = [info for info in profile.units.values() if "追击" in info.bonds][:3]
+    planner, state = Planner(profile), GameState(plane=2, node=5, capacity=7, exp_need=None)
+    state.bench[0], state.bench[1] = Unit(members[0], 1), Unit(members[1], 1)
+    planner.links = [LinkTask("追击", 5), LinkTask("追击", 7), LinkTask("守护", 3)]
+    planner.begin_phase()
+    planner.decide(state)
+    assert "追击" in planner._link_pull
+    aimed = planner.item_value(state, members[2])
+    planner._link_pull = {}
+    assert aimed > planner.item_value(state, members[2])
+    planner.decide(state)
+    planner._fielding(state)  # 上场仍只看强弱，看完把盯着的羁绊放回去
+    assert "追击" in planner._link_pull
