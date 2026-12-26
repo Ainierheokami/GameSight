@@ -253,7 +253,7 @@ class Planner:
         copies: dict[str, tuple[Slot, Unit]] = {}
         for slot, unit in state.slots():
             old = copies.get(unit.name)
-            if old is None or (unit.star, unit.items, slot.area != "bench") > (old[1].star, old[1].items, old[0].area != "bench"):
+            if old is None or (unit.star, slot.area != "bench", unit.items) > (old[1].star, old[0].area != "bench", old[1].items):
                 copies[unit.name] = (slot, unit)
         pool = [copies[name] for name in sorted(copies)]
         shape = (len(state.front), len(state.back))

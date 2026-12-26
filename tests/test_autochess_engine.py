@@ -411,3 +411,10 @@ def test_gear_somebody_cannot_wear_goes_to_others_and_does_not_block_the_next_pi
     assert planner._equip(state).target == Slot("front", 1)
     state.no_fit = {0: frozenset({"甲", "乙"})}
     assert planner._equip(state).index == 1
+
+
+def test_a_twin_on_the_bench_does_not_replace_the_one_already_fielded(profile) -> None:
+    planner, state = Planner(profile), GameState(plane=3, capacity=1)
+    state.front[0], state.bench[0] = _unit("甲", 3, 2), _unit("甲", 3, 2, items=3)
+    planner.begin_phase()
+    assert planner._arrange(state) is None
