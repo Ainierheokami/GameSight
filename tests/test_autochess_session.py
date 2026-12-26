@@ -2159,3 +2159,10 @@ def test_tea_break_is_a_node_without_a_fight(monkeypatch) -> None:
     for top in (0.47, 0.55):  # 标题条
         frame[round(top * HEIGHT) : round((top + 0.03) * HEIGHT), WIDTH // 2 :] = (210, 80, 85)
     assert len(see.read_options(page)) == 3  # 挨得近也按标题条分开
+
+    page, _ = look(
+        ("汪汪丹会帮你冲洗掉一个敌人词缀", "0.45 0.082 0.18 0.02"), ("融资危机", "0.46 0.135 0.06 0.02"), ("刷新商店的基础价格变为3金", "0.45 0.18 0.08 0.02"),
+        ("应激反应", "0.63 0.135 0.06 0.02"), ("行动提前", "0.62 0.21 0.06 0.02"), ("确认选择", "0.74 0.465 0.08 0.02"), ("选择禁用", "0.46 0.345 0.06 0.02"), ("商店", "0.83 0.90 0.04 0.02"),
+    )
+    assert page.screen_id == "affix" and [text.split()[0] for text, _box in see.read_options(page)] == ["融资危机", "应激反应"]
+    assert see.find_button(page, "confirm_affix") is not None
