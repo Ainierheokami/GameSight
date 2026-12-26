@@ -141,7 +141,7 @@ class Planner:
 
     def _choose(self, state: GameState) -> Action:
         over = self._phase.actions >= int(self.settings["max_actions_per_phase"])
-        steps = (self._buy, self._level_up, self._refresh, self._sell_surplus, self._arrange, self._equip)
+        steps = (self._buy, self._level_up, self._refresh, self._sell_surplus, self._arrange, self._use_tool, self._equip)
         if self.is_final(state):  # 最后一战钱没别的用处：升得上去就先升，多上一个人比多买一张牌有用
             steps = (self._level_up, *steps)
         # 动作次数用完时只把人摆好就开打，不再买卖
@@ -485,25 +485,46 @@ class Planner:
                 return Action("move", source=source, target=target, reason=f"{name} 换到{'前台' if area == 'front' else '后台'}")
         return None
 
+    def _use_tool(self, state: GameState) -> Action | None:
+        """道具不留过夜：能挑装备的给主力，能换装备的用在谁都穿不上的那件上。"""
+
+        rules = self.settings.get("tools", {})
+        for index, name in enumerate(state.tools):
+            use = rules.get(name)
+            if use == "gift" and (gift := self._equip_target(state, "tool", index)) is not None:
+                return Action("tool", index=index, target=gift[0], reason=f"{name}用在 {gift[1].name} 身上")
+            if use == "reroll" and state.misfits and any(unit.items < MAX_ITEMS for unit in state.units("front", "back")):
+                return Action("tool", index=index, target=Slot("items", state.misfits[0]), reason=f"用{name}把穿不上的装备换一件")
+        return None
+
+    def forget_item(self, index: int) -> None:
+        """这一格换成了别的装备，之前谁穿不上都不算数。"""
+
+        self.refused.clear()
+        for key in [key for key in self._phase.blocked if key[0] == "equip" and key[1] == index]:
+            del self._phase.blocked[key]
+
     def _equip(self, state: GameState) -> Action | None:
-        if state.item_at >= state.spare_items:
+        if state.item_at >= state.spare_items or (found := self._equip_target(state, "equip", state.item_at)) is None:
             return None
+        return Action("equip", index=state.item_at, target=found[0], reason=f"装备给 {found[1].name}")
+
+    def _equip_target(self, state: GameState, kind: str, index: int) -> tuple[Slot, Unit] | None:
         carries = self.target.carries if self.target is not None else frozenset()
         ready = [
             (slot, unit)
             for slot, unit in state.slots("front", "back")
             if unit.items < MAX_ITEMS
             and (unit.star >= 2 or state.plane >= 2 or unit.name in carries or state.last_node_of_plane or self.in_danger(state))
-            and not self._phase.blocked[Action("equip", index=state.item_at, target=slot).key()]
+            and not self._phase.blocked[Action(kind, index=index, target=slot).key()]
         ]
         if not ready:
             return None
         # 集中给一个主力，比平摊有用
-        slot, unit = max(
+        return max(
             ready,
             key=lambda item: (
                 -self.refused[item[1].name], item[0].area == "front", item[1].name in carries, item[1].items > 0,
                 self.power(item[1]), -item[0].index,
             ),
         )  # fmt: skip
-        return Action("equip", index=state.item_at, target=slot, reason=f"装备给 {unit.name}")

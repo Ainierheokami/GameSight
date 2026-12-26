@@ -99,6 +99,11 @@ class FakeGame:
         self.item_shown, self.item_covers, self.item_broken = "", True, False
         self.full: set[str] = set()  # 身上穿满了、再给也穿不上的人
         self.useless_items = 0  # 最上面几件不是能穿的
+        self.twin = False  # 后台最左边多一个召唤出来的分身，整排往右挪
+        self.tools: list[str] = []  # 装备栏上面那排道具，从右往左
+        self.tool_shown = ""
+        self.tools_read: list[str] = []
+        self.gifted = ""  # 好运令牌用在了谁身上
         self.aura_owners: list[str] = []  # 已经有主角光环的人，再给会弹提示
         self.mode, self.locked = "标准", ""
         self.level, self.applied = 40, ""
@@ -123,7 +128,7 @@ class FakeGame:
         self.lines.append(TextLine(text, 0.99, Rect(round(cx) - 10, round(cy) - 6, 20, 12), ()))
 
     def _paint(self, frame, group: str, index: int, key: str) -> None:
-        box = self.see.slot_box(group, index, (WIDTH, HEIGHT))
+        box = self.see.slot_box(group, index, (WIDTH, HEIGHT), frame)
         rng = np.random.default_rng(zlib.crc32(key.encode()))
         blocks = rng.integers(0, 255, (12, 10, 3), dtype=np.uint8)
         rows = np.minimum(np.arange(box.height) * 12 // box.height, 11)
@@ -163,6 +168,11 @@ class FakeGame:
             if self.item_shown:
                 self._write("进阶装备", "0.45 0.35 0.10 0.02")
                 self._write(self.items[self.item_shown], "0.45 0.45 0.10 0.02")
+        elif self.screen == "luck_token":
+            self._write("好运令牌", "0.4900 0.0250 0.0800 0.0250")
+            self._write("请选择1个", "0.4900 0.0600 0.0800 0.0250")
+            for index, name in enumerate(self.items):
+                self._write(name, f"{0.25 + 0.15 * index} 0.28 0.12 0.02")
         elif self.screen == "rank_up":
             self._write("职级提升", "0.45 0.16 0.10 0.04")
             self._write("投资大师1", "0.46 0.70 0.08 0.03")
@@ -282,6 +292,13 @@ class FakeGame:
 
     def _prep(self, frame) -> None:
         regions, buttons, state = self.profile.ui["regions"], self.profile.ui["buttons"], self.sim.state
+        if self.twin:
+            x, y, w, h = (float(value) for value in self.profile.ui["slots"]["back"]["moved"]["probe"].split())
+            frame[round(y * HEIGHT) : round((y + h) * HEIGHT), round(x * WIDTH) : round((x + w / 2) * WIDTH)] = 220
+        for index, name in enumerate(self.tools):
+            self._paint(frame, "tools", index, name)
+        if self.tool_shown:
+            self._write(self.tool_shown, regions["tool_name"]["box"])
         self._write(str(state.hp), regions["hp"]["box"])
         self._write(f"{state.fielded}/{state.capacity}", regions["team"]["box"])
         self._write("首领" if state.last_node_of_plane else "战斗", regions["node_kind"]["box"])
@@ -357,11 +374,11 @@ class FakeGame:
 
     def _slot_at(self, x: int, y: int) -> tuple[str, int] | None:
         groups = {"shop": ("shop", "bench", "items"), "guide_detail": ("guide_front", "guide_back")}.get(
-            self.screen, ("front", "back", "bench", "items")
+            self.screen, ("front", "back", "bench", "items", "tools")
         )
         for group in groups:
             for index in range(self.see.slot_count(group)):
-                box = self.see.slot_box(group, index, (WIDTH, HEIGHT))
+                box = self.see.slot_box(group, index, (WIDTH, HEIGHT), self.frame() if self.twin else None)
                 if box.x <= x < box.x + box.width and box.y <= y < box.y + box.height:
                     return group, index
         return None
@@ -382,6 +399,16 @@ class FakeGame:
             if "出售" in hit:
                 self.sim.apply(Action("sell", source=self.detail))
             self.detail = None
+        elif self.tool_shown:
+            self.tool_shown = ""
+        elif slot and slot[0] == "tools":
+            if slot[1] < len(self.tools):
+                self.tool_shown = self.tools[slot[1]]
+                self.tools_read.append(self.tool_shown)
+        elif self.screen == "luck_token":
+            assert hit in self.items
+            self.taken, self.screen = hit, "prep"
+            self.sim.state.spare_items += 1
         elif self.screen == "recruit":
             self.taken, self.screen = self.recruits[round((x / WIDTH - 0.29) / 0.15)], "prep"
         elif self.screen == "armory":
@@ -497,7 +524,16 @@ class FakeGame:
             return
         source, target = self._slot_at(*start), self._slot_at(*end)
         assert source and target
-        if source[0] == "items":
+        if source[0] == "tools":
+            name = self.tools[source[1]]
+            if name == "好运令牌":
+                self.gifted, self.screen = self.sim.state.at(Slot(*target)).name, "luck_token"
+            else:
+                assert name == "冶金炉" and target[0] == "items" and target[1] < self.useless_items
+                self.useless_items -= 1
+                self.sim.state.spare_items += 0
+            self.tools.pop(source[1])
+        elif source[0] == "items":
             unit = self.sim.state.at(Slot(*target))
             if unit and unit.name not in self.full and source[1] >= self.useless_items:
                 self.sim.apply(Action("equip", index=source[1], target=Slot(*target)))
@@ -2179,3 +2215,64 @@ def test_tea_break_is_a_node_without_a_fight(monkeypatch) -> None:
     )
     assert page.screen_id == "bond_join" and [text for text, _box in see.read_options(page)] == ["召唤", "治疗", "连击", "反击"]  # 两个字也是选项
     assert see.find_button(page, "confirm_bond_join") is not None
+
+
+def test_the_back_row_moves_over_when_a_twin_is_summoned() -> None:
+    """丹恒会在后台最左边召唤一个分身：六格整排往右挪，分身不能当成自己的角色去点、去拖。"""
+
+    game = FakeGame(_profile(), nodes=2)
+    game.screen, game.twin = "prep", True
+    still, shifted = FakeGame(_profile()), game.frame()
+    assert game.see.slot_center("back", 0, (WIDTH, HEIGHT), shifted)[0] - still.see.slot_center("back", 0, (WIDTH, HEIGHT), still.frame())[0] == pytest.approx(0.036 * WIDTH, abs=2)
+    infos = [info for info in game.profile.units.values() if info.position == "back"][:3]
+    for index, info in enumerate(infos):
+        game.sim.state.put(Slot("back", index), Unit(info, 1))
+    session = _session(game)
+    view = GameState()
+    session._sync_board(view)
+    assert [unit.name for _slot, unit in view.slots("back")] == [info.name for info in infos]
+    assert session.run().fights == 2 and game.asked == []
+
+
+def test_dark_items_and_busy_backgrounds_are_told_apart_by_the_frame() -> None:
+    see, frame = PlainPerception(_profile()), np.full((1080, 1920, 3), 40, dtype=np.uint8)
+    rows, columns = np.mgrid[0:1080, 0:1920]
+    frame[(rows + columns // 3) % 90 < 45] = (30, 25, 170)  # 幕布的斜条纹，对比比暗色图标还强
+    assert not any(see.occupied(frame, "items", index) for index in range(6))
+    for index, lift in ((0, 0), (1, 24)):  # 上面没有道具时整列往上提一点
+        x, y = see.slot_center("items", index, (1920, 1080))
+        frame[y - lift - 36 : y - lift + 36, x - 36 : x + 36] = 190
+        frame[y - lift - 34 : y - lift + 34, x - 34 : x + 34] = 45
+    assert [see.occupied(frame, "items", index) for index in range(6)] == [True, True, False, False, False, False]
+
+
+def _dressed_game() -> FakeGame:
+    game = FakeGame(_profile(), nodes=2)
+    game.screen, state = "prep", game.sim.state
+    state.plane, state.bench, state.capacity = 2, [None] * 9, 3
+    for index, info in enumerate(list(game.profile.units.values())[:3]):
+        state.put(Slot("front" if index < 2 else "back", index), Unit(info, 2))
+    return game
+
+
+def test_the_luck_token_goes_to_the_best_character_and_unknown_tools_are_left() -> None:
+    game = _dressed_game()
+    game.tools = ["拆装扳手", "没见过的道具", "好运令牌"]
+    session = _session(game)
+    session.run()
+    assert game.gifted and game.taken in game.items and game.tools == ["拆装扳手", "没见过的道具"]
+    assert sorted(game.tools_read) == sorted(["拆装扳手", "没见过的道具", "好运令牌"])  # 每样只点开看一次
+    assert len(game.asked) == 1 and f"这件装备是给 {game.gifted}（2 星，在" in game.asked[0]
+
+
+def test_the_furnace_is_used_only_on_items_nobody_can_wear() -> None:
+    game = _dressed_game()
+    game.tools, game.sim.state.spare_items = ["拆装扳手", "冶金炉"], 1
+    _session(game).run()
+    assert "冶金炉" in game.tools  # 穿得上就不用
+
+    game = _dressed_game()
+    game.tools, game.sim.state.spare_items, game.useless_items = ["拆装扳手", "冶金炉"], 1, 1
+    _session(game).run()
+    assert game.tools == ["拆装扳手"] and game.useless_items == 0
+    assert any(unit.items for unit in game.sim.state.units())

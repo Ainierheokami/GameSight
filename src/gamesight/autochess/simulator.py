@@ -142,6 +142,8 @@ class Simulation:
                 raise IllegalAction("上场人数超了")
             state.put(action.target, moving)
             state.put(action.source, other)
+        elif action.kind == "tool":
+            raise IllegalAction("模拟里没有道具")
         elif action.kind == "equip":
             unit = state.at(action.target) if action.target else None
             if unit is None or state.spare_items <= 0 or unit.items >= MAX_ITEMS:

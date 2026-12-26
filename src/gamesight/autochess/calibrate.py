@@ -124,7 +124,7 @@ def annotate(profile: ChessProfile, frame: np.ndarray, result: dict[str, Any]) -
         if group == "slots":
             for index in range(see.slot_count(name)):
                 draw(see.slot_box(name, index, look.size), colour, f"{name}{index + 1}")
-                cv2.drawMarker(image, see.slot_center(name, index, look.size), colour, cv2.MARKER_CROSS, 18, 2)
+                cv2.drawMarker(image, see.slot_center(name, index, look.size, look.frame), colour, cv2.MARKER_CROSS, 18, 2)
         elif "point" in item:
             x, y = (float(value) for value in item["point"].split())
             cv2.drawMarker(image, (round(x * width), round(y * height)), colour, cv2.MARKER_CROSS, 24, 2)

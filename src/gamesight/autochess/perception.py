@@ -212,15 +212,28 @@ class Perception:
     def slot_count(self, group: str) -> int:
         return len(self.item("slots", group)["centers"])
 
-    def slot_center(self, group: str, index: int, size: tuple[int, int]) -> tuple[int, int]:
-        entry = self.item("slots", group)
-        x, y = (float(value) for value in entry["centers"][index].split())
+    def slot_center(self, group: str, index: int, size: tuple[int, int], frame: np.ndarray | None = None) -> tuple[int, int]:
+        x, y = (float(value) for value in self._centers(group, frame)[index].split())
         return round(x * size[0]), round(y * size[1])
 
-    def slot_box(self, group: str, index: int, size: tuple[int, int]) -> Rect:
+    def _centers(self, group: str, frame: np.ndarray | None) -> list[str]:
+        """有的羁绊会在这一排多召唤一个角色，整排跟着挪：探一下平时空着的那块有没有东西，就知道现在是哪种排法。"""
+
+        entry = self.item("slots", group)
+        moved = entry.get("moved")
+        if moved and frame is not None:
+            height, width = frame.shape[:2]
+            box = parse_region(moved["probe"], (width, height))
+            assert box is not None
+            crop = frame[box.y : box.y + box.height, box.x : box.x + box.width, :3].astype(np.float32)
+            if float(crop.std(axis=(0, 1)).mean()) >= float(moved["std"]):
+                return moved["centers"]
+        return entry["centers"]
+
+    def slot_box(self, group: str, index: int, size: tuple[int, int], frame: np.ndarray | None = None) -> Rect:
         entry = self.item("slots", group)
         width, height = (float(value) for value in entry["size"].split())
-        x, y = (float(value) for value in entry["centers"][index].split())
+        x, y = (float(value) for value in self._centers(group, frame)[index].split())
         top = float(entry["top"]) if "top" in entry else y - height / 2
         box = parse_region(f"{max(0.0, x - width / 2)} {max(0.0, top)} {width} {height}", size)
         assert box is not None
@@ -228,16 +241,44 @@ class Perception:
 
     def slot_crop(self, frame: np.ndarray, group: str, index: int) -> np.ndarray:
         height, width = frame.shape[:2]
-        box = self.slot_box(group, index, (width, height))
+        box = self.slot_box(group, index, (width, height), frame)
         return frame[box.y : box.y + box.height, box.x : box.x + box.width]
 
     def occupied(self, frame: np.ndarray, group: str, index: int) -> bool:
-        """空格子颜色很平；有头像或装备图标的地方明暗、颜色变化大。"""
+        """空格子颜色很平；有头像或装备图标的地方明暗、颜色变化大。
 
+        背景本身就花的格子（装备栏压在幕布上）看外面有没有一圈方框，和图标是亮是暗无关。
+        """
+
+        if "framed" in self.item("slots", group):
+            return self._framed(frame, group, index)
         crop = self.slot_crop(frame, group, index)
         height, width = crop.shape[:2]
         inner = crop[height // 6 : height - height // 6, width // 6 : width - width // 6, :3].astype(np.float32)
         return float(inner.std(axis=(0, 1)).mean()) >= float(self.ui.get("occupied_std", 24.0))
+
+    def _framed(self, frame: np.ndarray, group: str, index: int) -> bool:
+        """格子四边里至少三边是连着的直线，就算有框。``rise``：没有道具时整列会往上提一点。"""
+
+        entry, height = self.item("slots", group), frame.shape[0]
+        half, rise, slack = round(float(entry["framed"]) * height / 2), round(float(entry.get("rise", 0)) * height), 6
+        x, y = self.slot_center(group, index, (frame.shape[1], height))
+        top, left = max(0, y - half - rise - slack), max(0, x - half - slack)
+        gray = frame[top : y + half + slack, left : x + half + slack, :3].astype(np.float32).mean(axis=2)
+        across, down = np.zeros(gray.shape, bool), np.zeros(gray.shape, bool)
+        across[:, 2:-2] = np.abs(gray[:, 4:] - gray[:, :-4]) > 14
+        down[2:-2] = np.abs(gray[4:] - gray[:-4]) > 14
+        # 线允许粗一点、偏一两个像素
+        across[:, 1:-1] |= across[:, 2:] | across[:, :-2]
+        down[1:-1] |= down[2:] | down[:-2]
+        reach, x, y = round(half * 0.8), x - left, y - top
+        best = 0.0
+        for cy in range(max(half, y - rise - 4), min(gray.shape[0] - half, y + 5)):
+            for cx in range(max(half, x - 4), min(gray.shape[1] - half, x + 5), 2):
+                rows, columns = slice(cy - reach, cy + reach), slice(cx - reach, cx + reach)
+                sides = (across[rows, cx - half], across[rows, cx + half], down[cy - half, columns], down[cy + half, columns])
+                best = max(best, sorted(float(side.mean()) for side in sides)[1])
+        return best >= float(entry.get("framed_level", 0.8))
 
     def signature(self, frame: np.ndarray, group: str, index: int) -> np.ndarray:
         """格子的小缩略图，用来判断里面的角色有没有变，不用素材库。"""

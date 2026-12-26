@@ -41,7 +41,8 @@ ESSENTIAL = {
     "buttons": ("fight", "open_shop", "close_shop", "refresh", "buy_exp", "sell"),
     "points": ("board_blank",),
 }  # fmt: skip
-_CHOICES = {"armory", "recruit", "hack", "chimera", "environment", "strategy", "supply", "protagonist", "escapade", "tea", "tea_talk", "affix", "module", "bond_join"}
+_CHOICES = {"armory", "recruit", "hack", "chimera", "environment", "strategy", "supply", "protagonist", "escapade", "tea", "tea_talk", "affix", "module", "bond_join", "luck_token"}
+_TAKEN = {"armory", "recruit", "luck_token"}  # 点一下就拿走，不用确认
 _BLANK_TEXT = "点击空白处|点击任意位置"
 _MAX_VISITS = 4
 _MAX_FAILURES = 4
@@ -53,7 +54,7 @@ _MAX_GUIDE_TRIES = 6  # 读攻略要点几十下，用户一动键鼠就得重�
 _MAX_UNANSWERED = 2  # 连着这么多次没人回答，这次运行就不再问
 _MAX_DIFFICULTY_STEPS = 60
 _MAX_WAIT_SECONDS = 300  # 载入这类要等的画面最多等多久
-_HOME = {"armory", "recruit", "hack", "chimera", "prep", "shop", "detail", "guide", "guide_detail", "partners", "shop_odds", "equip_track", "bond_shop", "bond_shop_card", "bond_tip"}
+_HOME = {"armory", "luck_token", "recruit", "hack", "chimera", "prep", "shop", "detail", "guide", "guide_detail", "partners", "shop_odds", "equip_track", "bond_shop", "bond_shop_card", "bond_tip"}
 _STANDING = {"rank": "职级", "promotion_level": "晋升等级", "promotion": "周额外晋升点"}
 _OUTSIDE = {"lobby", "modes", "difficulty"}
 _NOT_A_SIGN = {"links", "rank_up", "result", "result_sum", "reward", "loading", "network", "season", "mode_rules", "leave", *_OUTSIDE}  # 看到这些不能说明在打一局
@@ -223,6 +224,8 @@ class ChessSession:
         self._last_hp: int | None = None
         self._hp: int | None = None  # 刚读到的生命；一出战就作废
         self._promoted = ""
+        self._gift_for = ""  # 好运令牌用在了谁身上，几选一时写进材料
+        self._tools: list[tuple[np.ndarray, str]] = []  # 见过的道具图标和名字
         # 装备效果：点「查看详情」读来的，存在对局存档旁边，下次遇到同一件不用再点
         self._effects_path = self.memory.path.with_name("items.json") if self.memory.path else None
         self._effects = load_effects(self._effects_path, self.memory.season)
@@ -658,7 +661,7 @@ class ChessSession:
 
     def _slot_point(self, slot: Slot, frame: np.ndarray) -> tuple[int, int]:
         self.see.require("slots", slot.area)
-        return self.see.slot_center(slot.area, slot.index, (frame.shape[1], frame.shape[0]))
+        return self.see.slot_center(slot.area, slot.index, (frame.shape[1], frame.shape[0]), frame)
 
     def _number(self, name: str, frame: np.ndarray, *, needed: bool = True) -> Any:
         """读一个数；读不清就换一帧再读，几次都不行：必须有的求助，可有可无的返回 None。"""
@@ -857,10 +860,33 @@ class ChessSession:
         if self.see.item("slots", "items").get("calibrated") and not self._equip_failed:
             count = self.see.slot_count("items")  # 从上往下连着排，遇到空的就到头了
             state.spare_items = next((i for i in range(count) if not self.see.occupied(frame, "items", i)), count)
+        if self.see.item("slots", "tools").get("calibrated"):
+            state.tools = self._read_tools(frame)
         self.summary.hp = self._hp = hp
         self._just_fought = False
         self.planner.invested = self.memory.invested
         return state
+
+    def _read_tools(self, frame: np.ndarray) -> list[str]:
+        """道具只有图标：没见过的点开读名字，记住图标，下次不用再点。读不出来的不用。"""
+
+        names = []
+        for index in range(self.see.slot_count("tools")):
+            if not self.see.occupied(frame, "tools", index):
+                break
+            mark = self.see.signature(frame, "tools", index)
+            name = next((name for seen, name in self._tools if self.see.same_signature(seen, mark, 14.0)), None)
+            if name is None:
+                self.device.click(*self.see.slot_center("tools", index, (frame.shape[1], frame.shape[0])), "看看这个道具是什么")
+                shown = self._until(lambda image: len(self.see.read_region(image, "tool_name").text) >= 2, 2.0)
+                name = clean_name(self.see.read_region(shown, "tool_name").text) if shown is not None else ""
+                self._click_point("board_blank", "关掉道具说明")
+                self._until(lambda image: not self.see.read_region(image, "tool_name").text, 2.0)
+                self._tools.append((mark, name))
+                known = name in self.profile.strategy.get("tools", {})
+                log_service.info("SCRIPT", f"♟️ 道具：{name or '没读出名字'}{'' if known else '（不会用，留着）'}")
+            names.append(name)
+        return names
 
     def _note_free_refresh(self, state: GameState, frame: np.ndarray) -> None:
         """刷新按钮上写着 0 就是免费的；还剩几次看不出来，用一次再看一次。"""
@@ -1189,6 +1215,7 @@ class ChessSession:
             self._equip_misses += 1
             log_service.info("SCRIPT", f"♟️ {unit.name} 穿不上这件")
             if self._equip_misses % _EQUIP_TRIES == 0:
+                state.misfits.append(state.item_at)
                 state.item_at += 1
             if self._equip_misses >= _MAX_EQUIP_MISSES:
                 state.spare_items, self._equip_failed = 0, True
@@ -1198,6 +1225,36 @@ class ChessSession:
         state.put(slot, unit)
         state.spare_items -= 1
         self._board[slot] = self._known(after, slot, unit)
+        return True
+
+    def _do_tool(self, action: Action, state: GameState) -> bool:
+        target = action.target
+        assert target is not None
+        frame = self.device.frame()
+        size = (frame.shape[1], frame.shape[0])
+        marks = [(group, i) for group in ("items", "tools") for i in range(self.see.slot_count(group))]
+        before = [self.see.signature(frame, *mark) for mark in marks]
+        self.device.drag(self.see.slot_center("tools", action.index, size), self._slot_point(target, frame), action.reason)
+
+        def used(image: np.ndarray) -> bool:
+            return any(not self.see.same_signature(old, self.see.signature(image, *mark)) for old, mark in zip(before, marks, strict=True))
+
+        if self._until(used) is None:
+            return False
+        self._pause(0.8)
+        if self._look().screen_id != "prep":
+            self._gift_for = _slot_name(target)
+            if (unit := state.at(target)) is not None:
+                where = _AREA_NAMES[target.area]
+                self._gift_for = f"{unit.name}（{unit.star} 星，在{where}，已穿 {unit.items} 件）"
+            raise LookAgain("用道具后弹出了选择")
+        name = state.tools.pop(action.index)
+        if target.area == "items":
+            log_service.info("SCRIPT", f"♟️ {name}换出了一件新装备")
+            state.misfits.remove(target.index)
+            state.item_at = min(state.item_at, target.index)
+            self._equip_misses = 0
+            self.planner.forget_item(target.index)
         return True
 
     def _fight(self, state: GameState) -> None:
@@ -1438,16 +1495,18 @@ class ChessSession:
     def _read_items(self, look: Look, options: list[tuple[str, Rect]]) -> None:
         """箱子里的东西画面上只有名字：没见过的逐个点开「查看详情」，记下效果。读不出来不影响选。"""
 
-        entry = self.profile.ui["buttons"].get("item_info")
+        screen = look.screen_id
+        buttons = self.profile.ui["buttons"]
+        entry = buttons.get(f"item_info_{screen}") or buttons.get("item_info")
         if not entry or not entry.get("calibrated"):
             return
         for name, box in options:
             if name in self._effects or self._unread[name] >= 2:
                 continue
             area = parse_region(entry["region"], look.size)
-            buttons = [line.box for line in look.lines if re.search(entry["text"], line.text) and _inside(line.box, area)]
+            links = [line.box for line in look.lines if re.search(entry["text"], line.text) and _inside(line.box, area)]
             center = box.x + box.width / 2
-            button = min(buttons, key=lambda item: abs(item.x + item.width / 2 - center), default=None)
+            button = min(links, key=lambda item: abs(item.x + item.width / 2 - center), default=None)
             if button is None or abs(button.x + button.width / 2 - center) > look.size[0] * 0.06:
                 continue
             self._unread[name] += 1
@@ -1466,7 +1525,7 @@ class ChessSession:
                 continue
             log_service.info("SCRIPT", f"♟️ {name}：{effect[:120]}", {"seen_text": shown.seen})
             look = self._close_item()
-            if look.screen_id != "armory" or len(self.see.read_options(look)) != len(options):
+            if look.screen_id != screen or len(self.see.read_options(look)) != len(options):
                 raise LookAgain("看完装备详情，画面还没回来")
             if effect == last:
                 self._effects[name] = effect
@@ -1487,7 +1546,7 @@ class ChessSession:
             options = self.see.read_options(look)
             if len(options) < 2:
                 raise ValueError(f"「{name}」只认出 {len(options)} 个选项")
-        if screen == "armory":
+        if screen in {"armory", "luck_token"}:
             self._read_items(look, options)
         texts = [text for text, _box in options]
         # 装备的说明里可能写「消耗生命」，那是角色的，不能当成扣小队生命
@@ -1537,7 +1596,7 @@ class ChessSession:
         if screen == "protagonist":
             self._place_protagonist(text)
         after = self._look()
-        if after.screen_id == screen and screen not in {"armory", "recruit"}:  # 这两种点一下就拿走
+        if after.screen_id == screen and screen not in _TAKEN:
             button = f"confirm_{screen}"
             self._press(button if button in self.profile.ui["buttons"] else "confirm_choice", after, "确认选择")
             self._until_left(screen)
@@ -1623,6 +1682,8 @@ class ChessSession:
             return "unavailable", 0, "", ""
         state, target = self._seen, self.planner.followed
         lines = [f"{name}，请选一个。" + (f"本地规则拿不准：{doubt}。" if doubt else "")]
+        if screen == "luck_token" and self._gift_for:
+            lines.append(f"这件装备是给 {self._gift_for} 挑的，按这个角色的站位和打法选。")
         for index, text in enumerate(texts):
             facts = unit_facts(self.profile, state, text, target) if state is not None and not self._partial else ""
             facts = self._aura_facts(text) if screen == "protagonist" else facts
