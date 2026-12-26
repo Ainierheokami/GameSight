@@ -1620,7 +1620,11 @@ class ChessSession:
         picked, by, seconds = local, "本地规则", 0.0
         rerolls = self._rerolls_of(screen, look, options)
         mark = clean_name("".join(texts))
-        if self.options.choices == "agent" or (self.options.choices == "hybrid" and doubt):
+        plane = self.memory.stage[0] if self.memory.stage else 0
+        settled = screen == "encounter" and plane >= int(self.profile.strategy["easiest_encounter_from_plane"]) and pick_encounter(texts) is not None
+        if settled:
+            why = f"第 {plane} 位面输一场要掉几十点生命，奖励补不回来；{why}"
+        elif self.options.choices == "agent" or (self.options.choices == "hybrid" and doubt):
             if not _same_text(mark, self._asked_choice):  # 同一批选项只问一次，画面变动后接着用问来的答案
                 began = time.monotonic()
                 self._answer = self._ask_choice(screen, name, texts, scores, doubt, hp, [self._with_effect(text) for text in texts], [words for words, _box in rerolls])

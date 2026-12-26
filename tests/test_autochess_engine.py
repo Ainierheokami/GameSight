@@ -418,3 +418,18 @@ def test_a_twin_on_the_bench_does_not_replace_the_one_already_fielded(profile) -
     state.front[0], state.bench[0] = _unit("甲", 3, 2), _unit("甲", 3, 2, items=3)
     planner.begin_phase()
     assert planner._arrange(state) is None
+
+
+def test_late_link_tasks_outside_the_guide_count_when_the_units_are_at_hand(profile) -> None:
+    from gamesight.autochess.links import LinkTask
+
+    guards = [info for info in profile.units.values() if "守护" in info.bonds][:3]
+    planner, state = Planner(profile), GameState(plane=3, node=7, capacity=3, last_node_of_plane=True, exp_need=None)
+    others = [info for info in profile.units.values() if info.cost == 3 and "守护" not in info.bonds][:2]
+    state.front[0], state.front[1] = Unit(others[0], 2), Unit(others[1], 2)
+    state.back[0], state.bench[0], state.bench[1] = Unit(guards[0], 2), Unit(guards[1], 2), Unit(guards[2], 1)
+    planner.links = [LinkTask("守护", 3), LinkTask("守护", 3, True)]
+    planner.settings["link_worth"] = {"final": 9.0}
+    planner.begin_phase()
+    planner.decide(state)
+    assert sum("守护" in state.at(slot).info.bonds for slot in planner.best_lineup(state).slots) == 3

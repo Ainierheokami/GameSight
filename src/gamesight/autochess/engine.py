@@ -263,6 +263,8 @@ class Planner:
             # 只替攻略本来就能凑到的这么找，别的碰巧凑到才算；全找一遍每一步要慢几倍
             stars = {unit.name: unit.star for _slot, unit in pool}
             aimed = tasks_met(self.profile, bond_counts(self.profile, self.target.stars), self.links) if self.target else []
+            if state.plane >= int(self.profile.rules["match"]["planes"]):  # 快通关了，手上凑得到的都算，不只攻略里那几个
+                aimed = self.links
             for task in tasks_met(self.profile, bond_counts(self.profile, stars), aimed):
                 if task.need <= size:
                     needs[task.bond] = max(needs.get(task.bond, 0), task.need)
