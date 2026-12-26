@@ -751,7 +751,7 @@ class ChessSession:
 
         names = {"gold": state.gold, "level": state.level}
         if look.screen_id == "prep":
-            names |= {"stage": (state.plane, state.node), "team": (state.fielded, state.capacity)}
+            names |= {"stage": (state.plane, state.node), "team": (state.fielded + state.guests, state.capacity + state.guests)}
         return all(self.see.read_region(look.frame, name).value == value for name, value in names.items())
 
     def _act(self, state: GameState, look: Look, *, opened: bool) -> None:
@@ -863,10 +863,11 @@ class ChessSession:
         hp, gold, level = (self._number(name, frame) for name in ("hp", "gold", "level"))
         planes, (fielded, capacity) = int(self.profile.rules["match"]["planes"]), team
         spots = self.see.slot_count("front") + self.see.slot_count("back")
+        guests = self.see.guests(frame)
         # 上限可能比等级多（财富宝钻一类），但不会比等级少
         if not (1 <= stage[0] <= planes and 1 <= level <= capacity <= level + 4 and fielded <= capacity):
             raise ValueError(f"读到的数不合理：节点 {stage}，等级 {level}，上场 {fielded}/{capacity}")
-        state = GameState(plane=stage[0], node=stage[1], hp=hp, gold=gold, level=level, capacity=min(capacity, spots))
+        state = GameState(plane=stage[0], node=stage[1], hp=hp, gold=gold, level=level, capacity=min(capacity - guests, spots), guests=guests)
         for area in ("front", "back", "bench"):
             setattr(state, area, [None] * self.see.slot_count(area))
         self._read_exp(state, frame)

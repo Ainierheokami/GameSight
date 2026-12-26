@@ -50,6 +50,7 @@ class GameState:
     exp: int = 0
     exp_need: int | None = None
     capacity: int = 3
+    guests: int = 0  # 场上不是角色的（佩佩一类），capacity 里已经扣掉
     streak: int = 0
     free_refresh: int = 0
     refresh_cost: int | None = None  # 按钮上写的价格；有的效果会让它涨价，没读到就按规则里的算

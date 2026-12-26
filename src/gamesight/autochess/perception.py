@@ -221,14 +221,28 @@ class Perception:
 
         entry = self.item("slots", group)
         moved = entry.get("moved")
-        if moved and frame is not None:
-            height, width = frame.shape[:2]
-            box = parse_region(moved["probe"], (width, height))
-            assert box is not None
-            crop = frame[box.y : box.y + box.height, box.x : box.x + box.width, :3].astype(np.float32)
-            if float(crop.std(axis=(0, 1)).mean()) >= float(moved["std"]):
-                return moved["centers"]
-        return entry["centers"]
+        if not moved or frame is None:
+            return entry["centers"]
+        if self.guests(frame, group):
+            return moved["guest"]["centers"]
+        return moved["centers"] if self._busy(frame, moved["probe"], float(moved["std"])) else entry["centers"]
+
+    @staticmethod
+    def _busy(frame: np.ndarray, region: str, least: float) -> bool:
+        box = parse_region(region, (frame.shape[1], frame.shape[0]))
+        assert box is not None
+        crop = frame[box.y : box.y + box.height, box.x : box.x + box.width, :3].astype(np.float32)
+        return float(crop.std(axis=(0, 1)).mean()) >= least
+
+    def guests(self, frame: np.ndarray, group: str = "back") -> int:
+        """多出来的那格在最右边、有东西却没有星星：不是角色（佩佩一类），占上场人数，但不能换也不能卖。"""
+
+        guest = (self.item("slots", group).get("moved") or {}).get("guest")
+        if not guest or not self._busy(frame, guest["probe"], float(guest["std"])):
+            return 0
+        box = parse_region(guest["box"], (frame.shape[1], frame.shape[0]))
+        assert box is not None
+        return int(self._stars_in(frame[box.y : box.y + box.height, box.x : box.x + box.width]) is None)
 
     def slot_box(self, group: str, index: int, size: tuple[int, int], frame: np.ndarray | None = None) -> Rect:
         entry = self.item("slots", group)
@@ -308,9 +322,12 @@ class Perception:
     def slot_stars(self, frame: np.ndarray, group: str, index: int) -> int | None:
         """头像底部中间排着的星星有几颗；看不准返回 None。"""
 
+        return self._stars_in(self.slot_crop(frame, group, index))
+
+    @staticmethod
+    def _stars_in(crop: np.ndarray) -> int | None:
         import cv2
 
-        crop = self.slot_crop(frame, group, index)
         if not crop.size:
             return None
         crop = cv2.resize(crop[..., :3], (140, 160), interpolation=cv2.INTER_CUBIC)

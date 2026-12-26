@@ -99,6 +99,7 @@ class FakeGame:
         self.item_shown, self.item_covers, self.item_broken = "", True, False
         self.full: set[str] = set()  # 身上穿满了、再给也穿不上的人
         self.useless_items = 0  # 最上面几件不是能穿的
+        self.pet = False  # 后台最右边多一只佩佩，占一个上场人数
         self.twin = False  # 后台最左边多一个召唤出来的分身，整排往右挪
         self.tools: list[str] = []  # 装备栏上面那排道具，从右往左
         self.stripped: list[str] = []
@@ -305,12 +306,18 @@ class FakeGame:
         if self.twin:
             x, y, w, h = (float(value) for value in self.profile.ui["slots"]["back"]["moved"]["probe"].split())
             frame[round(y * HEIGHT) : round((y + h) * HEIGHT), round(x * WIDTH) : round((x + w / 2) * WIDTH)] = 220
+        if self.pet:
+            x, y, w, h = (float(value) for value in self.profile.ui["slots"]["back"]["moved"]["guest"]["box"].split())
+            left, middle, right = (round((x + w * part) * WIDTH) for part in (0, 0.6, 1))
+            frame[round(y * HEIGHT) : round((y + h) * HEIGHT), left:right] = 60
+            frame[round((y + h * 0.1) * HEIGHT) : round((y + h * 0.7) * HEIGHT), left:middle] = 220
+            frame[round((y + h * 0.1) * HEIGHT) : round((y + h * 0.6) * HEIGHT), middle:right] = np.random.default_rng(1).integers(0, 2, (round((y + h * 0.6) * HEIGHT) - round((y + h * 0.1) * HEIGHT), 1, 3)) * 220
         for index, name in enumerate(self.tools):
             self._paint(frame, "tools", index, name)
         if self.tool_shown:
             self._write(self.tool_shown, regions["tool_name"]["box"])
         self._write(str(state.hp), regions["hp"]["box"])
-        self._write(f"{state.fielded}/{state.capacity}", regions["team"]["box"])
+        self._write(f"{state.fielded + self.pet}/{state.capacity + self.pet}", regions["team"]["box"])
         self._write("首领" if state.last_node_of_plane else "战斗", regions["node_kind"]["box"])
         for area in ("front", "back"):
             for index, unit in enumerate(state.area(area)):
@@ -389,7 +396,7 @@ class FakeGame:
         )
         for group in groups:
             for index in range(self.see.slot_count(group)):
-                box = self.see.slot_box(group, index, (WIDTH, HEIGHT), self.frame() if self.twin else None)
+                box = self.see.slot_box(group, index, (WIDTH, HEIGHT), self.frame() if self.twin or self.pet else None)
                 if box.x <= x < box.x + box.width and box.y <= y < box.y + box.height:
                     return group, index
         return None
@@ -2278,6 +2285,25 @@ def test_the_back_row_moves_over_when_a_twin_is_summoned() -> None:
         game.sim.state.put(Slot("back", index), Unit(info, 1))
     session = _session(game)
     view = GameState()
+    session._sync_board(view)
+    assert [unit.name for _slot, unit in view.slots("back")] == [info.name for info in infos]
+    assert session.run().fights == 2 and game.asked == []
+
+
+def test_a_pet_on_the_right_of_the_back_row_is_left_alone() -> None:
+    """「伙伴总动员」送的佩佩占着最右边一格和一个上场人数，但不是角色：点开没有详情，也不能换、不能卖。"""
+
+    game = FakeGame(_profile(), nodes=2)
+    game.screen, game.pet = "prep", True
+    infos = [info for info in game.profile.units.values() if info.position == "back"][:2]
+    for index, info in enumerate(infos):
+        game.sim.state.put(Slot("back", index), Unit(info, 1))
+    frame = game.frame()
+    assert game.see.guests(frame) == 1 and not FakeGame(_profile()).see.guests(np.full((HEIGHT, WIDTH, 3), 40, dtype=np.uint8))
+    assert game.see.slot_center("back", 0, (WIDTH, HEIGHT), frame)[0] == pytest.approx(0.2766 * WIDTH, abs=2)
+    session = _session(game)
+    view = session._read_state(frame)
+    assert (view.capacity, view.guests) == (game.sim.state.capacity, 1)
     session._sync_board(view)
     assert [unit.name for _slot, unit in view.slots("back")] == [info.name for info in infos]
     assert session.run().fights == 2 and game.asked == []
