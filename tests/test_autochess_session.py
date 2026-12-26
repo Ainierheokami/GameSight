@@ -2166,3 +2166,9 @@ def test_tea_break_is_a_node_without_a_fight(monkeypatch) -> None:
     )
     assert page.screen_id == "affix" and [text.split()[0] for text, _box in see.read_options(page)] == ["融资危机", "应激反应"]
     assert see.find_button(page, "confirm_affix") is not None
+
+    page, _ = look(
+        ("请选择1个强化效果", "0.50 0.12 0.09 0.02"), ("反击模组下的改装概率提高", "0.30 0.24 0.08 0.02"), ("反击模组", "0.30 0.335 0.08 0.02"), ("导弹模组下的改装概率提高", "0.50 0.24 0.08 0.02"),
+        ("导弹模组", "0.50 0.335 0.08 0.02"), ("确认选择", "0.74 0.53 0.08 0.02"), ("详情", "0.33 0.385 0.04 0.02"), ("商店", "0.83 0.90 0.04 0.02"), ("出战", "0.91 0.68 0.07 0.03"),
+    )
+    assert page.screen_id == "module" and [text.split()[-1] for text, _box in see.read_options(page)] == ["反击模组", "导弹模组"]
