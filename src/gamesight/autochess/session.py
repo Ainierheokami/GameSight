@@ -1966,8 +1966,9 @@ class ChessSession:
         if not found:
             raise ValueError("羁绊任务页一个任务都没读出来")
         done = sum(task.done for task in found.values())
-        if total and (done * _LINK_REWARD, len(found) * _LINK_REWARD) != total:
-            log_service.warn("SCRIPT", f"♟️ 羁绊任务读到 {done}/{len(found)}，和页面上的 {total[0]}/{total[1]} 对不上，可能有没认出来的")
+        taken = done - sum(task.waiting for task in found.values())
+        if total and (taken * _LINK_REWARD, len(found) * _LINK_REWARD) != total:
+            log_service.warn("SCRIPT", f"♟️ 羁绊任务读到领过的 {taken}/{len(found)}，和页面上的 {total[0]}/{total[1]} 对不上，可能有没认出来的")
         self.links.replace(found.values())
         self._links_from = self._links_from or self.links.progress
         names = "、".join(map(str, self.link_tasks))

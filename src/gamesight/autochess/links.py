@@ -25,6 +25,8 @@ _TITLE = (0.42, 0.49)  # 卡片上羁绊名所在的高度
 _ROWS = (0.49, 0.78)
 _HALF_CARD = 0.1  # 卡片一半的宽度；露不全的卡片不读，翻过去再读
 _ICON = (0.034, 0.013, 0.02)  # 第一个奖励图标在卡片中线右边多远、取多宽、取多高
+_BADGE = (0.0469, 0.0194, 0.0085, 0.015)  # 能领还没领时的红点：离卡片中线多远、比那行字高多少、半宽、半高
+_BADGE_LEAST = 0.15  # 真机：有红点 0.27 以上，没有的是 0
 _DONE_BELOW = 157.0  # 真机：做完的约 130，没做的约 184
 
 
@@ -34,6 +36,7 @@ class LinkTask:
     need: int
     ranked: bool = False  # 只在影响职级的模式里算
     done: bool = False
+    waiting: bool = False  # 做完了，奖励还没领
 
     @property
     def key(self) -> tuple[str, int, bool]:
@@ -59,8 +62,21 @@ def parse_links(look: Look, profile: ChessProfile) -> list[LinkTask]:
         limited = min((y for text, y in card if "限定" in text), default=1.0)
         for text, y in card:
             if found := _NEED.search(text):
-                tasks.append(LinkTask(bonds[0], int(found.group(1)), y > limited, _dim(look.frame, middle, y)))
+                rows = [other for text2, other in card if text2 != text and "及以上" in text2 and 0 < y - other < 0.04]
+                waiting = any(_badge(look.frame, middle, at) for at in (y, *((y + other) / 2 for other in rows)))
+                tasks.append(LinkTask(bonds[0], int(found.group(1)), y > limited, waiting or _dim(look.frame, middle, y), waiting))
     return tasks
+
+
+def _badge(frame: np.ndarray, middle: float, y: float) -> bool:
+    height, width = frame.shape[:2]
+    across, rise, half, tall = _BADGE
+    patch = frame[
+        max(0, round((y - rise - tall) * height)) : round((y - rise + tall) * height),
+        round((middle + across - half) * width) : round((middle + across + half) * width), :3,
+    ].astype(np.int16)  # fmt: skip
+    red = (patch[..., 2] > 170) & (patch[..., 1] < 90) & (patch[..., 0] < 90)
+    return bool(patch.size) and float(red.mean()) >= _BADGE_LEAST
 
 
 def _dim(frame: np.ndarray, middle: float, y: float) -> bool:

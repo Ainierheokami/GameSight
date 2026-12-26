@@ -120,3 +120,15 @@ def test_last_fights_field_the_bond_even_when_two_swaps_are_needed(profile):
     alone = guards(planner)
     planner.links = [LinkTask("守护", 3), LinkTask("守护", 3, True)]
     assert guards(planner) == 3 and alone <= 3
+
+
+def test_a_reward_waiting_to_be_collected_counts_as_done(profile):
+    look = _page([(0.361, "群攻", [
+        (0.531, "激活4群攻", False), (0.607, "激活6群攻", False), (0.669, "标准博弈限定", False),
+        (0.717, "投资大师及以上职级", False), (0.741, "激活6群攻", False),
+    ])])  # fmt: skip
+    for y in (0.531, 0.729):  # 第二个是两行字，红点按两行中间算
+        x, top = round((0.361 + 0.0469) * WIDTH), round((y - 0.0194) * HEIGHT)
+        look.frame[top - 14 : top + 14, x - 14 : x + 14] = (40, 40, 220)
+    tasks = parse_links(look, profile)
+    assert [(task.need, task.ranked, task.done, task.waiting) for task in tasks] == [(4, False, True, True), (6, False, False, False), (6, True, True, True)]
