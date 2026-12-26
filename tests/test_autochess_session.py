@@ -1437,6 +1437,21 @@ def test_a_number_the_enlarged_crop_misreads_is_read_again_as_shown() -> None:
     assert see.read_region(np.zeros((1080, 1920, 3), np.uint8), "level").value == 3
 
 
+@pytest.mark.parametrize(
+    ("goods", "visits", "clicked"),
+    [(["5费聘用书", "5"], 1, "market_goods"), (["5费聘用书", "5"], 2, "market_blank"), (["拆装扳手", "3"], 1, "market_blank"), ([], 2, "market_blank")],
+)
+def test_the_black_market_sells_books_once_and_is_then_closed(monkeypatch, goods, visits, clicked) -> None:
+    session, clicks = _session(FakeGame(_profile())), []
+    look = SimpleNamespace(screen_id="market", frame=None)
+    monkeypatch.setattr(session, "_look", lambda: look)
+    monkeypatch.setattr(session.see, "lines_in", lambda *_a: [TextLine(text, 1.0, Rect(i * 10, 0, 5, 5), ()) for i, text in enumerate(goods)][::-1])
+    monkeypatch.setattr(session, "_click_point", lambda name, _reason: clicks.append(name))
+    session._visits["market"] = visits
+    session._market(look)
+    assert clicks == [clicked]
+
+
 @pytest.mark.parametrize(("label", "opened"), [("打开商店", True), ("奇兽花园", False)])
 def test_only_the_real_bond_shop_is_opened(monkeypatch, label, opened) -> None:
     game = FakeGame(_profile())

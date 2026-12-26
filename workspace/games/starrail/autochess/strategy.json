@@ -89,6 +89,7 @@
     {"plane": 3, "node": 3, "level": 9}
   ],
   "bond_shop_from": 15,
+  "market_buys": ["聘用书"],
   "refresh_from_level": 5,
   "refresh_spare_gold": 2,
   "max_refreshes_per_phase": 10,

@@ -54,7 +54,7 @@ _MAX_GUIDE_TRIES = 6  # 读攻略要点几十下，用户一动键鼠就得重�
 _MAX_UNANSWERED = 2  # 连着这么多次没人回答，这次运行就不再问
 _MAX_DIFFICULTY_STEPS = 60
 _MAX_WAIT_SECONDS = 300  # 载入这类要等的画面最多等多久
-_HOME = {"armory", "luck_token", "recruit", "hack", "chimera", "prep", "shop", "detail", "guide", "guide_detail", "partners", "shop_odds", "equip_track", "bond_shop", "bond_shop_card", "bond_tip"}
+_HOME = {"armory", "luck_token", "recruit", "hack", "chimera", "prep", "shop", "detail", "guide", "guide_detail", "partners", "shop_odds", "equip_track", "bond_shop", "bond_shop_card", "bond_tip", "market"}
 _STANDING = {"rank": "职级", "promotion_level": "晋升等级", "promotion": "周额外晋升点"}
 _OUTSIDE = {"lobby", "modes", "difficulty"}
 _NOT_A_SIGN = {"links", "rank_up", "result", "result_sum", "reward", "loading", "network", "season", "mode_rules", "leave", *_OUTSIDE}  # 看到这些不能说明在打一局
@@ -561,6 +561,8 @@ class ChessSession:
             self._pick_partners(look)
         elif screen == "bond_shop":
             self._bond_shop(look)
+        elif screen == "market":
+            self._market(look)
         elif screen in {"guide", "guide_detail"}:
             self._pause(float(self.timing["settle_seconds"]))  # 上一下返回可能刚点过：退出去以后，同一个位置是别的按钮
             if self._look().screen_id == screen:
@@ -1788,6 +1790,21 @@ class ChessSession:
         price, _useful, line = max(cheap, key=lambda offer: (offer[1], offer[0]))
         # 价格在卡片右下角，卡片中间在它左上方
         self.device.click(line.box.x + line.box.width - round(0.045 * width), round(0.25 * height), f"羁绊商店里拿一个（{price}）")
+
+    def _market(self, look: Look) -> None:
+        """自己弹出来的黑市，花的是金币：只买策略里写了要买的，别的不碰，看完就关掉。"""
+
+        self._pause(float(self.timing["settle_seconds"]))
+        look = self._look()
+        if look.screen_id != "market":
+            return
+        lines = sorted(self.see.lines_in(look, "market_goods"), key=lambda line: line.box.x)
+        goods = re.fullmatch(r"(.*\D)(\d{1,2})", "".join(line.text.strip() for line in lines))
+        wanted = goods and any(name in goods[1] for name in self.profile.strategy.get("market_buys", []))
+        if goods and wanted and self._visits["market"] <= 1:  # 弹窗把金币压暗了读不出来；买不起时点了没反应，下一次就关掉
+            self._click_point("market_goods", f"黑市里买 {goods[1]}（{goods[2]} 金币）")
+            return
+        self._click_point("market_blank", "看完黑市，关掉")
 
     def _open_bond_shop(self, frame: np.ndarray) -> None:
         """攒够了就去羁绊商店花掉；每个节点看一次。"""
