@@ -184,6 +184,17 @@ def fits_aura(text: str, unit: Unit, area: str) -> bool:
     return not ("前台" in head and area != "front" or "后台" in head and area != "back")
 
 
+def aura_conditions(text: str, unit: Unit) -> tuple[int, int]:
+    """「若是3星/3费/穿戴3件装备」这种满足几条算几条的：（满足几条，一共几条）；不是这种写法返回 (0, 0)。"""
+
+    body = re.search(r"若是(.*?)角色", normalize_text(text))
+    asked = re.findall(r"(?:穿戴)?(\d)\s*(星|费|件)", body[1]) if body else []
+    if len(asked) < 2:
+        return 0, 0
+    has = {"星": unit.star, "费": unit.info.cost, "件": unit.items}
+    return sum(has[kind] == int(need) if kind == "费" else has[kind] >= int(need) for need, kind in asked), len(asked)
+
+
 def pick_encounter(options: list[str]) -> int | None:
     """遭遇节点选难度最低的：标题「遭遇其一」到「其三」一个比一个难；读不出来返回 None。"""
 

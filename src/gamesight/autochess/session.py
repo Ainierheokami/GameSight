@@ -17,7 +17,7 @@ from typing import Any, Protocol
 
 import numpy as np
 
-from gamesight.autochess.choices import fits_aura, hp_loss, is_deadly, pick_encounter, score_options, unit_facts, unsure_why
+from gamesight.autochess.choices import aura_conditions, fits_aura, hp_loss, is_deadly, pick_encounter, score_options, unit_facts, unsure_why
 from gamesight.autochess.engine import Planner
 from gamesight.autochess.guides import UNKNOWN_UNIT, GuideReader, GuideStore
 from gamesight.autochess.memory import MatchMemory, load_effects, save_effects
@@ -761,6 +761,8 @@ class ChessSession:
                 else:
                     self._sync_board(state)
                 continue  # 真实画面可能和推算的不一样，重新决定
+            if action.kind == "fight" and state.free_slot("bench") is not None and self._collect_orbs(self.device.frame()):
+                return  # 刚进来时备战席满着、没打开的，腾出位置后再开；开出来的东西要重新看一遍再决定
             log_service.info("SCRIPT", f"♟️ {action.reason or action.kind}")
             if action.kind == "fight":
                 self._fight(state)
@@ -1037,13 +1039,16 @@ class ChessSession:
         self._pause(0.4)
         return unit
 
-    def _collect_orbs(self, frame: np.ndarray) -> None:
+    def _collect_orbs(self, frame: np.ndarray) -> bool:
+        """把掉落的战利品一颗颗打开；返回有没有打开过。"""
+
+        opened = False
         if not self.see.item("regions", "orbs").get("calibrated"):
-            return
+            return opened
         for _ in range(_MAX_ORBS):
             orbs = find_orbs(self.see, frame)
             if not orbs:
-                return
+                return opened
             self.device.click(*orbs[0], "打开战利品")
             self._pause(0.7)
             look = self._look()
@@ -1055,8 +1060,9 @@ class ChessSession:
                 raise LookAgain("打开战利品后换了画面")
             left = find_orbs(self.see, look.frame)
             if len(left) >= len(orbs) and any(math.dist(orbs[0], spot) < look.frame.shape[0] * 0.02 for spot in left):
-                return  # 点了没反应：备战席满了打不开，或不是能开的东西；光球会微微晃，位置不会完全一样
-            frame = look.frame
+                return opened  # 点了没反应：备战席满了打不开，或不是能开的东西；光球会微微晃，位置不会完全一样
+            opened, frame = True, look.frame
+        return opened
 
     # ---- 执行一个动作并核对 ----
 
@@ -1302,7 +1308,17 @@ class ChessSession:
                 return 0 if main else 2 if name in helpers else 1
             return 2 if main else 0 if "输出" in head and name in helpers else 1
 
-        return max(fits, key=lambda item: (suits(item[1].name), self.planner.power(item[1]) * (2 + item[1].items)), default=None)
+        return max(fits, key=lambda item: (aura_conditions(text, item[1])[0], suits(item[1].name), self.planner.power(item[1]) * (2 + item[1].items)), default=None)
+
+    def _aura_facts(self, text: str) -> str:
+        """选了这个光环会给谁，他是几费几星、穿了几件，卡上的条件满足几条。"""
+
+        if (item := self._aura_unit(text)) is None:
+            return ""
+        slot, unit = item
+        met, total = aura_conditions(text, unit)
+        facts = f"选它会给 {unit.name}：{unit.info.cost} 费、{unit.star} 星、穿了 {unit.items} 件装备，站{_AREA_NAMES.get(slot.area, slot.area)}"
+        return facts + (f"；卡上 {total} 条条件满足 {met} 条" if total else "")
 
     def _swap_aura(self, look: Look) -> None:
         """要给的人已经有光环了：场上还有别人就取消、换一个人给，两个都留着；都有了才替换。"""
@@ -1606,6 +1622,7 @@ class ChessSession:
         lines = [f"{name}，请选一个。" + (f"本地规则拿不准：{doubt}。" if doubt else "")]
         for index, text in enumerate(texts):
             facts = unit_facts(self.profile, state, text, target) if state is not None and not self._partial else ""
+            facts = self._aura_facts(text) if screen == "protagonist" else facts
             lines.append(f"选项 {index + 1}：{told[index] if told else text}" + (f"\n  （算好的：{facts}）" if facts else ""))
         texts = texts + (more or [])
         lines += [f"选项 {len(texts) - len(more or []) + index + 1}：{text}" for index, text in enumerate(more or [])]

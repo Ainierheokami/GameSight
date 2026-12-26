@@ -1349,6 +1349,40 @@ def test_loot_that_does_not_open_is_clicked_once(monkeypatch) -> None:
     assert len(clicks) == 1
 
 
+def test_loot_left_behind_by_a_full_bench_is_opened_before_the_fight(monkeypatch) -> None:
+    game = FakeGame(_profile())
+    session, done = _session(game), []
+    monkeypatch.setattr(ChessSession, "_collect_orbs", lambda self, frame: done.append("loot") or len(done) == 1)
+    monkeypatch.setattr(ChessSession, "_fight", lambda self, state: done.append("fight"))
+    monkeypatch.setattr(ChessSession, "_toggle_shop", lambda self, look, want_open: look)
+    monkeypatch.setattr(session.planner, "decide", lambda state: Action("fight"))
+    state = GameState(shop=[None])
+    look = SimpleNamespace(screen_id="prep", frame=game.frame())
+    session._take_actions(state, look, opened=False)
+    assert done == ["loot"]  # 开出了东西：先重新看一遍，不急着打
+    session._take_actions(state, look, opened=False)
+    assert done == ["loot", "loot", "fight"]
+    state.bench = [Unit(next(iter(game.profile.units.values()))) for _ in state.bench]
+    session._take_actions(state, look, opened=False)
+    assert done[3:] == ["fight"]  # 备战席还满着，开不了
+
+
+def test_an_aura_with_conditions_goes_to_whoever_meets_most_of_them() -> None:
+    game = FakeGame(_profile())
+    session, units = _session(game), game.profile.units
+    blade, jingliu = units["刃"], units["镜流"]  # 4 费主 C 和 3 费
+    state = game.sim.state
+    state.put(Slot("front", 0), Unit(blade, 1, 1))
+    state.put(Slot("back", 0), Unit(jingliu, 2, 3))
+    session._seen = state.clone()
+    session.planner.target = session.planner.followed = SimpleNamespace(carries=frozenset({"刃"}), areas={})
+    text = "三项冠军 3费星级 该角色若是3星/3费/穿戴3件 装备的角色，每满足一条获得 10%伤害增幅"
+    assert session._aura_unit(text)[1].name == "镜流"
+    facts = session._aura_facts(text)
+    assert "镜流：3 费、2 星、穿了 3 件装备" in facts and "3 条条件满足 2 条" in facts
+    assert session._aura_unit("双数跃迁 升星 该角色在进入战斗前升星")[1].name == "刃"
+
+
 def test_choices_say_what_a_streak_is_worth() -> None:
     game = FakeGame(_profile())
     state = GameState(gold=41, streak=6)
