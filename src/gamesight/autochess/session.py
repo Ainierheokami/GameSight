@@ -639,6 +639,16 @@ class ChessSession:
         self.device.click(box.x + box.width // 2, box.y + box.height // 2, reason)
         return True
 
+    def _press_soon(self, name: str, reason: str) -> bool:
+        """按钮上闪动画时字会认不出来：多看几眼，还没有才算没找到。"""
+
+        for wait in (0.0, 0.5, 0.8, 1.2):
+            if wait:
+                self._pause(wait)
+            if self._press(name, self._look(), reason):
+                return True
+        return False
+
     def _press_blank(self, look: Look) -> None:
         hits = find_in_lines(look.lines, _BLANK_TEXT)
         if not hits:
@@ -1152,7 +1162,7 @@ class ChessSession:
 
     def _do_refresh(self, action: Action, state: GameState) -> bool:
         before, free = [info.name if info else "" for info in state.shop], state.free_refresh
-        if not self._press("refresh", self._look(), action.reason):
+        if not self._press_soon("refresh", action.reason):
             raise ValueError("没找到刷新按钮")
         gold = state.gold if free else state.gold - (state.refresh_cost or self.profile.refresh_cost)
         if self._gold_becomes(gold) is None:
@@ -1165,7 +1175,7 @@ class ChessSession:
         return not free or [info.name if info else "" for info in shop] != before
 
     def _do_buy_exp(self, action: Action, state: GameState) -> bool:
-        if not self._press("buy_exp", self._look(), action.reason):
+        if not self._press_soon("buy_exp", action.reason):
             raise ValueError("没找到购买经验的按钮")
         frame = self._gold_becomes(state.gold - self.profile.exp_cost)
         if frame is None:
@@ -1187,7 +1197,7 @@ class ChessSession:
             self._board.pop(slot, None)
             self._close_detail()
             raise LookAgain(f"要卖 {unit.name}，点开的是 {detail.info.name}")
-        if not self._press("sell", self._look(), action.reason):
+        if not self._press_soon("sell", action.reason):
             raise ValueError("没找到出售按钮")
         frame = self._until(lambda image: not self.see.occupied(image, slot.area, slot.index))
         if frame is None:

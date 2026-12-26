@@ -2351,3 +2351,11 @@ def test_worn_gear_is_counted_from_the_picture() -> None:
     game.sim.state.put(Slot("front", 1), Unit(list(game.profile.units.values())[1], 2, 3))
     frame = game.frame()
     assert [game.see.worn(frame, "bench", 8), game.see.worn(frame, "front", 1), game.see.worn(frame, "front", 0)] == [2, 3, 0]
+
+
+def test_a_button_that_flickers_is_looked_for_again(monkeypatch) -> None:
+    session, answers = _session(FakeGame(_profile())), iter([False, False, True])
+    monkeypatch.setattr(session, "_press", lambda *_a: next(answers))
+    assert session._press_soon("buy_exp", "升级")
+    monkeypatch.setattr(session, "_press", lambda *_a: False)
+    assert not session._press_soon("buy_exp", "升级")
