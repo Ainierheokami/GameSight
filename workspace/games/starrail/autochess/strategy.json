@@ -31,6 +31,7 @@
   "rich_gold": 50,
   "boss_reserve": 20,
   "lost_reserve": 0,
+  "finish_level_in_trouble": true,
   "guide_choice": {
     "note": "开局从游戏的攻略列表里挑一套：held 手上角色用得上的比例，popularity 热度（取对数），ease 凑齐要的金币少。角色认出不到 min_known 的不用。read_limit 是按热度最多细读几套，pages 是列表最多翻几页，读过的存着用，隔 list_days 天再把列表翻一遍。lineups 只在攻略读不出来时用。",
     "held": 1.0,

@@ -389,6 +389,9 @@ class Planner:
             return Action("buy_exp", reason=f"最后一战，升级到 {state.level + 1} 级，多上一个人")
         rich = state.gold - cost >= int(self.settings["rich_gold"])
         missing = max(0, (state.exp_need or 0) - state.exp)
+        if self.settings["finish_level_in_trouble"] and (self.in_danger(state) or state.last_fight_lost):
+            if missing and -(-missing // self.profile.exp_gain) * cost > state.gold:
+                return None  # 这一场升不上去，经验帮不上忙，钱留给找角色
         if missing:
             total = -(-missing // self.profile.exp_gain) * cost  # 升到下一级还要花多少
             left = state.gold - total
@@ -406,7 +409,7 @@ class Planner:
             return Action("refresh", reason="有免费刷新")
         if self._phase.refreshes >= most:
             return None
-        cost, urgent = self.profile.refresh_cost, self.in_danger(state) or state.last_node_of_plane
+        cost, urgent = state.refresh_cost or self.profile.refresh_cost, self.in_danger(state) or state.last_node_of_plane
         spendable = state.gold - self.reserve(state)
         roll_level = min(self.target.roll_level if self.target else 9, 7) or int(self.settings["refresh_from_level"])
         if not urgent and state.level < roll_level:

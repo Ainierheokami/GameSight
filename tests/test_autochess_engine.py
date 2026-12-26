@@ -315,3 +315,13 @@ def test_options_that_hand_out_units_are_understood(profile) -> None:
 def test_auras_only_go_to_units_they_work_on(text, fits) -> None:
     profile = load_profile(Path("workspace/games/starrail/autochess"))
     assert {name for name in ("开拓者", "星期日", "托帕") if fits_aura(text, Unit(profile.units[name], 1), "back")} == fits
+
+
+def test_in_trouble_no_money_goes_into_a_level_it_cannot_reach(profile) -> None:
+    planner = Planner(profile)
+    state = GameState(plane=2, node=6, level=7, hp=32, gold=32, exp=10, exp_need=52, last_fight_lost=True)
+    assert planner._level_up(state) is None
+    state.exp = 28  # 还差 24，正好升得上去
+    assert planner._level_up(state).kind == "buy_exp"
+    state.exp, state.hp, state.last_fight_lost = 10, 90, False  # 不急的时候照样按计划攒经验
+    assert planner._level_up(state).kind == "buy_exp"

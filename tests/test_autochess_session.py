@@ -275,7 +275,7 @@ class FakeGame:
                 if state.free_refresh:
                     self._write("0", regions["refresh_cost"]["box"])
                 elif self.show_cost:
-                    self._write("2", regions["refresh_cost"]["box"])
+                    self._write(str(state.refresh_cost or 2), regions["refresh_cost"]["box"])
                 self._write("购买经验", buttons["buy_exp"]["region"])
                 self._shop(frame)
         return frame
@@ -2066,3 +2066,15 @@ def test_a_damage_aura_and_a_support_aura_go_to_different_people() -> None:
     assert given("双数跃迁 升星 该角色在进入战斗前升星") == main.name
     session.memory.auras.append(main.name)
     assert given("战技精英 战技输出 该角色获得30%伤害增幅") == plain.name
+
+
+def test_a_dearer_refresh_is_paid_at_the_price_on_the_button() -> None:
+    game = FakeGame(_profile(), nodes=1)
+    game.sim.state.refresh_cost, game.sim.state.gold, game.show_cost = 3, 9, True
+    session = ChessSession(game.profile, game, game.see, Options())
+    state = GameState(gold=9)
+    game.screen = "shop"
+    session._note_free_refresh(state, game.frame())
+    assert state.refresh_cost == 3 and not state.free_refresh
+    assert session._do_refresh(Action("refresh"), state)
+    assert state.gold == game.sim.state.gold == 6

@@ -860,6 +860,7 @@ class ChessSession:
         cost = self._number("refresh_cost", frame, needed=False)
         if cost is not None:
             state.free_refresh = max(1, state.free_refresh) if cost == 0 else 0
+            state.refresh_cost = cost if 0 < cost < 10 else None
 
     def _read_shop(self, frame: np.ndarray) -> list[UnitInfo | None]:
         """牌还在翻、偶尔漏认一个字都会读不清：换几帧再看，还不行就当那张买不了。"""
@@ -1088,7 +1089,7 @@ class ChessSession:
         before, free = [info.name if info else "" for info in state.shop], state.free_refresh
         if not self._press("refresh", self._look(), action.reason):
             raise ValueError("没找到刷新按钮")
-        gold = state.gold if free else state.gold - self.profile.refresh_cost
+        gold = state.gold if free else state.gold - (state.refresh_cost or self.profile.refresh_cost)
         if self._gold_becomes(gold) is None:
             return False
         self._pause(float(self.timing["settle_seconds"]))

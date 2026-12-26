@@ -117,7 +117,7 @@ class Simulation:
             if state.free_refresh > 0:
                 state.free_refresh -= 1
             else:
-                self._pay(self.profile.refresh_cost)
+                self._pay(state.refresh_cost or self.profile.refresh_cost)
             self.roll()
         elif action.kind == "buy_exp":
             if state.level >= self.profile.max_level:

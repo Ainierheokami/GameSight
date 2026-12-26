@@ -52,6 +52,7 @@ class GameState:
     capacity: int = 3
     streak: int = 0
     free_refresh: int = 0
+    refresh_cost: int | None = None  # 按钮上写的价格；有的效果会让它涨价，没读到就按规则里的算
     shop: list[UnitInfo | None] = field(default_factory=list)
     front: list[Unit | None] = field(default_factory=lambda: [None] * 4)
     back: list[Unit | None] = field(default_factory=lambda: [None] * 6)
