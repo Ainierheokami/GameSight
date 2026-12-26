@@ -2127,3 +2127,35 @@ def test_where_a_unit_stands_is_kept_for_the_next_run(monkeypatch) -> None:
     # 记着该站后台的接着用；老存档里没记的不用，之后会点开重新看
     assert session._board[Slot("bench", 0)].unit.info.position == "back"
     assert Slot("bench", 1) not in session._board
+
+
+def test_tea_break_is_a_node_without_a_fight(monkeypatch) -> None:
+    """「幕后茶歇」：备战画面的按钮换成它，点进去二选一，再在对话里选；不算打了一场。"""
+
+    game = FakeGame(_profile())
+    session, see = _session(game), game.see
+
+    def look(*texts: tuple[str, str]) -> object:
+        game.lines, frame = [], np.zeros((HEIGHT, WIDTH, 3), dtype=np.uint8)
+        for text, box in texts:
+            game._write(text, box)
+        return see.look(frame), frame
+
+    back = ("返回备战界面", "0.89 0.045 0.08 0.03")
+    page, _ = look(("商店", "0.83 0.90 0.04 0.02"), ("幕后茶歇", "0.91 0.68 0.07 0.03"), ("幕后茶歇", "0.63 0.08 0.04 0.02"))
+    assert page.screen_id == "prep" and see.find_button(page, "fight") is not None
+    page, _ = look(
+        back, ("幕后茶歇", "0.47 0.14 0.06 0.02"), ("濯洗小犬", "0.17 0.59 0.06 0.02"), ("想濯洗伙伴身上的糖渍", "0.10 0.65 0.18 0.02"), ("聊一聊", "0.18 0.76 0.04 0.02"),
+        ("享用茶歇", "0.77 0.59 0.06 0.02"), ("回复20小队生命值", "0.75 0.71 0.10 0.02"), ("摇一摇", "0.78 0.76 0.04 0.02"),
+    )
+    options = see.read_options(page)
+    assert page.screen_id == "tea" and [text.split()[0] for text, _box in options] == ["濯洗小犬", "享用茶歇"]
+    assert all(box.y > 0.74 * HEIGHT for _text, box in options) and options[0][1].x < WIDTH / 2 < options[1][1].x  # 点的是各自的按钮
+
+    talk = [back, ("不过还是沾到些糖渍", "0.675 0.40 0.20 0.02"), ("使出苍龙濯世吧", "0.598 0.48 0.02 0.02"), ("洗去一个敌方词", "0.598 0.535 0.02 0.02"), ("缀", "0.598 0.56 0.02 0.02"), ("返回", "0.598 0.665 0.02 0.02")]
+    page, frame = look(*talk)
+    assert page.screen_id == "tea_talk"
+    assert [text for text, _box in see.read_options(page)] == ["使出苍龙濯世吧 洗去一个敌方词 缀", "返回"]
+    for top in (0.47, 0.55):  # 标题条
+        frame[round(top * HEIGHT) : round((top + 0.03) * HEIGHT), WIDTH // 2 :] = (210, 80, 85)
+    assert len(see.read_options(page)) == 3  # 挨得近也按标题条分开

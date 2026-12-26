@@ -41,7 +41,7 @@ ESSENTIAL = {
     "buttons": ("fight", "open_shop", "close_shop", "refresh", "buy_exp", "sell"),
     "points": ("board_blank",),
 }  # fmt: skip
-_CHOICES = {"armory", "recruit", "hack", "chimera", "environment", "strategy", "supply", "protagonist", "escapade"}
+_CHOICES = {"armory", "recruit", "hack", "chimera", "environment", "strategy", "supply", "protagonist", "escapade", "tea", "tea_talk"}
 _BLANK_TEXT = "点击空白处|点击任意位置"
 _MAX_VISITS = 4
 _MAX_FAILURES = 4
@@ -1220,6 +1220,9 @@ class ChessSession:
         for seconds in (1.5, 2.0):
             self._pause(seconds)
             if self._look().screen_id not in {"prep", "shop"}:
+                if self._look().screen_id == "tea":  # 不打仗的节点
+                    self._remember()
+                    return
                 self.summary.fights += 1
                 self.memory.fights += 1
                 if self.planner.is_final(state):

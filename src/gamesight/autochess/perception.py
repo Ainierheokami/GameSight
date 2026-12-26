@@ -474,6 +474,8 @@ class Perception:
         area = parse_region(self.item("regions", name if name in self.ui["regions"] else "options")["box"], look.size)
         lines = [line for line in look.lines if area is None or _center_in(line.box, area)]
         lines = [line for line in lines if line.score >= float(self.ui["min_text_score"])]
+        if rows := (self.ui["regions"].get(name) or {}).get("rows"):
+            return self._option_rows(look, lines, rows)
         columns: list[list[TextLine]] = []
         for line in sorted(lines, key=lambda item: item.box.x):
             for column in columns:
@@ -492,7 +494,30 @@ class Perception:
             if len(clean_name(text)) < 3:
                 continue
             options.append((text, column[0].box))  # 点标题，不点到下面的角色、装备小图标
+        if (button := self.ui["buttons"].get(f"pick_{look.screen_id}")) and options:  # 点卡片没用、要点各自下面那个按钮的
+            under = [line.box for line in look.lines if _center_in(line.box, parse_region(button["region"], look.size))]
+            if under:
+                options = [(text, min(under, key=lambda spot: abs(spot.x + spot.width / 2 - box.x - box.width / 2))) for text, box in options]
         return options
+
+    @staticmethod
+    def _option_rows(look: Look, lines: list[TextLine], rows: dict[str, Any]) -> list[tuple[str, Rect]]:
+        """从上往下排的选项：遇到彩色标题条、或和上一行隔得远，就是新的一个。"""
+
+        height, width = look.frame.shape[:2]
+        least, most = (float(value) * width for value in rows["left"].split())
+        groups: list[list[TextLine]] = []
+        last = 0.0
+        for line in sorted((item for item in lines if least <= item.box.x <= most), key=lambda item: item.box.y):
+            middle = line.box.y + line.box.height / 2
+            left = int(float(rows["bar_x"]) * width)
+            blue, green, red = (float(value) for value in np.median(look.frame[int(middle) - 2 : int(middle) + 3, left : left + 6], axis=(0, 1))[:3])
+            top, low = max(blue, green, red), min(blue, green, red)
+            if not groups or (top > 90 and top - low > 0.3 * top) or middle - last > float(rows["gap"]) * height:
+                groups.append([])
+            groups[-1].append(line)
+            last = middle
+        return [(" ".join(line.text for line in group), group[0].box) for group in groups]
 
 
 def _center_in(box: Rect, area: Rect | None) -> bool:
