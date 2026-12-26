@@ -184,6 +184,7 @@
     "bond_shop": {"at": "0.1828 0.2889", "screens": ["bond_shop"], "calibrated": true, "source": "4.7 真机截图", "note": "开拓商店开着时点这里会关掉它；没开时这里是羁绊说明"},
     "protagonist_spot": {"at": "0.5000 0.4125", "screens": ["protagonist"], "calibrated": true, "source": "4.7 真机截图"},
     "bond_shop_open": {"at": "0.2773 0.2667", "screens": ["prep"], "calibrated": true, "source": "4.7 真机截图", "note": "棋盘左边的「打开商店」那几个字"},
+    "bond_shop_gift": {"at": "0.5453 0.2315", "screens": ["bond_shop"], "calibrated": true, "source": "4.8 真机截图", "note": "第一次开出来只有正中间一张白送的「星穹列车，跃迁！」"},
     "bond_shop_blank": {"at": "0.5000 0.4681", "screens": ["bond_shop", "bond_shop_card"], "calibrated": true, "source": "4.7 真机截图", "note": "商店面板下沿，点一下只关卡片，不关商店"},
     "market_goods": {"at": "0.4688 0.2778", "screens": ["market"], "calibrated": true, "source": "4.8 真机截图", "note": "点一下就买，不用确认"},
     "market_blank": {"at": "0.5000 0.7315", "screens": ["market"], "calibrated": true, "source": "4.8 真机截图", "note": "后台和备战席中间的空地，点了会关掉黑市"},

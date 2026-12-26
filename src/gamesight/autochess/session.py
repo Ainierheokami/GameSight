@@ -1847,6 +1847,11 @@ class ChessSession:
                 useful = unit is None or unit.name in wanted  # 用不上的角色只会占备战席
                 offers.append((int(price.group(1)), useful, line))
         cheap = [offer for offer in offers if offer[0] <= (money if isinstance(money, int) else 0)]
+        log_service.info("SCRIPT", f"♟️ 羁绊商店：有 {money}，{'、'.join(line.text for line in lines) or '价格没读到'}")
+        if 1 < self._visits["bond_shop"] < _MAX_VISITS and not cheap and len(lines) <= 2:
+            # 第一次开出来只有一张白送的，不收下关不掉；价格没读到也点它
+            self._click_point("bond_shop_gift", "收下羁绊商店白送的")
+            return
         if not cheap or self._visits["bond_shop"] >= _MAX_VISITS:
             self._click_point("bond_shop", "关掉羁绊商店")
             return

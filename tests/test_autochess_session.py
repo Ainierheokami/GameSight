@@ -2428,3 +2428,19 @@ def test_bond_cards_left_of_the_one_with_a_reward_waiting_are_read_too(monkeypat
     monkeypatch.setattr("gamesight.autochess.session.read_total", lambda look: (0, 80))
     session._read_links()
     assert True not in drags  # 往右翻一遍就够数，不再回头
+
+
+@pytest.mark.parametrize(
+    ("words", "visits", "clicked"),
+    [(["星穹列车，跃迁！"], 1, "bond_shop"), (["星穹列车，跃迁！"], 2, "bond_shop_gift"), ([], 3, "bond_shop_gift"), (["速度增幅I", "15", "星期日", "35"], 2, "bond_shop")],
+)
+def test_the_free_card_is_taken_when_the_bond_shop_will_not_close(monkeypatch, words, visits, clicked) -> None:
+    session, clicks = _session(FakeGame(_profile())), []
+    look = SimpleNamespace(screen_id="bond_shop", frame=None, size=(WIDTH, HEIGHT))
+    monkeypatch.setattr(session, "_look", lambda: look)
+    monkeypatch.setattr(session.see, "read_region", lambda *_a, **_k: Reading("0", 1.0, 0))
+    monkeypatch.setattr(session.see, "lines_in", lambda *_a: [TextLine(text, 1.0, Rect(i * 10, 0, 5, 5), ()) for i, text in enumerate(words)])
+    monkeypatch.setattr(session, "_click_point", lambda name, _reason: clicks.append(name))
+    session._visits["bond_shop"] = visits
+    session._bond_shop(look)
+    assert clicks == [clicked]
