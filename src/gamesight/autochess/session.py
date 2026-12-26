@@ -1965,6 +1965,8 @@ class ChessSession:
         self._until(lambda image: self.see.look(image).screen_id == "lobby")
         if not found:
             raise ValueError("羁绊任务页一个任务都没读出来")
+        if total and len(found) * _LINK_REWARD < total[1]:  # 翻页有惯性，偶尔跳过几张卡：没看到的按上次读到的算
+            found = {task.key: task for task in self.links.tasks} | found
         done = sum(task.done for task in found.values())
         taken = done - sum(task.waiting for task in found.values())
         if total and (taken * _LINK_REWARD, len(found) * _LINK_REWARD) != total:

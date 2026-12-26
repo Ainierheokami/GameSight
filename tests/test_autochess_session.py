@@ -941,6 +941,21 @@ def test_reads_bond_tasks_first_and_reports_what_got_done(tmp_path: Path) -> Non
     assert game.metrics["chess_links"] == "2/4 → 4/4" and LinkStore.load(links.path, "s").progress == "4/4"
 
 
+def test_bond_cards_skipped_while_turning_pages_keep_what_was_read_before(monkeypatch) -> None:
+    game = FakeGame(_profile())
+    game.screen = "lobby"
+    before = [LinkTask("击破", 6), LinkTask("反击", 2, done=False), LinkTask("反击", 2, True, True)]
+    links = LinkStore(None, "", before)
+    session = ChessSession(game.profile, game, game.see, Options(goal="links"), links=links)
+    monkeypatch.setattr("gamesight.autochess.session.read_total", lambda look: (60, 120))
+    session._read_links()
+    assert LinkTask("击破", 6) in links.tasks and len(links.tasks) == 6  # 看到的 4 个，加上次的 2 个
+    monkeypatch.setattr("gamesight.autochess.session.read_total", lambda look: (40, 80))
+    game.screen, links.tasks = "lobby", before
+    session._read_links()
+    assert len(links.tasks) == 4  # 读全了就以这次为准
+
+
 def test_goal_looks_at_the_fixed_list_and_keeps_a_guide_it_cannot_apply(tmp_path: Path, monkeypatch) -> None:
     game, store = FakeGame(_profile(), nodes=1), GuideStore(tmp_path / "guides.json")
     links = LinkStore(None, "", [LinkTask("击破", 6), LinkTask("击破", 6, True)])
