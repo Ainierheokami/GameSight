@@ -38,6 +38,7 @@
     {"id": "unit_card", "name": "角色小卡片", "kind": "popup", "all": [["返回主角选择", "0.8594 0.0389 0.1406 0.0472"]], "calibrated": true, "source": "4.7 真机截图", "note": "选主角途中点开角色，卡片会盖住「选择主角」；要排在 prep_aura 后面"},
     {"id": "escapade_note", "name": "本局奇遇说明", "kind": "popup", "all": [["本局奇遇", "0.3500 0.4200 0.1500 0.0600"]], "leave": ["click(at=\"0.5000 0.4819\")", "sleep(seconds=1)"], "calibrated": true, "source": "4.7 真机截图", "note": "盖在备战画面上的半透明条，底下的「商店」「出战」还认得出来，所以要排在备战前面"},
     {"id": "module", "name": "机心巧匠：选一个强化", "kind": "page", "all": [["个强化效果", "0.4600 0.1100 0.1700 0.0400"], ["确认选择", "0.6800 0.5050 0.2000 0.0750"]], "calibrated": true, "source": "4.8 真机截图", "note": "克拉拉上场后弹出来，盖在备战画面上，「出战」「商店」还认得出来，所以要排在备战前面"},
+    {"id": "bond_join", "name": "双龙吟：选一个羁绊加入", "kind": "page", "all": [["一个羁绊加入", "0.4700 0.1050 0.1500 0.0400"], ["确认选择", "0.6800 0.5150 0.2000 0.0750"]], "calibrated": true, "source": "4.8 真机截图", "note": "丹恒上场后弹出来，盖在备战画面上"},
     {"id": "affix", "name": "洗掉一个敌人词缀", "kind": "page", "all": [["词缀", "0.4400 0.0750 0.2200 0.0400"], ["确认选择", "0.6800 0.4400 0.2000 0.0750"]], "calibrated": true, "source": "4.8 真机截图", "note": "茶歇里选了苍龙濯世，下个节点弹出来；选中的是要去掉的"},
     {"id": "prep", "name": "备战", "kind": "page", "all": [["商店", "0.80 0.86 0.12 0.10"], ["出战|选择主角|幕后茶歇", "0.85 0.66 0.15 0.12"]], "calibrated": true, "source": "4.7 真机截图"},
     {"id": "environment", "name": "选择投资环境", "kind": "page", "all": [["投资环境", "0.30 0.00 0.40 0.12"]], "calibrated": true, "source": "4.7 真机截图"},
@@ -89,6 +90,7 @@
     "battle_top": {"box": "0.3477 0.0056 0.2437 0.0417", "screens": ["battle"], "read": "text", "calibrated": true, "source": "4.7 真机截图", "pattern": "([1-9])\\s*[-—–]\\s*(\\d{1,2})", "note": "位面-节点、进度、血量、金币"},
     "battle_side": {"box": "0.8477 0.1806 0.1289 0.4167", "screens": ["battle"], "read": "text", "calibrated": true, "source": "4.7 真机截图", "note": "右侧伤害统计；很久不变说明战斗停住了"},
     "options_module": {"box": "0.2400 0.2300 0.6200 0.1450", "screens": ["module"], "read": "text", "calibrated": true, "source": "4.8 真机截图"},
+    "options_bond_join": {"box": "0.2900 0.3000 0.5200 0.0500", "screens": ["bond_join"], "read": "text", "min_chars": 2, "calibrated": true, "source": "4.8 真机截图"},
     "options_affix": {"box": "0.3800 0.1200 0.3300 0.2100", "screens": ["affix"], "read": "text", "calibrated": true, "source": "4.8 真机截图"},
     "options_tea": {"box": "0.0900 0.5700 0.8200 0.1750", "screens": ["tea"], "read": "text", "calibrated": true, "source": "4.8 真机截图"},
     "options_tea_talk": {"box": "0.5900 0.2000 0.3800 0.6000", "screens": ["tea_talk"], "read": "text", "calibrated": true, "source": "4.8 真机截图", "rows": {"left": "0.5900 0.6100", "bar_x": 0.87, "gap": 0.075}, "note": "对话框里从上往下排的选项：左边对齐的才是选项，气泡里的字更靠右；彩色标题条开始一个新选项"},
@@ -127,6 +129,7 @@
   "buttons": {
     "pick_tea": {"text": "聊一聊|摇一摇", "region": "0.0900 0.7450 0.8200 0.0600", "screens": ["tea"], "calibrated": true, "source": "4.8 真机截图", "note": "每张卡下面各一个按钮，字会变，按位置对应"},
     "confirm_module": {"text": "确认选择", "region": "0.6800 0.5050 0.2000 0.0750", "screens": ["module"], "calibrated": true, "source": "4.8 真机截图"},
+    "confirm_bond_join": {"text": "确认选择", "region": "0.6800 0.5150 0.2000 0.0750", "screens": ["bond_join"], "calibrated": true, "source": "4.8 真机截图"},
     "confirm_affix": {"text": "确认选择", "region": "0.6800 0.4400 0.2000 0.0750", "screens": ["affix"], "calibrated": true, "source": "4.8 真机截图"},
     "confirm_tea_talk": {"text": "确认", "region": "0.8600 0.3000 0.1200 0.5000", "screens": ["tea_talk"], "calibrated": true, "source": "4.8 真机截图"},
     "fight": {"text": "出战|幕后茶歇", "region": "0.8694 0.6844 0.1306 0.0757", "screens": ["prep", "shop"], "calibrated": true, "source": "4.7 真机截图"},

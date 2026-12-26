@@ -491,7 +491,7 @@ class Perception:
         for column in columns:
             column.sort(key=lambda item: (item.box.y, item.box.x))
             text = " ".join(item.text for item in column)
-            if len(clean_name(text)) < 3:
+            if len(clean_name(text)) < int((self.ui["regions"].get(name) or {}).get("min_chars", 3)):
                 continue
             options.append((text, column[0].box))  # 点标题，不点到下面的角色、装备小图标
         if (button := self.ui["buttons"].get(f"pick_{look.screen_id}")) and options:  # 点卡片没用、要点各自下面那个按钮的

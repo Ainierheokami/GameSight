@@ -41,7 +41,7 @@ ESSENTIAL = {
     "buttons": ("fight", "open_shop", "close_shop", "refresh", "buy_exp", "sell"),
     "points": ("board_blank",),
 }  # fmt: skip
-_CHOICES = {"armory", "recruit", "hack", "chimera", "environment", "strategy", "supply", "protagonist", "escapade", "tea", "tea_talk", "affix", "module"}
+_CHOICES = {"armory", "recruit", "hack", "chimera", "environment", "strategy", "supply", "protagonist", "escapade", "tea", "tea_talk", "affix", "module", "bond_join"}
 _BLANK_TEXT = "点击空白处|点击任意位置"
 _MAX_VISITS = 4
 _MAX_FAILURES = 4

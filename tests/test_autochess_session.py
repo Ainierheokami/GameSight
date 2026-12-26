@@ -2172,3 +2172,10 @@ def test_tea_break_is_a_node_without_a_fight(monkeypatch) -> None:
         ("导弹模组", "0.50 0.335 0.08 0.02"), ("确认选择", "0.74 0.53 0.08 0.02"), ("详情", "0.33 0.385 0.04 0.02"), ("商店", "0.83 0.90 0.04 0.02"), ("出战", "0.91 0.68 0.07 0.03"),
     )
     assert page.screen_id == "module" and [text.split()[-1] for text, _box in see.read_options(page)] == ["反击模组", "导弹模组"]
+
+    page, _ = look(
+        ("请选择一个羁绊加入", "0.495 0.115 0.10 0.02"), ("召唤", "0.345 0.315 0.03 0.02"), ("治疗", "0.47 0.315 0.03 0.02"), ("连击", "0.594 0.315 0.03 0.02"), ("反击", "0.72 0.315 0.03 0.02"),
+        ("确认选择", "0.75 0.543 0.05 0.02"), ("详情", "0.35 0.365 0.03 0.02"), ("出战", "0.93 0.685 0.03 0.03"),
+    )
+    assert page.screen_id == "bond_join" and [text for text, _box in see.read_options(page)] == ["召唤", "治疗", "连击", "反击"]  # 两个字也是选项
+    assert see.find_button(page, "confirm_bond_join") is not None
