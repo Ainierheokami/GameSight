@@ -110,6 +110,7 @@ class FakeGame:
         self.aura_owners: list[str] = []  # 已经有主角光环的人，再给会弹提示
         self.mode, self.locked = "标准", ""
         self.level, self.applied = 40, ""
+        self.guide_moves, self.guide_toast = False, True  # 真游戏里应用后这一条挪到最上面，翻开的这一屏看不到它
         self.after_result = "after"
         self.place = ""  # 掉到局外时：title 或 left
         self.guide, self.card = "", None  # 正在看的攻略、点开的头像
@@ -188,7 +189,11 @@ class FakeGame:
             self._write("攻略", "0.05 0.06 0.05 0.03")
             self._write("热门攻略", "0.36 0.10 0.08 0.03")
             self._write("热门标签", "0.18 0.165 0.08 0.02")
+            if self.guide_moves and self.applied and self.guide_toast:
+                self._write("已应用当前攻略", "0.46 0.20 0.09 0.02")
             for index, title in enumerate(GUIDES):
+                if self.guide_moves and title == self.applied:
+                    continue
                 y = 0.24 + 0.21 * index
                 self._write(title, f"0.10 {y} 0.20 0.02")
                 self._write("7级搜牌", f"0.40 {y} 0.06 0.02")
@@ -961,6 +966,17 @@ def test_bond_cards_skipped_while_turning_pages_keep_what_was_read_before(monkey
     game.screen, links.tasks = "lobby", before
     session._read_links()
     assert len(links.tasks) == 4  # 读全了就以这次为准
+
+
+@pytest.mark.parametrize("toast", [True, False])
+def test_applied_guide_that_moved_to_the_top_is_not_searched_for_again(tmp_path: Path, toast: bool) -> None:
+    game, store = FakeGame(_profile(), nodes=1), GuideStore(tmp_path / "guides.json")
+    game.screen, game.guide_moves, game.guide_toast = "guide", True, toast
+    title = list(GUIDES)[0]
+    store.listed(list(GUIDES))
+    session = ChessSession(game.profile, game, game.see, Options(), store)
+    assert GuideReader(session, store).apply(title) and game.applied == title
+    assert store.order == list(GUIDES)  # 记的顺序没有被当成过时
 
 
 def test_goal_looks_at_the_fixed_list_and_keeps_a_guide_it_cannot_apply(tmp_path: Path, monkeypatch) -> None:

@@ -340,8 +340,26 @@ class GuideReader:
                 continue
             box = row.apply
             self.session.device.click(box.x + box.width // 2, box.y + box.height // 2, f"应用攻略「{title}」")
-            self.session._pause(float(self.session.timing["settle_seconds"]))
+            if self._applied(title):
+                return True
         return False
+
+    def _applied(self, title: str) -> bool:
+        """点完「应用攻略」：弹一句「已应用当前攻略」，这一条随即挪到列表最上面。
+
+        不能再往下翻着找它来核对：它已经不在原来的地方，翻到底也找不到。
+        """
+
+        def row(look: Look) -> GuideRow | None:
+            return next((row for row in parse_rows(look) if same_title(row.title, title)), None)
+
+        def done(image: Any) -> bool:
+            look = self.session.see.look(image)
+            return any("已应用" in line.text for line in look.lines) or bool((found := row(look)) and found.applied)
+
+        if self.session._until(done, 4.0) is not None:
+            return True
+        return row(self.look()) is None  # 没赶上那句提示：原来的地方已经没有它，就是挪走了
 
     # ---- 详情 ----
 
