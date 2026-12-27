@@ -2167,6 +2167,28 @@ def test_the_result_page_is_given_time_to_show_its_button() -> None:
     assert asked == [] and len(seen) > 4 and game.screen != "result"
 
 
+def test_a_result_button_that_is_never_read_is_clicked_by_its_place() -> None:
+    """彩带一直飘着，字始终认不出来：页面认准了就按位置点，不叫人。"""
+
+    game = FakeGame(_profile())
+    game.screen = "result"
+    write, original, spots = game._write, game.click, []
+    game._write = lambda text, *args, **kwargs: None if text == "下一步" else write(text, *args, **kwargs)
+
+    def click(x, y, reason):
+        if game.screen != "result":
+            return original(x, y, reason)
+        spots.append((x / WIDTH, y / HEIGHT))
+        game.screen = game.after_result
+
+    game.click = click
+    session, asked = _session(game), []
+    session._help = asked.append
+    session._finish_game(session._look())
+    assert asked == [] and len(spots) == 1 and game.screen != "result"
+    assert 0.46 < spots[0][0] < 0.54 and 0.81 < spots[0][1] < 0.85
+
+
 def test_the_report_uses_the_health_and_rank_shown_at_the_very_end() -> None:
     """最后一战扣的生命、刚升的职级只在结算页上；报告不能停在战前的数。"""
 

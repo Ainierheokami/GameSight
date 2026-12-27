@@ -2187,7 +2187,7 @@ class ChessSession:
                         look = self._look() if shown is None else self.see.look(shown)
                         self._note_standing(look)
                         if not self._press("finish", look, "离开结算"):
-                            self._press_blank(look)
+                            self._leave_unread_result(look)
                 elif look.screen_id == "reward":
                     self._press_blank(look)
                 elif look.screen_id:
@@ -2200,6 +2200,16 @@ class ChessSession:
             look = self._look()
         if look.screen_id in {"result", "result_sum", "reward"}:
             self._help("结算画面没能退出来")
+
+    def _leave_unread_result(self, look: Look) -> None:
+        """等够了还是读不出按钮上的字（多半是彩带一直飘着）：画面已经确认是结算页，按钮就在那块地方，直接点。"""
+
+        if look.screen_id not in {"result", "result_sum"} or find_in_lines(look.lines, _BLANK_TEXT):
+            self._press_blank(look)
+            return
+        x, y, width, height = (float(value) for value in self.see.require("buttons", "finish", by_text=True)["region"].split())
+        size = look.size
+        self.device.click(round((x + width / 2) * size[0]), round((y + height / 2) * size[1]), "离开结算（字没认出来，按位置点）")
 
     def _result_lines(self, look: Look, region: str) -> list[Any]:
         return self.see.lines_in(look, region) if region in self.see.ui["regions"] else []
