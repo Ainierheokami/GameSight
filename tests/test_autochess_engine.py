@@ -519,3 +519,13 @@ def test_units_waiting_for_a_bond_task_are_not_sold_for_the_last_rolls(profile) 
     planner.begin_phase()
     action = planner.decide(state)
     assert action.kind == "sell" and state.at(action.source).name == "那刻夏"
+
+
+def test_spare_two_stars_are_cashed_in_before_the_last_fight(profile) -> None:
+    planner, state = Planner(profile), GameState(plane=3, node=7, level=7, capacity=1, gold=0, last_node_of_plane=True)
+    state.front[0] = _unit("甲", 5, 3)
+    state.bench[0], state.bench[1] = _unit("乙", 3, 2), _unit("乙", 3, 2)
+    state.bench[2], state.bench[3] = _unit("丙", 3), _unit("丙", 3)
+    planner.begin_phase()
+    action = planner.decide(state)
+    assert action.kind == "sell" and state.at(action.source).name == "乙"

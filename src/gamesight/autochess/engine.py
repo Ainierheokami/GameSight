@@ -569,10 +569,15 @@ class Planner:
         if not self.is_final(state) or self._phase.refreshes >= int(self.settings["final_refreshes"]):
             return None
         needed = set(self.best_lineup(state).slots)
+        fielded = {unit.name for slot in needed if (unit := state.at(slot))}
         spare = [
             (self.power(unit), slot.index, unit)
             for slot, unit in state.slots("bench")
-            if slot not in needed and state.copies(unit.name, unit.star) < 2 and not self._aimed(unit) and not self._phase.blocked[Action("sell", source=slot).key()]
+            if slot not in needed
+            # 没有下一场了：只差一张的一星还等得到，两个二星等不到第三个
+            and (unit.star > 1 or state.copies(unit.name) < 2)
+            and (not self._aimed(unit) or unit.name in fielded)
+            and not self._phase.blocked[Action("sell", source=slot).key()]
         ]
         if not spare:
             return None
