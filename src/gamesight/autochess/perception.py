@@ -261,8 +261,8 @@ class Perception:
         moved = entry.get("moved")
         if not moved or frame is None:
             return entry["centers"]
-        if self.guests(frame, group):
-            return moved["guest"]["centers"]
+        if guests := self.guests(frame, group):
+            return moved["guests"][guests - 1]["centers"]
         return moved["centers"] if self._busy(frame, moved["probe"], float(moved["std"])) else entry["centers"]
 
     @staticmethod
@@ -273,14 +273,17 @@ class Perception:
         return float(crop.std(axis=(0, 1)).mean()) >= least
 
     def guests(self, frame: np.ndarray, group: str = "back") -> int:
-        """多出来的那格在最右边、有东西却没有星星：不是角色（佩佩一类），占上场人数，但不能换也不能卖。"""
+        """多出来的格子在最右边、有东西却没有星星：不是角色（佩佩一类），占上场人数，但不能换也不能卖。返回有几只。"""
 
-        guest = (self.item("slots", group).get("moved") or {}).get("guest")
-        if not guest or not self._busy(frame, guest["probe"], float(guest["std"])):
-            return 0
-        box = parse_region(guest["box"], (frame.shape[1], frame.shape[0]))
-        assert box is not None
-        return int(self._stars_in(frame[box.y : box.y + box.height, box.x : box.x + box.width]) is None)
+        layouts = (self.item("slots", group).get("moved") or {}).get("guests", [])
+        for count, guest in reversed(list(enumerate(layouts, 1))):  # 越多整排越宽，先看最宽的那种
+            if not self._busy(frame, guest["probe"], float(guest["std"])):
+                continue
+            box = parse_region(guest["box"], (frame.shape[1], frame.shape[0]))
+            assert box is not None
+            if self._stars_in(frame[box.y : box.y + box.height, box.x : box.x + box.width]) is None:
+                return count
+        return 0
 
     def slot_box(self, group: str, index: int, size: tuple[int, int], frame: np.ndarray | None = None) -> Rect:
         entry = self.item("slots", group)

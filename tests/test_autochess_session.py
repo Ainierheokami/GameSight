@@ -312,7 +312,7 @@ class FakeGame:
             x, y, w, h = (float(value) for value in self.profile.ui["slots"]["back"]["moved"]["probe"].split())
             frame[round(y * HEIGHT) : round((y + h) * HEIGHT), round(x * WIDTH) : round((x + w / 2) * WIDTH)] = 220
         if self.pet:
-            x, y, w, h = (float(value) for value in self.profile.ui["slots"]["back"]["moved"]["guest"]["box"].split())
+            x, y, w, h = (float(value) for value in self.profile.ui["slots"]["back"]["moved"]["guests"][self.pet - 1]["box"].split())
             left, middle, right = (round((x + w * part) * WIDTH) for part in (0, 0.6, 1))
             frame[round(y * HEIGHT) : round((y + h) * HEIGHT), left:right] = 60
             frame[round((y + h * 0.1) * HEIGHT) : round((y + h * 0.7) * HEIGHT), left:middle] = 220
@@ -2306,20 +2306,21 @@ def test_the_back_row_moves_over_when_a_twin_is_summoned() -> None:
     assert session.run().fights == 2 and game.asked == []
 
 
-def test_a_pet_on_the_right_of_the_back_row_is_left_alone() -> None:
+@pytest.mark.parametrize(("pets", "first"), [(1, 0.2766), (2, 0.2375)])
+def test_a_pet_on_the_right_of_the_back_row_is_left_alone(pets: int, first: float) -> None:
     """「伙伴总动员」送的佩佩占着最右边一格和一个上场人数，但不是角色：点开没有详情，也不能换、不能卖。"""
 
     game = FakeGame(_profile(), nodes=2)
-    game.screen, game.pet = "prep", True
+    game.screen, game.pet = "prep", pets
     infos = [info for info in game.profile.units.values() if info.position == "back"][:2]
     for index, info in enumerate(infos):
         game.sim.state.put(Slot("back", index), Unit(info, 1))
     frame = game.frame()
-    assert game.see.guests(frame) == 1 and not FakeGame(_profile()).see.guests(np.full((HEIGHT, WIDTH, 3), 40, dtype=np.uint8))
-    assert game.see.slot_center("back", 0, (WIDTH, HEIGHT), frame)[0] == pytest.approx(0.2766 * WIDTH, abs=2)
+    assert game.see.guests(frame) == pets and not FakeGame(_profile()).see.guests(np.full((HEIGHT, WIDTH, 3), 40, dtype=np.uint8))
+    assert game.see.slot_center("back", 0, (WIDTH, HEIGHT), frame)[0] == pytest.approx(first * WIDTH, abs=2)
     session = _session(game)
     view = session._read_state(frame)
-    assert (view.capacity, view.guests) == (game.sim.state.capacity, 1)
+    assert (view.capacity, view.guests) == (game.sim.state.capacity, pets)
     session._sync_board(view)
     assert [unit.name for _slot, unit in view.slots("back")] == [info.name for info in infos]
     assert session.run().fights == 2 and game.asked == []
