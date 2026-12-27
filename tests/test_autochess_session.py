@@ -2486,3 +2486,16 @@ def test_a_window_covering_the_board_is_not_blamed_on_the_item() -> None:
     with pytest.raises(LookAgain):
         session._do_tool(Action("tool", index=0, target=Slot("items", 0), reason="换一件"), view)
     assert not session._unfit and not session._stubborn and not session.planner.refused
+
+
+def test_gold_misread_by_one_way_of_reading_is_outvoted(monkeypatch) -> None:
+    """真机：80 只有放大读法认成 30，另外几种都对；读错了买完会当成没买成，之后就不买了。"""
+
+    see = Perception(_profile())
+    monkeypatch.setattr(see, "item", lambda kind, name: {"box": "0.85 0.84 0.03 0.04", "read": "number", "double_check": True})
+    monkeypatch.setattr(see, "_read_tight", lambda frame, box: [30 if box.startswith("0.85 ") else 80])
+    monkeypatch.setattr(see, "read_lines", lambda frame, box: [80])
+    monkeypatch.setattr(see, "_interpret", lambda entry, lines: Reading(str(lines[0]), 0.9, lines[0]))
+    assert see.read_region(np.zeros((1080, 1920, 3), np.uint8), "gold").value == 80
+    monkeypatch.setattr(see, "_read_tight", lambda frame, box: [80])
+    assert see.read_region(np.zeros((1080, 1920, 3), np.uint8), "gold").value == 80

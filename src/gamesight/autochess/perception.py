@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections import Counter
 from dataclasses import dataclass, field, replace
 import re
 from typing import Any
@@ -133,13 +134,13 @@ class Perception:
         confident = [line for line in lines if line.score >= float(self.ui["min_text_score"])]
         return Look(frame, lines, recognize(self.rules, confident, (width, height)), [line.text for line in lines])
 
-    def read_again(self, frame: np.ndarray, name: str) -> list[int]:
+    def read_again(self, frame: np.ndarray, name: str, *, limit: int = 4) -> list[int]:
         """同一块数字换几种截法各读一遍，拿来互相核对。"""
 
         entry = self.item("regions", name)
         x, y, w, h = (float(value) for value in entry["box"].split())
         readings = [self._interpret(entry, self.read_lines(frame, entry["box"]))]
-        for margin in (0.15, 0.3, 0.45):
+        for margin in (0.15, 0.3, 0.45)[: limit - 1]:
             dx, dy = margin * h * frame.shape[0] / frame.shape[1], margin * h
             readings.append(self._interpret(entry, self._read_tight(frame, f"{x - dx:.4f} {y - dy:.4f} {w + 2 * dx:.4f} {h + 2 * dy:.4f}")))
         return [reading.value for reading in readings if isinstance(reading.value, int)]
@@ -154,6 +155,12 @@ class Perception:
             if reading.value is not None or (reading.text and entry.get("read") != "number" and "pattern" not in entry):
                 return reading
         reading = self._interpret(entry, self._read_tight(frame, entry["box"]))
+        if entry.get("double_check") and isinstance(reading.value, int):  # 读错一次就会少花或多花一大笔，两种读法对上才算
+            votes = Counter(self.read_again(frame, name, limit=1))
+            if votes[reading.value] == 0:
+                votes = Counter([reading.value, *self.read_again(frame, name)])
+                value = max(votes, key=lambda number: (votes[number], number))
+                return replace(reading, text=str(value), value=value)
         if reading.value is None and (entry.get("read") == "number" or "pattern" in entry):
             plain = self._interpret(entry, self.read_lines(frame, entry["box"]))  # 放大补边偶尔反而认坏（Lv.3 → E^7）
             if plain.value is not None:
