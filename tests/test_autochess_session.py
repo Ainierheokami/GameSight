@@ -2469,3 +2469,20 @@ def test_a_sudden_loss_of_hp_is_read_again(monkeypatch, before, read, again, sur
     session._hp = before
     monkeypatch.setattr(session.see, "read_again", lambda *_a: again if again is not None else pytest.fail("没少多少，不用核对"))
     assert session._sure_hp(read, None) == sure
+
+
+def test_a_window_covering_the_board_is_not_blamed_on_the_item() -> None:
+    """上阵凑够羁绊，选择窗口晚一步弹出来：装备和道具拖不动，不能记成谁都穿不上。"""
+
+    game = _dressed_game()
+    game.tools, game.sim.state.spare_items = ["冶金炉"], 1
+    session = _session(game)
+    view = game.sim.state.clone()
+    view.tools = ["冶金炉"]
+    wear = session.planner._equip(view)
+    game.drag, game.screen = lambda start, end, reason: None, "armory"
+    with pytest.raises(LookAgain):
+        session._do_equip(wear, view)
+    with pytest.raises(LookAgain):
+        session._do_tool(Action("tool", index=0, target=Slot("items", 0), reason="换一件"), view)
+    assert not session._unfit and not session._stubborn and not session.planner.refused

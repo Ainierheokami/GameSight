@@ -1261,7 +1261,9 @@ class ChessSession:
         )
         unit = state.at(slot)
         assert unit is not None
-        if after is None:  # 多半是这个人穿满了，换个人；换了人还不行就是这件不能穿，换下一件
+        if after is None:
+            self._still_prep("装备没给上，是弹出了别的画面")
+            # 多半是这个人穿满了，换个人；换了人还不行就是这件不能穿，换下一件
             self.planner.block(action)
             self.planner.refused[unit.name] += 1
             if not (tried := self._tried(before[action.index])):
@@ -1283,6 +1285,12 @@ class ChessSession:
         self._board[slot] = self._known(after, slot, unit)
         return True
 
+    def _still_prep(self, reason: str) -> None:
+        """拖了没反应：上阵凑够羁绊后，选奇美拉这类窗口会晚一步弹出来挡住棋盘，那不能怪装备。"""
+
+        if self._look().screen_id != "prep":
+            raise LookAgain(reason)
+
     def _do_tool(self, action: Action, state: GameState) -> bool:
         target = action.target
         assert target is not None
@@ -1296,6 +1304,7 @@ class ChessSession:
             return any(not self.see.same_signature(old, self.see.signature(image, *mark)) for old, mark in zip(before, marks, strict=True))
 
         if self._until(used) is None:
+            self._still_prep("道具没用上，是弹出了别的画面")
             if target.area != "items":
                 return False
             log_service.info("SCRIPT", f"♟️ {action.reason}：这件换不了，以后不再试")
