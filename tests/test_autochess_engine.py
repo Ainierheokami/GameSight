@@ -506,3 +506,16 @@ def test_a_bond_that_only_lacks_a_five_cost_unit_is_not_chased_early(profile) ->
     planner.begin_phase()
     planner.decide(state)
     assert "击破" not in planner._link_pull and "守护" in planner._link_pull
+
+
+def test_units_waiting_for_a_bond_task_are_not_sold_for_the_last_rolls(profile) -> None:
+    from gamesight.autochess.links import LinkTask
+
+    planner, state = Planner(profile), GameState(plane=3, node=7, level=7, capacity=3, gold=0, last_node_of_plane=True)
+    for index, name in enumerate(("流萤", "波提欧", "忘归人")):
+        state.front[index] = Unit(profile.units[name], 2)
+    state.bench[0], state.bench[1] = Unit(profile.units["砂金"], 1), Unit(profile.units["那刻夏"], 1)
+    planner.links = [LinkTask("星间旅人", 4)]
+    planner.begin_phase()
+    action = planner.decide(state)
+    assert action.kind == "sell" and state.at(action.source).name == "那刻夏"

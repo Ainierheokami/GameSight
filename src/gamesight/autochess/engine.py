@@ -162,6 +162,11 @@ class Planner:
         options.sort(key=lambda option: (-option[0], option[1]))
         return {bond: (pull, need) for _close, bond, need in options[: int(self.settings["link_focus"])]}
 
+    def _aimed(self, unit: Unit) -> bool:
+        """正盯着凑的羁绊里的人：现在上不了场也留着，凑满那一刻才用得上。"""
+
+        return any(bond in self._link_pull for bond in unit.info.bonds)
+
     def _reachable(self, state: GameState, bond: str) -> int:
         """这个羁绊里手上还没有、这几级的商店里又刷得出来的有几个。五费要到高等级才常见，差的是它就别盯着了。"""
 
@@ -539,7 +544,7 @@ class Planner:
             if slot not in needed and unit.name not in self._phase.bought and not self._phase.blocked[Action("sell", source=slot).key()]
         ]
         singles = [item for item in spare if item[2].star < 2]
-        wanted = self.target.areas if self.target else {}
+        wanted = set(self.target.areas if self.target else ()) | {unit.name for unit in state.units() if self._aimed(unit)}
         # 攻略要凑的先留着，除非别的都已经凑到两张；攻略只要一星的，有一张就算齐了，比别人的对子还要留
         done = {name for name in wanted if self.target and self.target.stars.get(name, 0) == 1}
         singles = (
@@ -567,7 +572,7 @@ class Planner:
         spare = [
             (self.power(unit), slot.index, unit)
             for slot, unit in state.slots("bench")
-            if slot not in needed and state.copies(unit.name, unit.star) < 2 and not self._phase.blocked[Action("sell", source=slot).key()]
+            if slot not in needed and state.copies(unit.name, unit.star) < 2 and not self._aimed(unit) and not self._phase.blocked[Action("sell", source=slot).key()]
         ]
         if not spare:
             return None
