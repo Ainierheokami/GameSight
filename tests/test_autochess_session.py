@@ -2534,7 +2534,9 @@ def test_a_character_that_cannot_be_sold_is_still_read(lower) -> None:
 
     frame = np.ones((720, 1280, 3), np.uint8)
     frame[:, :, 0] = (np.arange(720) % 251)[:, None]
+    for x in (1080, 1092):  # 面板顶上两颗蓝星
+        frame[112 + lower : 119 + lower, x : x + 6, 2] = 250
     see = PlainPerception(_profile(), reader=Reader())
     assert see.look(frame).screen_id == "detail"
     detail = see.read_detail(frame)
-    assert (detail.info.name, detail.info.cost, detail.info.position, detail.price, detail.star) == ("卡芙卡", 5, "front", None, None)
+    assert (detail.info.name, detail.info.cost, detail.info.position, detail.price, detail.star) == ("卡芙卡", 5, "front", None, 2)

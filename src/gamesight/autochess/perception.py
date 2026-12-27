@@ -508,7 +508,20 @@ class Perception:
         price = self.read_region(frame, "detail_sell").value
         info = self.resolve_unit(name, cost, bonds, position)
         amount = price if isinstance(price, int) else None
-        return UnitDetail(info, self.profile.star_from_price(cost, amount) if amount is not None else None, amount)
+        return UnitDetail(info, self.profile.star_from_price(cost, amount) if amount is not None else self._detail_stars(frame), amount)
+
+    def _detail_stars(self, frame: np.ndarray) -> int | None:
+        """面板顶上深色小牌里的星星：没有售价时靠它，试用角色的星是蓝色的，所以只看亮度不看颜色。"""
+
+        import cv2
+
+        area = parse_region(self.ui.get("detail_stars"), (frame.shape[1], frame.shape[0]))
+        if area is None:
+            return None
+        bright = (frame[area.y : area.y + area.height, area.x : area.x + area.width, :3].max(2) > 200).astype(np.uint8)
+        sizes = cv2.connectedComponentsWithStats(bright)[2][1:, cv2.CC_STAT_AREA]
+        count = int((sizes >= 12 * (frame.shape[1] / 1280) ** 2).sum())
+        return count if 1 <= count <= 4 else None
 
     # ---- 攻略里的角色卡片 ----
 

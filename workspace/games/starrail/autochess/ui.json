@@ -9,7 +9,8 @@
     "buy_exp": {"scan_code": "F", "calibrated": false, "source": "public-3.7"},
     "auto_battle": {"scan_code": "V", "calibrated": false, "source": "guess"}
   },
-  "detail_band": "0.7850 0.2200 0.0650 0.1000",
+  "detail_stars": "0.8203 0.1528 0.0586 0.0167",
+  "detail_band": "0.7250 0.1500 0.2500 0.2000",
   "position_words": {"前后台": "both", "前台": "front", "后台": "back"},
   "trial_word": "试用",
   "boss_word": "首领",
@@ -173,7 +174,7 @@
     "back_to_prep": {"text": "返回备战界面", "region": "0.8328 0.0361 0.1672 0.0500", "screens": ["protagonist"], "calibrated": true, "source": "4.7 真机截图"}
   },
   "points": {
-    "board_blank": {"at": "0.5000 0.4819", "screens": ["prep", "detail"], "calibrated": true, "source": "4.7 真机截图", "note": "前后台之间的空地，点一下关掉角色详情"},
+    "board_blank": {"at": "0.3000 0.4819", "screens": ["prep", "detail"], "calibrated": true, "source": "4.7 真机截图", "note": "前后台之间的空地，点一下关掉角色详情；要避开「推荐」栏，它弹开后会盖住画面中间"},
     "guide_popular": {"at": "0.2188 0.1750", "screens": ["guide"], "calibrated": true, "source": "4.7 真机截图", "note": "攻略页左上第二个标签；第一个是随局面变的推荐"},
     "links": {"at": "0.8281 0.4398", "screens": ["lobby"], "calibrated": true, "source": "4.7 真机截图", "note": "主界面右边的「羁绊链路」"},
     "links_camp": {"at": "0.4010 0.1352", "screens": ["links"], "calibrated": true, "source": "4.7 真机截图"},
