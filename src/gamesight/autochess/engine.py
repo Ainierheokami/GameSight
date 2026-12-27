@@ -155,12 +155,23 @@ class Planner:
         limit = min(self.profile.max_level, len(state.front) + len(state.back))
         options = []
         for bond, needs in self._link_needs.items():
-            needs = [need for need in needs if need <= limit]
+            needs = [need for need in needs if need <= min(limit, held.get(bond, 0) + self._reachable(state, bond))]
             if needs:
                 close = sum((2 * min(held.get(bond, 0), need) + min(guide.get(bond, 0), need)) / need for need in needs)
                 options.append((close, bond, max(needs)))
         options.sort(key=lambda option: (-option[0], option[1]))
         return {bond: (pull, need) for _close, bond, need in options[: int(self.settings["link_focus"])]}
+
+    def _reachable(self, state: GameState, bond: str) -> int:
+        """这个羁绊里手上还没有、这几级的商店里又刷得出来的有几个。五费要到高等级才常见，差的是它就别盯着了。"""
+
+        names, odds = {unit.name for unit in state.units()}, self.profile.rules["shop"]["odds"]
+        ahead = odds.get(str(min(self.profile.max_level, state.level + 3 - state.plane)), [])
+        least = float(self.settings["link_least_odds"])
+        return sum(
+            bond in info.bonds and name not in names and 1 <= info.cost <= len(ahead) and float(ahead[info.cost - 1]) >= least
+            for name, info in self.profile.units.items()
+        )
 
     def _choose(self, state: GameState) -> Action:
         over = self._phase.actions >= int(self.settings["max_actions_per_phase"])
@@ -294,14 +305,31 @@ class Planner:
             for task in tasks_met(self.profile, bond_counts(self.profile, stars), aimed):
                 if task.need <= size:
                     needs[task.bond] = max(needs.get(task.bond, 0), task.need)
+        seeds: list[tuple[str, list[tuple[Slot, Unit]]]] = []
         for name, need in needs.items():  # 一次换一个人凑不出差两个人的羁绊，所以再从「先凑够它」起头找一遍
-            bond = self.profile.bonds[name]
-            members = [item for item in pool if name in item[1].info.bonds and item[1].star >= bond.min_star]
-            if 0 < need <= min(len(members), size):
-                seed = sorted(members, key=lambda item: -self.power(item[1]))[:need]
-                other = self._improve(seed, [item for item in pool if item not in seed], size, shape)
-                best = max(best, other, key=lambda lineup: lineup.score)
+            if seed := self._gather([], name, need, pool, size):
+                seeds.append((name, seed))
+        if self._link_worth and self.is_final(state) and capacity is None:  # 最后一战：两三个羁绊共用着人，常能一起凑齐
+            doubles = [(f"{one}+{two}", more) for one, seed in seeds for two, need in needs.items() if one != two and (more := self._gather(seed, two, need, pool, size))]
+            seeds += doubles
+            seeds += [(f"{pair}+{name}", more) for pair, seed in doubles for name, need in needs.items() if name not in pair and (more := self._gather(seed, name, need, pool, size))]
+        tried: set[frozenset[Slot]] = set()
+        for _name, seed in seeds:
+            if (key := frozenset(slot for slot, _unit in seed)) not in tried:
+                tried.add(key)
+                best = max(best, self._improve(seed, [item for item in pool if item not in seed], size, shape), key=lambda lineup: lineup.score)
         return best
+
+    def _gather(
+        self, seed: list[tuple[Slot, Unit]], name: str, need: int, pool: list[tuple[Slot, Unit]], size: int
+    ) -> list[tuple[Slot, Unit]]:
+        """在 seed 上再添人，凑够这个羁绊；凑不够或站不下返回空。"""
+
+        bond = self.profile.bonds[name]
+        members = [item for item in pool if name in item[1].info.bonds and item[1].star >= bond.min_star]
+        missing = need - sum(item in seed for item in members)
+        extra = sorted((item for item in members if item not in seed), key=lambda item: -self.power(item[1]))[: max(0, missing)]
+        return [*seed, *extra] if need > 0 and len(extra) == max(0, missing) and len(seed) + len(extra) <= size else []
 
     def _improve(self, seed: list[tuple[Slot, Unit]], pool: list[tuple[Slot, Unit]], size: int, shape: tuple[int, int]) -> Lineup:
         """从 seed 起一个个加人，加满后逐个试着换，换到不能更好为止。"""

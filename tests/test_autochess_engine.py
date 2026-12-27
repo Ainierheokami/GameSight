@@ -439,7 +439,7 @@ def test_members_of_an_unfinished_bond_are_worth_buying_before_it_is_complete(pr
     from gamesight.autochess.links import LinkTask
 
     members = [info for info in profile.units.values() if "追击" in info.bonds][:3]
-    planner, state = Planner(profile), GameState(plane=2, node=5, capacity=7, exp_need=None)
+    planner, state = Planner(profile), GameState(plane=2, node=5, level=6, capacity=7, exp_need=None)
     state.bench[0], state.bench[1] = Unit(members[0], 1), Unit(members[1], 1)
     planner.links = [LinkTask("追击", 5), LinkTask("追击", 7), LinkTask("守护", 3)]
     planner.begin_phase()
@@ -479,3 +479,30 @@ def test_a_second_two_star_is_worth_making_on_the_way_to_three(profile) -> None:
     state.front[0], state.bench[0], state.bench[1] = _unit("甲", 3, 2), _unit("甲", 3), _unit("甲", 3)
     planner.begin_phase()
     assert planner.item_value(state, state.front[0].info) > 0
+
+
+def test_the_last_fight_stacks_several_bond_tasks_that_share_units(profile) -> None:
+    from gamesight.autochess.links import LinkTask, bond_counts, tasks_met
+
+    names = ["流萤", "波提欧", "忘归人", "大丽花", "砂金", "罗刹", "符玄", "真珠", "千冶·刃", "风堇", "那刻夏"]
+    planner, state = Planner(profile), GameState(plane=3, node=7, level=8, capacity=8, last_node_of_plane=True)
+    for index, name in enumerate(names[:9]):
+        state.bench[index] = Unit(profile.units[name], 2 if index < 5 else 1)
+    state.back[0], state.back[1] = Unit(profile.units[names[9]], 2), Unit(profile.units[names[10]], 2)
+    planner.links = [LinkTask("击破", 4), LinkTask("星间旅人", 4), LinkTask("守护", 3), LinkTask("守护", 3, True)]
+    planner.begin_phase()
+    planner.decide(state)
+    chosen = {unit.name: unit.star for slot in planner.best_lineup(state).slots if (unit := state.at(slot))}
+    assert len(tasks_met(profile, bond_counts(profile, chosen), planner.links)) == 4
+
+
+def test_a_bond_that_only_lacks_a_five_cost_unit_is_not_chased_early(profile) -> None:
+    from gamesight.autochess.links import LinkTask
+
+    planner, state = Planner(profile), GameState(plane=3, node=4, level=7, capacity=7)
+    for index, name in enumerate(("流萤", "波提欧", "忘归人", "大丽花", "乱破")):
+        state.bench[index] = Unit(profile.units[name], 1)
+    planner.links = [LinkTask("击破", 6), LinkTask("守护", 3)]
+    planner.begin_phase()
+    planner.decide(state)
+    assert "击破" not in planner._link_pull and "守护" in planner._link_pull
