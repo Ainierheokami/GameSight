@@ -2162,8 +2162,9 @@ class ChessSession:
                     self._note_gains(look)
                     if not self._press("finish", look, "离开结算"):
                         # 评价和职级先放一段动画，「下一步」最后才出来；没通关时等得更久，实测超过 10 秒
-                        self._until(lambda image: self._can_leave_result(self.see.look(image)), 25.0)
-                        look = self._look()
+                        # 就用等到的那一帧去点：再截一帧，彩带正好飘过又会认不出来
+                        shown = self._until(lambda image: self._can_leave_result(self.see.look(image)), 25.0)
+                        look = self._look() if shown is None else self.see.look(shown)
                         self._note_standing(look)
                         if not self._press("finish", look, "离开结算"):
                             self._press_blank(look)
