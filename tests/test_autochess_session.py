@@ -99,6 +99,7 @@ class FakeGame:
         self.item_shown, self.item_covers, self.item_broken = "", True, False
         self.full: set[str] = set()  # 身上穿满了、再给也穿不上的人
         self.useless_items = 0  # 最上面几件不是能穿的
+        self.locked = False  # 点过出战又重进：商店打不开，角色不能卖
         self.pet = False  # 后台最右边多一只佩佩，占一个上场人数
         self.twin = False  # 后台最左边多一个召唤出来的分身，整排往右挪
         self.tools: list[str] = []  # 装备栏上面那排道具，从右往左
@@ -339,12 +340,13 @@ class FakeGame:
         unit = state.at(self.detail)
         assert unit is not None
         words = {"front": "前台", "back": "后台", "both": "前后台", "": "？"}
-        self._write("详情", "0.74 0.82 0.06 0.06")
+        self._write(*(("推荐", "0.7720 0.7760 0.0290 0.0310") if self.locked else ("详情", "0.74 0.82 0.06 0.06")))
         self._write(unit.name, regions["detail_name"]["box"])
         self._write(str(unit.info.cost), regions["detail_cost"]["box"])
         self._write(words[unit.info.position], regions["detail_position"]["box"])
         self._write(" ".join(unit.info.bonds), regions["detail_bonds"]["box"])
-        self._write(f"+{self.profile.sell_price(unit.info.cost, unit.star)} 出售", regions["detail_sell"]["box"])
+        if not self.locked:
+            self._write(f"+{self.profile.sell_price(unit.info.cost, unit.star)} 出售", regions["detail_sell"]["box"])
 
     def _guide_card(self, area: str, index: int) -> None:
         layout, name = self.profile.ui["guide_card"], GUIDES[self.guide][area][index]
@@ -2540,3 +2542,24 @@ def test_a_character_that_cannot_be_sold_is_still_read(lower) -> None:
     assert see.look(frame).screen_id == "detail"
     detail = see.read_detail(frame)
     assert (detail.info.name, detail.info.cost, detail.info.position, detail.price, detail.star) == ("卡芙卡", 5, "front", None, 2)
+
+
+def test_a_board_locked_before_a_crash_goes_straight_to_the_fight() -> None:
+    game = FakeGame(_profile(), nodes=6)
+    with pytest.raises(ChessStuck):
+        _session(game, max_rounds=2).run()
+    game.locked, original, clicked = True, game.click, []
+
+    def click(x, y, reason):
+        clicked.append(reason)
+        if reason == "打开商店" and game.locked:
+            return
+        if reason == "出战":
+            game.locked = False
+        original(x, y, reason)
+
+    game.click = click
+    game.see._detail_stars = lambda frame: game.sim.state.at(game.detail).star
+    assert _session(game).run().games == 1 and game.asked == []
+    before = clicked[: clicked.index("出战")]
+    assert before.count("打开商店") == 3 and not any(word.startswith(("买", "卖", "刷新")) for word in before)

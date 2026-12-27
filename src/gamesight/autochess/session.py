@@ -224,6 +224,8 @@ class ChessSession:
         self._no_reroll = False  # 点了「刷新」却没变，这一次就不再换
         self._partial = False  # 场上的人是选主角途中临时看的：星数可能不准，没看备战席
         self._stage: tuple[int, int] | None = None
+        self._no_sell = False  # 见过没有出售按钮的角色详情
+        self._locked: tuple[int, int] | None = None  # 这一关已经点过出战，回来后不能再买卖、换人
         self._last_hp: int | None = None
         self._hp: int | None = None  # 刚读到的生命；一出战就作废
         self._promoted = ""
@@ -768,6 +770,10 @@ class ChessSession:
         self._halfway = None
 
     def _take_actions(self, state: GameState, look: Look, opened: bool) -> None:
+        if self._locked is not None and self._locked == self._stage:
+            log_service.info("SCRIPT", "♟️ 阵容已经锁定，直接出战")
+            self._fight(state)
+            return
         for _ in range(3 * int(self.profile.strategy["max_actions_per_phase"])):
             if not opened and not state.shop:
                 look = self._toggle_shop(self._look(), want_open=True)
@@ -857,6 +863,9 @@ class ChessSession:
                     break
         if look.screen_id == wanted:
             return look
+        if want_open and self._no_sell and look.screen_id == "prep":
+            self._locked = self._stage  # 点过出战后游戏闪退，再进来就是这样
+            raise LookAgain("商店打不开、角色也不能卖，这一关的阵容已经锁定")
         raise ValueError(f"没能{words}")
 
     def _read_state(self, frame: np.ndarray) -> GameState:
@@ -1095,6 +1104,7 @@ class ChessSession:
             try:
                 detail = self.see.read_detail(shown)
                 if detail.star is not None:
+                    self._no_sell = detail.price is None
                     return detail
             except ValueError:
                 pass
@@ -1346,7 +1356,7 @@ class ChessSession:
         if not state.units("front"):
             raise ValueError("前台一个人都没有，没有出战")
         full = min(state.capacity, len({unit.name for unit in state.units()}))
-        if state.fielded < full:
+        if state.fielded < full and self._locked != self._stage:
             raise ValueError(f"还能再上 {full - state.fielded} 个人，但一直没摆上去，没有出战")
         look = self._look()
         if self._press("protagonist", look, "首领战前先选主角"):
