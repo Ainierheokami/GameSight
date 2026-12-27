@@ -4255,6 +4255,8 @@ class ScriptRunner(RecoverMixin, ScreenNavMixin, RunSupportMixin):
     def _stopped_at(self, script: ScriptProfile, step_index: int, step: str) -> bool:
         """运行被停止：记下停在哪一步。停止不是做完，也不是失败。"""
         with self._lock:
+            if self._current_status.status == "failed":  # 已经判了失败才让它停的（见 _give_up_stuck_run）
+                return False
             self._current_status.is_running = False
             self._current_status.is_paused = False
             self._current_status.status = "stopped"

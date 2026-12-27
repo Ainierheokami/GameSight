@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import threading
 from types import SimpleNamespace
 
 import pytest
@@ -159,6 +160,28 @@ def test_stop_wins_over_recovery(play) -> None:
     play.events["fight"] = [stopped]
     assert not play.task()
     assert play.steps[-1] == "fight" and play.status().status == "stopped" and play.status().recoveries == []
+
+
+def test_a_script_that_never_notices_the_crash_is_reported_and_failed(play, monkeypatch) -> None:
+    """闪退后线程卡在系统调用里：记下停在哪、判失败，不一直显示在跑。"""
+    monkeypatch.setattr(recover_run, "_REACTION_POLL_SECONDS", 0.01)
+    logs, seen = [], []
+    monkeypatch.setattr(recover_run.log_service, "error", lambda _kind, text, *_: logs.append(text))
+
+    def wedged_in_a_system_call():
+        play.process = play.window = False
+        play.code = CRASH
+        for _ in range(400):
+            play.clock += 1.0
+            threading.Event().wait(0.01)
+            if not play.status().is_running:
+                break
+        seen.append(play.status())
+
+    play.events["fight"] = [wedged_in_a_system_call]
+    assert not play.task()
+    assert seen[0].status == "failed" and "卡住" in seen[0].error_message
+    assert any("wedged_in_a_system_call" in text for text in logs)
 
 
 def test_gives_up_after_the_limit(play) -> None:

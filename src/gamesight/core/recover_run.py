@@ -8,7 +8,9 @@ from __future__ import annotations
 
 import ctypes
 import sys
+import threading
 import time
+import traceback
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -22,6 +24,10 @@ _WINDOW_WAIT_SECONDS = 20.0
 _POLL_SECONDS = 0.5
 # 这么短的时间里又退回标题，多半是有人在别处登录，再登就是在抢号
 _TITLE_AGAIN_SECONDS = 600.0
+# 游戏闪退后脚本这么久还没反应：先记下它停在哪，再久就不等了
+_NO_REACTION_LOG_SECONDS = 60.0
+_NO_REACTION_FAIL_SECONDS = 180.0
+_REACTION_POLL_SECONDS = 2.0
 _STILL_ACTIVE = 259
 _CTRL_C_EXIT = 0xC000013A
 
@@ -105,6 +111,7 @@ class RecoverPlan:
     used: int = 0
     title_at: float | None = None
     watch: GameWatch = field(default_factory=GameWatch)
+    ended: threading.Event = field(default_factory=threading.Event)
 
 
 class RecoverMixin:
@@ -120,10 +127,49 @@ class RecoverMixin:
         spec = getattr(task, "recover", None) or {}
         on = spec.get("enabled") and game is not None
         self._recover = RecoverPlan(int(spec.get("limit") or DEFAULT_LIMIT), str(spec.get("enter") or "")) if on else None
+        if self._recover is not None:
+            args = (self._recover, game, threading.get_ident())
+            threading.Thread(target=self._watch_reaction, args=args, name="gamesight-crash-watch", daemon=True).start()
+
+    def _watch_reaction(self, plan: RecoverPlan, game: Any, thread_id: int) -> None:
+        """游戏闪退后，跑脚本的线程可能卡在系统调用里出不来，看着还在跑。记下卡在哪，把这次运行判失败。"""
+        lost: tuple[int, int] | None = None
+        since, logged = 0.0, False
+        while not plan.ended.wait(_REACTION_POLL_SECONDS):
+            watch, now = plan.watch, time.monotonic()
+            here = (watch.pid, plan.used)
+            waiting = not self._pause_event.is_set() or self._assist_desk.snapshot() is not None
+            if not watch.pid or not watch.exited() or self._closed_by(game) or waiting:
+                lost = None
+                continue
+            if here != lost:
+                lost, since, logged = here, now, False
+            if now - since >= _NO_REACTION_LOG_SECONDS and not logged:
+                logged = True
+                frame = sys._current_frames().get(thread_id)
+                where = "".join(traceback.format_stack(frame)[-12:]) if frame is not None else "线程已经不在了"
+                log_service.error("SCRIPT", f"🧊 游戏没了 {now - since:.0f} 秒，脚本还没反应，停在：\n{where}")
+            if now - since >= _NO_REACTION_FAIL_SECONDS:
+                self._give_up_stuck_run()
+                return
+
+    def _give_up_stuck_run(self) -> None:
+        message = "游戏闪退后脚本卡住了，没能自动恢复。日志里记了卡在哪；要重启 GameSight 才能再跑，玩法里的进度由游戏自己存着。"
+        with self._lock:
+            status = self._current_status
+            if not status.is_running:
+                return
+            status.is_running, status.status, status.error_message = False, "failed", message
+            status.elapsed_seconds = round(time.time() - status.started_at, 1)
+        self._stop_event.set()
+        if (recorder := self._recorder()) is not None:
+            recorder.finish("failed", message)
+        log_service.error("SCRIPT", f"🧊 {message}")
 
     def _end_recover(self) -> None:
         plan, self._recover = self._recover, None
         if plan is not None:
+            plan.ended.set()
             plan.watch.close()
 
     def _watch_game(self, game: Any | None) -> None:
