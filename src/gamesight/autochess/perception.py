@@ -467,9 +467,21 @@ class Perception:
 
     # ---- 角色详情 ----
 
+    def align_detail(self, frame: np.ndarray) -> np.ndarray:
+        """不能卖的角色没有底下那排按钮，面板矮一截、整体偏下：把画面挪回平时的位置再读。"""
+
+        if self.read_region(frame, "detail_cost").value is not None or not self.ui.get("detail_short"):
+            return frame
+        shift, bottom = (round(float(value) * frame.shape[0]) for value in self.ui["detail_short"].split())
+        moved = np.zeros_like(frame)
+        moved[: bottom - shift] = frame[shift:bottom]  # 面板以下不要，免得把商店的金币当成售价
+        words = self.read_region(moved, "detail_position").text
+        return moved if any(word in words for word in self.ui["position_words"]) else frame
+
     def read_detail(self, frame: np.ndarray) -> UnitDetail:
         """整块面板先认一遍，缺的再单独放大认。"""
 
+        frame = self.align_detail(frame)
         names = ("detail_name", "detail_cost", "detail_position", "detail_bonds", "detail_sell")
         boxes = [parse_region(self.item("regions", key)["box"], (frame.shape[1], frame.shape[0])) for key in names]
         areas = [box for box in boxes if box is not None]

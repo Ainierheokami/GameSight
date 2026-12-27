@@ -665,6 +665,7 @@ class ChessSession:
     def _detail_shown(self, frame: np.ndarray) -> bool:
         """费用和站位都有字才算：没开详情时，费用那个位置可能是装备追踪的数量。"""
 
+        frame = self.see.align_detail(frame)
         return self.see.read_region(frame, "detail_cost").value is not None and bool(
             self.see.read_region(frame, "detail_position").text
         )

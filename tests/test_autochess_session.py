@@ -2514,3 +2514,26 @@ def test_the_number_after_a_centred_icon_is_read_from_the_icon_on(icon_right: in
     frame[908:935, icon_right + 6 : icon_right + 60] = 210
     x, _y, width, _h = (float(value) for value in see._box(frame, entry).split())
     assert abs(x * 1920 - icon_right) <= 1 and abs((x + width) * 1920 - 0.877 * 1920) <= 1
+
+
+def test_a_character_that_cannot_be_sold_is_still_read() -> None:
+    """面板少一排按钮就矮一截、往下挪；露出来的商店金币不能当成售价。"""
+
+    texts = {"卡芙卡": (995, 167), "5": (1200, 156), "前台": (1019, 195), "星核猎手 持续伤害": (960, 227), "推荐": (990, 561), "17": (1100, 607), "备战阶段": (290, 24)}
+
+    class Reader:
+        def read(self, frame, region=None, lang=""):
+            rolled = int(frame[0, 0, 0])  # 每一行的颜色就是行号，看第一行就知道画面被挪了多少
+            found = []
+            for text, (x, y) in texts.items():
+                box = Rect(x, y - rolled, 40, 18)
+                if frame[box.y, 0, 1] and (region is None or (region.x <= x + 20 < region.x + region.width and region.y <= box.y + 9 < region.y + region.height)):
+                    found.append(TextLine(text, 0.99, box))
+            return found
+
+    frame = np.ones((720, 1280, 3), np.uint8)
+    frame[:, :, 0] = (np.arange(720) % 251)[:, None]
+    see = PlainPerception(_profile(), reader=Reader())
+    assert see.look(frame).screen_id == "detail"
+    detail = see.read_detail(frame)
+    assert (detail.info.name, detail.info.cost, detail.info.position, detail.price, detail.star) == ("卡芙卡", 5, "front", None, None)

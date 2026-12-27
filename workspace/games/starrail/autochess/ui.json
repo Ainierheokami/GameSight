@@ -9,6 +9,7 @@
     "buy_exp": {"scan_code": "F", "calibrated": false, "source": "public-3.7"},
     "auto_battle": {"scan_code": "V", "calibrated": false, "source": "guess"}
   },
+  "detail_short": "0.0333 0.8500",
   "position_words": {"前后台": "both", "前台": "front", "后台": "back"},
   "trial_word": "试用",
   "boss_word": "首领",
@@ -42,6 +43,7 @@
     {"id": "bond_join", "name": "双龙吟：选一个羁绊加入", "kind": "page", "all": [["一个羁绊加入", "0.4700 0.1050 0.1500 0.0400"], ["确认选择", "0.6800 0.5150 0.2000 0.0750"]], "calibrated": true, "source": "4.8 真机截图", "note": "丹恒上场后弹出来，盖在备战画面上"},
     {"id": "luck_token", "name": "好运令牌：选一件装备", "kind": "page", "all": [["好运令牌", "0.4700 0.0200 0.1200 0.0350"], ["请选择1个|请选择一个", "0.4700 0.0550 0.1200 0.0350"]], "calibrated": true, "source": "4.8 真机截图", "note": "四件都是这个角色的推荐进阶装备"},
     {"id": "affix", "name": "洗掉一个敌人词缀", "kind": "page", "all": [["词缀", "0.4400 0.0750 0.2200 0.0400"], ["确认选择", "0.6800 0.4400 0.2000 0.0750"]], "calibrated": true, "source": "4.8 真机截图", "note": "茶歇里选了苍龙濯世，下个节点弹出来；选中的是要去掉的"},
+    {"id": "detail", "name": "角色详情", "kind": "page", "all": [["推荐", "0.7700 0.7700 0.0350 0.0430"], ["前后台|前台|后台", "0.7930 0.2650 0.0400 0.0380"]], "calibrated": true, "source": "4.7 真机截图", "note": "有的角色不能卖，面板底下没有「出售」「详情」两个按钮"},
     {"id": "prep", "name": "备战", "kind": "page", "all": [["商店", "0.80 0.86 0.12 0.10"], ["出战|选择主角|幕后茶歇", "0.85 0.66 0.15 0.12"]], "calibrated": true, "source": "4.7 真机截图"},
     {"id": "environment", "name": "选择投资环境", "kind": "page", "all": [["投资环境", "0.30 0.00 0.40 0.12"]], "calibrated": true, "source": "4.7 真机截图"},
     {"id": "strategy", "name": "选择投资策略", "kind": "page", "all": [["投资策略", "0.3906 0.0694 0.2188 0.0486"]], "calibrated": true, "source": "4.7 真机截图"},
