@@ -385,8 +385,8 @@ class Planner:
 
     # ---- 单个动作 ----
 
-    def item_value(self, state: GameState, info: UnitInfo, before: float | None = None) -> float:
-        """买下这个角色能让队伍强多少；还差几张才升星的按进度折算。"""
+    def item_value(self, state: GameState, info: UnitInfo, before: float | None = None, count: int = 1) -> float:
+        """买下 count 张这个角色能让队伍强多少；还差几张才升星的按进度折算。"""
 
         if any(unit.name == info.name and unit.star >= 3 for unit in state.units()):
             return 0.0
@@ -395,18 +395,28 @@ class Planner:
             before = self.best_lineup(state, horizon).score
         after = state.clone()
         same = after.copies(info.name)
-        if (slot := after.free_slot("bench")) is not None:
-            after.put(slot, Unit(info))
-        else:
-            after.bench.append(Unit(info))
+        for _ in range(count):
+            if (slot := after.free_slot("bench")) is not None:
+                after.put(slot, Unit(info))
+            else:
+                after.bench.append(Unit(info))
         merge_units(after)
         gain = max(0.0, self.best_lineup(after, horizon).score - before)
-        if same < 2:
+        if same + count < 3:
             progress = float(self.settings["pair_progress" if same else "single_progress"])
             if not same and self.is_final(state):
                 progress = 0.0  # 没有下一场了，单张攒着没用
             gain += progress * self.power(Unit(info))
+        elif state.copies(info.name, 2) and not self.is_final(state):  # 再合出一个二星，是在攒三星
+            gain += float(self.settings["pair_progress"]) * self.power(Unit(info, 2))
         return gain
+
+    def _completing(self, state: GameState, info: UnitInfo) -> int:
+        """商店里摆着的够不够这回就凑成升星：够就返回要买几张，不够返回 1。一张张看的话，头一张总显得不值。"""
+
+        need = 3 - state.copies(info.name)
+        shown = sum(1 for index, other in enumerate(state.shop) if other and other.name == info.name and not self._phase.blocked[Action("buy", index=index).key()])
+        return need if 1 < need <= shown and need * info.cost <= state.gold else 1
 
     def _buy(self, state: GameState) -> Action | None:
         before = self.best_lineup(state, state.capacity + 1).score
@@ -418,8 +428,11 @@ class Planner:
                 continue
             if self._phase.blocked[Action("buy", index=index).key()]:
                 continue
+            count = self._completing(state, info)
             value = self.item_value(state, info, before)
-            completes = state.copies(info.name) >= 2
+            if count > 1:
+                value = max(value, self.item_value(state, info, before, count) / count)
+            completes = state.copies(info.name) + count >= 3
             if info.cost > spendable and not (short_handed or completes):
                 continue
             if value < float(self.settings["min_gain_per_gold"]) * info.cost:
@@ -430,7 +443,7 @@ class Planner:
         _ratio, index, info = max(options, key=lambda option: (option[0], -option[1]))
         if state.free_slot("bench") is None and state.copies(info.name) < 2:
             # 备战席满了：先卖掉一个比它更没用的
-            return self._sell_worst(state, below=self.item_value(state, info, before))
+            return self._sell_worst(state, below=self.item_value(state, info, before, self._completing(state, info)))
         return Action("buy", index=index, reason=f"买 {info.name}（{info.cost} 金币）")
 
     def _level_up(self, state: GameState) -> Action | None:

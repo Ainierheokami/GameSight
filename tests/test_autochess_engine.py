@@ -451,3 +451,31 @@ def test_members_of_an_unfinished_bond_are_worth_buying_before_it_is_complete(pr
     planner.decide(state)
     planner._fielding(state)  # 上场仍只看强弱，看完把盯着的羁绊放回去
     assert "追击" in planner._link_pull
+
+
+def test_three_of_a_kind_in_the_shop_are_bought_together(profile) -> None:
+    planner, state = Planner(profile), GameState(plane=2, node=7, gold=20, level=7, capacity=7, exp_need=None, last_node_of_plane=True)
+    fielded = [info for info in profile.units.values() if info.cost == 2][:7]
+    for index, info in enumerate(fielded):
+        state.put(Slot("front", index) if index < 4 else Slot("back", index - 4), Unit(info, 2))
+    star = next(info for info in profile.units.values() if info.cost == 3)
+    state.shop = [star, None, star, None, star]
+    planner.begin_phase()
+    assert planner._completing(state, star) == 3
+    assert planner.item_value(state, star, count=3) > planner.item_value(state, star)
+    for _ in range(3):
+        action = planner.decide(state)
+        assert action.kind == "buy"
+        state.gold -= 3
+        state.put(state.free_slot("bench"), Unit(star))
+        state.shop[action.index] = None
+    state.gold, state.shop = 5, [star, None, star, None, star]
+    state.bench = [None] * 9
+    assert planner._completing(state, star) == 1  # 钱不够凑齐
+
+
+def test_a_second_two_star_is_worth_making_on_the_way_to_three(profile) -> None:
+    planner, state = Planner(profile), GameState(plane=2, node=4, capacity=1)
+    state.front[0], state.bench[0], state.bench[1] = _unit("甲", 3, 2), _unit("甲", 3), _unit("甲", 3)
+    planner.begin_phase()
+    assert planner.item_value(state, state.front[0].info) > 0
