@@ -2387,17 +2387,18 @@ def test_a_button_that_flickers_is_looked_for_again(monkeypatch) -> None:
     assert not session._press_soon("buy_exp", "升级")
 
 
-def test_late_encounters_are_never_made_harder_for_a_reward(monkeypatch) -> None:
+@pytest.mark.parametrize("stage", [(1, 7), (2, 5), (3, 4)])
+def test_encounters_are_never_made_harder_for_a_reward(monkeypatch, stage) -> None:
     game = FakeGame(_profile())
     session = ChessSession(game.profile, game, game.see, Options(choices="agent"))
-    session.memory.stage = (3, 4)
+    session.memory.stage = stage
     texts = ["遭遇其三 奖励预览 金币", "遭遇其一 奖励预览 金币"]
     look = SimpleNamespace(screen_id="encounter", screen=SimpleNamespace(name="选择遭遇难度"), frame=game.frame(), lines=[], size=(WIDTH, HEIGHT))
     clicked = []
     monkeypatch.setattr(session, "_look", lambda: SimpleNamespace(screen_id="prep"))
     monkeypatch.setattr(session, "_hp_now", lambda _look: 85)
     monkeypatch.setattr(session.see, "read_options", lambda _look: [(text, Rect(index * 100, 0, 10, 10)) for index, text in enumerate(texts)])
-    monkeypatch.setattr(session, "_ask_choice", lambda *_a: pytest.fail("第三位面不用问"))
+    monkeypatch.setattr(session, "_ask_choice", lambda *_a: pytest.fail("不用问"))
     monkeypatch.setattr(game, "click", lambda x, y, reason="": clicked.append(x))
     session._choose("encounter", look)
     assert clicked == [105]
