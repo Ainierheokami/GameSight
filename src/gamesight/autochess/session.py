@@ -45,6 +45,8 @@ _CHOICES = {"armory", "recruit", "hack", "chimera", "environment", "strategy", "
 _TAKEN = {"armory", "recruit", "luck_token"}  # 点一下就拿走，不用确认
 _BLANK_TEXT = "点击空白处|点击任意位置"
 _MAX_VISITS = 4
+_LOW_HP = 30  # 生命低到这样、或比上次少了这么多，就多读几遍核对
+_BIG_LOSS = 15
 _MAX_FAILURES = 4
 _MAX_RELOOKS = 12
 _MAX_ORBS = 14
@@ -861,6 +863,7 @@ class ChessSession:
         if not (isinstance(stage, tuple) and len(stage) == 2 and isinstance(team, tuple) and len(team) == 2):
             raise ValueError(f"节点或上场人数读出来不对：{stage} / {team}")
         hp, gold, level = (self._number(name, frame) for name in ("hp", "gold", "level"))
+        hp = self._sure_hp(hp, frame)
         planes, (fielded, capacity) = int(self.profile.rules["match"]["planes"]), team
         spots = self.see.slot_count("front") + self.see.slot_count("back")
         guests = self.see.guests(frame)
@@ -883,6 +886,17 @@ class ChessSession:
         self._just_fought = False
         self.planner.invested = self.memory.invested
         return state
+
+    def _sure_hp(self, hp: int, frame: np.ndarray) -> int:
+        """生命一下少了很多，可能是丢了一位（真机：90 读成 6）：换几种读法，多数说了算；一样多时信位数多的。"""
+
+        if hp > _LOW_HP and (self._hp is None or self._hp - hp < _BIG_LOSS):
+            return hp
+        votes = Counter([hp, *self.see.read_again(frame, "hp")])
+        sure = max(votes, key=lambda value: (votes[value], value))
+        if sure != hp:
+            log_service.info("SCRIPT", f"♟️ 生命先读成 {hp}，核对后是 {sure}（{dict(votes)}）")
+        return sure
 
     def _read_bag(self, state: GameState, frame: np.ndarray) -> None:
         """装备栏有几件：从上往下连着排，遇到空的就到头了；顺便认出谁都试过穿不上的。"""

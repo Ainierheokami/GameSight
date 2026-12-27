@@ -2445,3 +2445,11 @@ def test_the_free_card_is_taken_when_the_bond_shop_will_not_close(monkeypatch, w
     session._visits["bond_shop"] = visits
     session._bond_shop(look)
     assert clicks == [clicked]
+
+
+@pytest.mark.parametrize(("before", "read", "again", "sure"), [(100, 6, [90, 90, 90], 90), (100, 27, [27, 27], 27), (None, 6, [90], 90), (92, 90, None, 90)])
+def test_a_sudden_loss_of_hp_is_read_again(monkeypatch, before, read, again, sure) -> None:
+    session = _session(FakeGame(_profile()))
+    session._hp = before
+    monkeypatch.setattr(session.see, "read_again", lambda *_a: again if again is not None else pytest.fail("没少多少，不用核对"))
+    assert session._sure_hp(read, None) == sure

@@ -133,6 +133,17 @@ class Perception:
         confident = [line for line in lines if line.score >= float(self.ui["min_text_score"])]
         return Look(frame, lines, recognize(self.rules, confident, (width, height)), [line.text for line in lines])
 
+    def read_again(self, frame: np.ndarray, name: str) -> list[int]:
+        """同一块数字换几种截法各读一遍，拿来互相核对。"""
+
+        entry = self.item("regions", name)
+        x, y, w, h = (float(value) for value in entry["box"].split())
+        readings = [self._interpret(entry, self.read_lines(frame, entry["box"]))]
+        for margin in (0.15, 0.3, 0.45):
+            dx, dy = margin * h * frame.shape[0] / frame.shape[1], margin * h
+            readings.append(self._interpret(entry, self._read_tight(frame, f"{x - dx:.4f} {y - dy:.4f} {w + 2 * dx:.4f} {h + 2 * dy:.4f}")))
+        return [reading.value for reading in readings if isinstance(reading.value, int)]
+
     def read_region(self, frame: np.ndarray, name: str, seen: list[TextLine] | None = None) -> Reading:
         """读一块区域。seen 是已经认过的大块里的文字，里面有就不用再认一遍。"""
 
