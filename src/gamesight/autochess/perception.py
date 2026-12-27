@@ -468,15 +468,21 @@ class Perception:
     # ---- 角色详情 ----
 
     def align_detail(self, frame: np.ndarray) -> np.ndarray:
-        """不能卖的角色没有底下那排按钮，面板矮一截、整体偏下：把画面挪回平时的位置再读。"""
+        """最后一战时面板底下没有出售那排按钮，整体偏下，偏多少随内容变：按站位那行字把画面挪回平时的位置再读。"""
 
-        if self.read_region(frame, "detail_cost").value is not None or not self.ui.get("detail_short"):
+        if not (band := self.ui.get("detail_band")):
             return frame
-        shift, bottom = (round(float(value) * frame.shape[0]) for value in self.ui["detail_short"].split())
+        size = (frame.shape[1], frame.shape[0])
+        words = [line for line in self.read_lines(frame, band) if line.text.strip() in self.ui["position_words"]]
+        usual = parse_region(self.item("regions", "detail_position")["box"], size)
+        sell = parse_region(self.item("regions", "detail_sell")["box"], size)
+        assert usual is not None and sell is not None
+        shift = round(words[0].box.y + words[0].box.height / 2 - usual.y - usual.height / 2) if words else 0
+        if shift <= 3:  # 认字的框本来就会差一两个像素
+            return frame
         moved = np.zeros_like(frame)
-        moved[: bottom - shift] = frame[shift:bottom]  # 面板以下不要，免得把商店的金币当成售价
-        words = self.read_region(moved, "detail_position").text
-        return moved if any(word in words for word in self.ui["position_words"]) else frame
+        moved[: sell.y] = frame[shift : shift + sell.y]  # 售价那一块不要，免得把露出来的商店金币当成售价
+        return moved
 
     def read_detail(self, frame: np.ndarray) -> UnitDetail:
         """整块面板先认一遍，缺的再单独放大认。"""

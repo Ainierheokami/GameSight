@@ -2516,10 +2516,11 @@ def test_the_number_after_a_centred_icon_is_read_from_the_icon_on(icon_right: in
     assert abs(x * 1920 - icon_right) <= 1 and abs((x + width) * 1920 - 0.877 * 1920) <= 1
 
 
-def test_a_character_that_cannot_be_sold_is_still_read() -> None:
-    """面板少一排按钮就矮一截、往下挪；露出来的商店金币不能当成售价。"""
+@pytest.mark.parametrize("lower", [9, 24])
+def test_a_character_that_cannot_be_sold_is_still_read(lower) -> None:
+    """面板少一排按钮就往下挪，挪多少不固定；露出来的商店金币不能当成售价。"""
 
-    texts = {"卡芙卡": (995, 167), "5": (1200, 156), "前台": (1019, 195), "星核猎手 持续伤害": (960, 227), "推荐": (990, 561), "17": (1100, 607), "备战阶段": (290, 24)}
+    texts = {"卡芙卡": (995, 143 + lower), "5": (1200, 132 + lower), "前台": (1019, 171 + lower), "星核猎手 持续伤害": (960, 203 + lower), "推荐": (985, 585 - lower), "17": (1100, 607), "备战阶段": (290, 24)}
 
     class Reader:
         def read(self, frame, region=None, lang=""):
