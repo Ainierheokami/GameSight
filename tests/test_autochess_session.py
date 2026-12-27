@@ -2499,3 +2499,17 @@ def test_gold_misread_by_one_way_of_reading_is_outvoted(monkeypatch) -> None:
     assert see.read_region(np.zeros((1080, 1920, 3), np.uint8), "gold").value == 80
     monkeypatch.setattr(see, "_read_tight", lambda frame, box: [80])
     assert see.read_region(np.zeros((1080, 1920, 3), np.uint8), "gold").value == 80
+
+
+@pytest.mark.parametrize("icon_right", [1617, 1632, 1625])
+def test_the_number_after_a_centred_icon_is_read_from_the_icon_on(icon_right: int) -> None:
+    """金币图标和数字整体居中：三位数时图标更靠左。框要从图标右边开始，不能切掉头一位。"""
+
+    see = Perception(_profile())
+    entry = {"box": "0.8150 0.8380 0.0620 0.0442", "after_icon": [8, 35]}
+    frame = np.full((1080, 1920, 3), 25, np.uint8)
+    assert see._box(frame, entry) == entry["box"]  # 没有图标就按原来的框
+    frame[898:945, icon_right - 48 : icon_right] = (40, 180, 230)
+    frame[908:935, icon_right + 6 : icon_right + 60] = 210
+    x, _y, width, _h = (float(value) for value in see._box(frame, entry).split())
+    assert abs(x * 1920 - icon_right) <= 1 and abs((x + width) * 1920 - 0.877 * 1920) <= 1

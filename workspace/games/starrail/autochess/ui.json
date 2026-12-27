@@ -78,7 +78,7 @@
     "team": {"box": "0.4398 0.2069 0.1085 0.0561", "margins": [0.4, 0.7], "turns_red": true, "screens": ["prep"], "read": "text", "calibrated": true, "source": "4.7 真机截图", "pattern": "(\\d{1,2})\\s*/\\s*(\\d{1,2})", "note": "上场人数/上限；开着商店会被挡住；备战席满了会变成红字"},
     "level": {"box": "0.1250 0.8139 0.0625 0.0528", "margins": [0.18, 0.35, 0.08], "screens": ["prep", "shop"], "read": "text", "calibrated": true, "source": "4.7 真机截图", "pattern": "(?:[LlvV]|等级)\\s*\\.?\\s*(\\d{1,2})"},
     "exp": {"box": "0.1328 0.8611 0.0469 0.0347", "screens": ["prep", "shop"], "read": "text", "calibrated": true, "source": "4.7 真机截图", "pattern": "(\\d{1,3})\\s*/\\s*(\\d{1,3})"},
-    "gold": {"box": "0.8540 0.8380 0.0327 0.0442", "screens": ["prep", "shop"], "read": "number", "double_check": true, "calibrated": true, "source": "4.7 真机截图"},
+    "gold": {"box": "0.8150 0.8380 0.0620 0.0442", "after_icon": [8, 35], "screens": ["prep", "shop"], "read": "number", "double_check": true, "calibrated": true, "source": "4.7 真机截图"},
     "streak": {"box": "0.7836 0.8056 0.0195 0.0347", "screens": ["prep", "shop"], "read": "number", "calibrated": true, "source": "4.7 真机截图"},
     "free_refresh": {"box": "0.8521 0.7938 0.0217 0.0309", "screens": ["prep", "shop"], "read": "number", "calibrated": false, "source": "guess", "note": "还没见过免费刷新怎么显示；商店按钮上方绿底的数字是金币，不是它"},
     "refresh_cost": {"box": "0.8242 0.4750 0.0391 0.0361", "screens": ["shop"], "read": "number", "calibrated": true, "source": "4.7 真机截图", "note": "刷新按钮上的价格，在「刷新」两个字下面"},

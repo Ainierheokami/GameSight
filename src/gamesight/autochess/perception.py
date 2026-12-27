@@ -134,10 +134,29 @@ class Perception:
         confident = [line for line in lines if line.score >= float(self.ui["min_text_score"])]
         return Look(frame, lines, recognize(self.rules, confident, (width, height)), [line.text for line in lines])
 
+    def _box(self, frame: np.ndarray, entry: dict[str, Any]) -> str:
+        """要读的那一块。「图标+数字」整体居中的，位数一多数字就往左挪：框放宽，从图标右边开始读，才不会切掉头一位。"""
+
+        if not (tint := entry.get("after_icon")):
+            return str(entry["box"])
+        import cv2
+
+        height, width = frame.shape[:2]
+        area = parse_region(entry["box"], (width, height))
+        assert area is not None
+        hsv = cv2.cvtColor(np.ascontiguousarray(frame[area.y : area.y + area.height, area.x : area.x + area.width, :3]), cv2.COLOR_BGR2HSV)
+        low, high = np.array([tint[0], 110, 60], np.uint8), np.array([tint[1], 255, 255], np.uint8)
+        columns = np.flatnonzero((cv2.inRange(hsv, low, high) > 0).mean(axis=0) > 0.12)
+        if not columns.size:
+            return str(entry["box"])
+        skip = int(columns[-1]) + 1
+        return f"{(area.x + skip) / width:.5f} {area.y / height:.5f} {(area.width - skip) / width:.5f} {area.height / height:.5f}"
+
     def read_again(self, frame: np.ndarray, name: str, *, limit: int = 4) -> list[int]:
         """同一块数字换几种截法各读一遍，拿来互相核对。"""
 
         entry = self.item("regions", name)
+        entry = {**entry, "box": self._box(frame, entry)}
         x, y, w, h = (float(value) for value in entry["box"].split())
         readings = [self._interpret(entry, self.read_lines(frame, entry["box"]))]
         for margin in (0.15, 0.3, 0.45)[: limit - 1]:
@@ -154,6 +173,7 @@ class Perception:
             reading = self._interpret(entry, [line for line in seen if _center_in(line.box, area)])
             if reading.value is not None or (reading.text and entry.get("read") != "number" and "pattern" not in entry):
                 return reading
+        entry = {**entry, "box": self._box(frame, entry)}
         reading = self._interpret(entry, self._read_tight(frame, entry["box"]))
         if entry.get("double_check") and isinstance(reading.value, int):  # 读错一次就会少花或多花一大笔，两种读法对上才算
             votes = Counter(self.read_again(frame, name, limit=1))
