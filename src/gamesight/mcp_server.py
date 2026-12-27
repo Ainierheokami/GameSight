@@ -1718,7 +1718,7 @@ def _draw_grid(image, *, origin_x: int, origin_y: int, scale: float):
     return image
 
 
-def _view_image(frame, *, x: int = 0, y: int = 0, width: int = 0, height: int = 0, grid: bool = True):
+def _view_image(frame, *, x: int = 0, y: int = 0, width: int = 0, height: int = 0, grid: bool = True, max_side: int = _SNAPSHOT_MAX_SIDE):
     """Crop/zoom/annotate a frame for the agent to look at; returns (jpeg bytes, view info)."""
 
     import cv2
@@ -1735,7 +1735,7 @@ def _view_image(frame, *, x: int = 0, y: int = 0, width: int = 0, height: int = 
     view_h, view_w = view.shape[:2]
     # 整帧缩小到 1600 以内；局部放大到长边约 1000，方便看清小按钮
     if (left, top, right, bottom) == (0, 0, frame_w, frame_h):
-        scale = min(1.0, _SNAPSHOT_MAX_SIDE / max(view_w, view_h))
+        scale = min(1.0, max_side / max(view_w, view_h))
     else:
         scale = min(4.0, max(1.0, 1000 / max(view_w, view_h)))
     if scale != 1.0:
@@ -2875,12 +2875,14 @@ def _assist_view(assist_id: str) -> bytes:
         import cv2
         import numpy as np
 
+        from gamesight.vision.icon_marks import ASSIST_MAX_SIDE
+
         if _preferred_backend() == "web":
             raw = _web_bytes(f"/api/execution/assist/{quote(assist_id, safe='')}/screenshot?marked=1")
         else:
             raw = script_runner.assist_screenshot(assist_id, marked=True)
         frame = cv2.imdecode(np.frombuffer(raw, dtype=np.uint8), cv2.IMREAD_COLOR) if raw else None
-        return _view_image(frame, grid=False)[0] if frame is not None else b""
+        return _view_image(frame, grid=False, max_side=ASSIST_MAX_SIDE)[0] if frame is not None else b""
     except Exception:
         return b""
 
@@ -3723,7 +3725,7 @@ async def _mcp_get_run_result(run_id: str = "", wait_seconds: float = 0) -> Call
         "action：click_text 点画面上的文字 text，有字的地方优先用它（有好几处时再给 x、y，点最近的）；"
         "click 点没有字的图标，mark 填截图上绿框的编号，不用自己估坐标；没编到号的才给 (x, y)；key 按一下 key（如 Esc、F1、W），"
         "给 seconds 就按住这么久（最多 5 秒）；drag 从 mark 或 (x, y) 拖动 dx、dy 像素；scroll 滚动 dy 格（负数往下），可给 mark 或 x、y 指定位置；"
-        "wait 等 seconds 秒（最多 10）。坐标按游戏原画面的像素（一般是 1920x1080）。\n"
+        "wait 等 seconds 秒（最多 10）。坐标按游戏原画面的像素，画面多大看 assist.frame_size；附的截图比它小时先按比例换算。\n"
         "只按你确定用途的键，别拿快捷键试；进错了地方按 Esc 退回来。绝不在聊天窗口里打字或发送。\n"
         "不能点：充值、购买、用付费货币或抽卡、分解、丢弃、出售、删除、登录验证、账号和绑定设置，以及任何花钱或不能撤销的确认按钮；"
         "碰到就停手，用 assist_finish 选 skip_script 或 abort，再告诉用户。标记为禁止操作的画面会直接拒绝。\n"

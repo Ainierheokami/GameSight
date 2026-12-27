@@ -686,7 +686,7 @@ def test_icons_without_text_are_numbered() -> None:
     assert [mark.id for mark in marks] == [1, 2, 3]
     for mark, x in zip(marks, (400, 520, 640), strict=True):
         assert abs(mark.center[0] - x) <= 4 and abs(mark.center[1] - 210) <= 4
-    assert draw_marks(frame, marks).shape == (900, 1600, 3)
+    assert draw_marks(frame, marks).shape == frame.shape  # 原样大小，图上的像素就是坐标
 
 
 def test_click_by_number_uses_the_picture_the_caller_saw(play, monkeypatch) -> None:

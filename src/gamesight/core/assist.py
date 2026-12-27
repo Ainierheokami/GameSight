@@ -139,6 +139,7 @@ class AssistDesk:
                 "expires_at": round(time.time() + max(0.0, session.deadline - self._clock()), 1),
                 "actions_left": session.actions_left,
                 "forbidden": session.forbidden,
+                **({"frame_size": [session.frame.shape[1], session.frame.shape[0]]} if session.frame is not None else {}),
                 **({"options": list(session.options)} if session.options else {}),
                 "screenshot_url": (
                     f"/api/execution/assist/{session.id}/screenshot?v={session.screenshot_version}" if session.screenshot else None

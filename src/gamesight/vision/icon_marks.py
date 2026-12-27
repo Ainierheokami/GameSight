@@ -29,6 +29,10 @@ class IconMark:
         return self.box.x + self.box.width // 2, self.box.y + self.box.height // 2
 
 
+# 1080p 的画面原样给：缩小了发出去，看图的模型常按缩小后的像素给坐标，点下去就偏了
+ASSIST_MAX_SIDE = 1920
+
+
 def find_icons(frame: np.ndarray, text_boxes: Iterable[Rect] = (), *, limit: int = 40) -> list[IconMark]:
     """按从上到下、从左到右编号；坐标是原画面像素。"""
     height, width = frame.shape[:2]
@@ -64,7 +68,7 @@ def find_icons(frame: np.ndarray, text_boxes: Iterable[Rect] = (), *, limit: int
     ]
 
 
-def draw_marks(frame: np.ndarray, marks: Iterable[IconMark], *, max_side: int = 1600) -> np.ndarray:
+def draw_marks(frame: np.ndarray, marks: Iterable[IconMark], *, max_side: int = ASSIST_MAX_SIDE) -> np.ndarray:
     """缩到 ``max_side`` 以内再画，编号写在图标左上角外侧，不盖住图标。"""
     height, width = frame.shape[:2]
     scale = min(1.0, max_side / max(width, height))
