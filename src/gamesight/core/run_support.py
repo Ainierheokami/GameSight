@@ -307,10 +307,12 @@ class RunSupportMixin:
 
     def _worth_asking(self, kind: str, error: Exception) -> bool:
         from gamesight.core.recovery import GameInterrupted
-        from gamesight.core.script_runner import GameHungError, SkipScriptException
+        from gamesight.core.script_runner import GameHungError, GameNotRunningError, SkipScriptException
         from gamesight.input.quiet import QuietUnavailable
 
         if getattr(error, "expected", False):
+            return False
+        if isinstance(error, GameNotRunningError):
             return False
         # 游戏断了由恢复流程处理；没开恢复或次数用完时才值得问
         if self._can_recover() and (isinstance(error, GameInterrupted) or self._lost_game(self._step_game)):

@@ -12,7 +12,7 @@ from fastapi.testclient import TestClient
 
 from gamesight import mcp_server
 from gamesight.core import assist as assist_module
-from gamesight.core import run_support
+from gamesight.core import run_support, script_runner
 from gamesight.core.assist import AssistError
 from gamesight.core.contracts import Rect
 from gamesight.core.run_reports import RunOptions, run_reports
@@ -230,6 +230,24 @@ def test_assist_off_never_asks(play) -> None:
     play.fail["b"] = (9, None)
     play.start("do(b)", assist=False)
     assert play.finish()["assists"] == []
+
+
+@pytest.mark.parametrize("running", [False, True])
+def test_no_frame_asks_only_while_the_game_is_running(play, monkeypatch, running) -> None:
+    """游戏没开时协助动作帮不上忙，直接按失败策略走，不干等。"""
+    play.registry.upsert_game(GameProfile("g", "游戏", process_name="g.exe"))
+    monkeypatch.setattr(script_runner, "_FRAME_WAIT_SECONDS", 0.05)
+    monkeypatch.setattr(script_runner, "_process_is_running", lambda _name: running)
+    runner = play.runner
+    monkeypatch.setattr(runner, "_latest_match_frame", lambda: ScriptRunner._latest_match_frame(runner))
+    runner._capture_manager = SimpleNamespace(latest_frame=lambda: None, selected=None)
+    play.start('find_text(text="领取", on_failure="skip_script")', "do(next)")
+    if running:
+        assert "最小化" in play.wait_help()["reason"]
+        return
+    report = play.finish()
+    assert report["assists"] == [] and report["outcome"] == "failed" and play.done == []
+    assert "没开着" in report["outcome_reason"]
 
 
 def test_whole_steps_ask_once_for_the_whole_step(play) -> None:

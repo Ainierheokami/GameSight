@@ -534,6 +534,15 @@ def test_endfield_migration_and_sync_scripts_and_mcp(
     monkeypatch.setattr(mcp_server, "_backend_status", lambda _backend: mcp_server.ExecutionStatus())
     started: list[str] = []
     monkeypatch.setattr(mcp_server, "start_run", lambda target: started.append(target) or {"started": True, "run_id": "r1"})
+    # 游戏没开：不读画面也不跑脚本，给推算值
+    monkeypatch.setattr(mcp_server, "_process_is_running", lambda _name: False)
+    for mode in ("auto", "script", "capture"):
+        closed = mcp_server.sync_stamina("game_02", mode=mode)
+        assert closed["ok"] is False and "没开着" in closed["reason"] and "launch_game" in closed["next"]
+        assert closed["last_known"] is None
+    assert not started and not any(path.endswith("/calibrate") for _method, path in called_paths)
+
+    monkeypatch.setattr(mcp_server, "_process_is_running", lambda _name: True)
     sync_res = mcp_server.sync_stamina("game_02", mode="auto")
     assert sync_res["source"] == "script"
     assert sync_res["script_id"] == "endfield_script_stamina_sync"

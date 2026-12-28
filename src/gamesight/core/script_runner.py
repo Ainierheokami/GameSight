@@ -140,6 +140,10 @@ class SkipScriptException(Exception):
         self.expected = False
 
 
+class GameNotRunningError(RuntimeError):
+    """游戏没开，拍不到画面。协助动作开不了游戏，所以不求助；能自动恢复时照常恢复。"""
+
+
 class GameHungError(RuntimeError):
     """游戏窗口长时间没有响应：等多久、点哪里都没用，只能关掉重开。"""
 
@@ -1654,7 +1658,10 @@ class ScriptRunner(RecoverMixin, ScreenNavMixin, RunSupportMixin):
             deadline = time.monotonic() + _FRAME_WAIT_SECONDS
             while (located := self._selected_frame()) is None:
                 if self._stop_event.is_set() or time.monotonic() >= deadline:
-                    raise RuntimeError("截不到游戏画面：游戏可能没开、最小化了，或还没绑定窗口。")
+                    name = game_process_name(self._step_game)
+                    if name and not _process_is_running(name):
+                        raise GameNotRunningError(f"「{getattr(self._step_game, 'name', '') or name}」没开着，拍不到画面；先启动游戏再跑。")
+                    raise RuntimeError("截不到游戏画面：游戏可能最小化了，或还没绑定窗口。")
                 self._rebind_game_window()
                 time.sleep(0.2)
             return located

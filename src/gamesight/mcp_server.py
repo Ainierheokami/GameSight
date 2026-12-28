@@ -29,9 +29,10 @@ from pydantic import Field
 from gamesight.core.run_params import declared_params, launch_phase, normalize_params, placeholders, resolve_params, task_script_ids
 from gamesight import __version__, mcp_artifacts, mcp_follow
 from gamesight.core.assist import MAX_ACTIONS, AssistError
-from gamesight.core.managed import ManagedPrograms, NotManagedError
+from gamesight.core.managed import ManagedPrograms, NotManagedError, game_process_name
 from gamesight.core.run_reports import RunOptions, brief_report, new_run_id, run_reports
 from gamesight.core.script_runner import (
+    _process_is_running,
     check_step_programs,
     ExecutionStatus,
     _capture_error_snapshot,
@@ -4119,6 +4120,24 @@ async def _mcp_configure_stamina(
     )
 
 
+def _last_known_stamina(game_id: str) -> dict[str, object] | None:
+    """上次读到的体力和按恢复速度推算的现值；从没读到过返回 None。"""
+    try:
+        stamina = _web_json("GET", f"/api/games/{quote(game_id, safe='')}/stamina").get("stamina")
+    except RuntimeError:
+        return None
+    if not isinstance(stamina, dict) or not stamina.get("last_calibrated_at"):
+        return None
+    read_at = time.strftime("%Y-%m-%d %H:%M", time.localtime(float(stamina["last_calibrated_at"])))
+    return {
+        "name": stamina.get("stamina_name"),
+        "read": stamina.get("last_known_stamina"),
+        "read_at": read_at,
+        "estimated_now": stamina.get("estimated_stamina"),
+        "max": stamina.get("max_stamina"),
+    }
+
+
 def sync_stamina(game_id: str, mode: str = "auto") -> dict[str, object]:
     """同步并锁相校准指定游戏的体力读数。
 
@@ -4134,8 +4153,22 @@ def sync_stamina(game_id: str, mode: str = "auto") -> dict[str, object]:
     if clean_mode not in {"auto", "capture", "script"}:
         raise ValueError("mode 仅支持 auto / capture / script")
 
-    sync_script_id = getattr(_game_for_id(clean_gid), "stamina_sync_script", "")
+    game = _game_for_id(clean_gid)
+    sync_script_id = getattr(game, "stamina_sync_script", "")
     if _capture_backend() == "web":
+        # 没开游戏时读画面可能读到别的窗口，跑同步脚本也只会卡住
+        if game is not None and not _process_is_running(game_process_name(game)):
+            _audit("sync_stamina", game_id=clean_gid, mode=clean_mode, ok=False, reason="game_not_running")
+            return {
+                "ok": False,
+                "synced": False,
+                "reason": f"「{game.name}」没开着，没有同步，也没有启动脚本。",
+                "last_known": _last_known_stamina(clean_gid),
+                "next": (
+                    "last_known 是按上次读数推算的，不是现在的实际值。用户只想知道大概就照这个说明白；"
+                    f"要实际读数，先 launch_game(game_id={clean_gid}) 等它进到游戏，再调一次 sync_stamina。"
+                ),
+            }
         if clean_mode in {"auto", "capture"}:
             try:
                 res = _web_json("POST", f"/api/games/{quote(clean_gid, safe='')}/stamina/calibrate", {"from_capture": True})
@@ -4218,7 +4251,7 @@ def run_stamina_clear(
 
 @mcp.tool(
     name="sync_stamina",
-    description="读取并校准一个游戏的实时体力与回复时间（不消耗体力）。mode=auto|capture|script：capture 只读当前画面，script 跑游戏档案里配置的同步脚本，auto 先读画面、读不到再跑脚本。",
+    description="读取并校准一个游戏的实时体力与回复时间（不消耗体力）。mode=auto|capture|script：capture 只读当前画面，script 跑游戏档案里配置的同步脚本，auto 先读画面、读不到再跑脚本。游戏没开时不会同步，只给上次读数的推算值。",
 )
 async def _mcp_sync_stamina(game_id: str, mode: str = "auto") -> dict[str, object]:
     return await anyio.to_thread.run_sync(lambda: sync_stamina(game_id=game_id, mode=mode))

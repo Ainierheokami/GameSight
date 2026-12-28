@@ -58,7 +58,7 @@ def play(tmp_path, monkeypatch):
     def die(code=CRASH):
         run.process = run.window = False
         run.code = code
-        raise RuntimeError("截不到游戏画面")
+        raise script_runner.GameNotRunningError("「游戏」没开着，拍不到画面")
 
     run.start_game, run.die = start_game, die
     original = ScriptRunner.execute_step
