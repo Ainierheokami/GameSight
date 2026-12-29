@@ -133,7 +133,8 @@ mcp = _TrackedMCP(
         "state=needs_help 表示脚本停在原地等你帮忙：看截图和 assist，用 assist_act 点几下把画面弄好（只有这时候能直接操作），"
         "再用 assist_finish 让它重试或往下走，然后接着轮询到结束。付费、抽卡、分解丢弃、账号设置的界面一律不点，交给用户。\n"
         "帮别人玩他自己电脑上的游戏：list_capture_sources 找到他的电脑（remote: 开头）→ list_remote_windows 看有哪些窗口 → "
-        "request_remote_control 申请操作，等他在自己电脑上点同意 → 再 start_run。\n"
+        "request_remote_control 申请操作，等他在自己电脑上点同意 → 再 start_run。"
+        "这三个 remote 工具只为跑游戏脚本用，电脑要已经连上远程协助；发起协助、看普通窗口、替他点鼠标打字不归这里。\n"
         "scripts[] 里若有 skipped_steps，说明内部有动作没命中被跳过，要核查是否真做成。\n"
         "试错与写脚本的黄金循环（不要建一堆 tmp 临时脚本试点击！）：\n"
         "1. get_run_result / get_logs(level=WARN) 查失败步骤与画面认出的文字；\n"
@@ -3921,7 +3922,7 @@ async def _mcp_auto_bind_capture(
 
 @mcp.tool(
     name="list_remote_windows",
-    description="看一台远程电脑上开着哪些窗口。source_id 用 list_capture_sources 里 remote: 开头的；对方可能要先点同意给看屏幕。",
+    description="跑游戏脚本前，看对方电脑上开着哪些游戏窗口（只是看看、修电脑不用这个，用远程协助自己的工具）。source_id 用 list_capture_sources 里 remote: 开头的；对方可能要先点同意给看屏幕。",
 )
 async def _mcp_list_remote_windows(source_id: str) -> dict[str, object]:
     return await anyio.to_thread.run_sync(lambda: list_remote_windows(source_id))
@@ -3929,7 +3930,7 @@ async def _mcp_list_remote_windows(source_id: str) -> dict[str, object]:
 
 @mcp.tool(
     name="request_remote_control",
-    description="申请操作对方的一个游戏窗口。马上返回，对方要在自己电脑上点同意；同意后用 start_run 跑这个游戏的脚本。",
+    description="为了跑游戏脚本，申请操作对方的一个游戏窗口，窗口要带 game_id。不是用来发起远程协助或操作普通窗口的。马上返回，对方要在自己电脑上点同意；同意后用 start_run 跑这个游戏的脚本。",
 )
 async def _mcp_request_remote_control(
     source_id: str,
@@ -3941,7 +3942,7 @@ async def _mcp_request_remote_control(
 
 @mcp.tool(
     name="remote_control_status",
-    description="看操作远程窗口的申请到哪一步了：waiting 等对方同意，ready 能操作，paused 对方在用电脑，ended 停了。stop=true 就停下，用完了要停。",
+    description="看 request_remote_control 申请的那个游戏窗口到哪一步了，不是看远程协助连没连上：waiting 等对方同意，ready 能操作，paused 对方在用电脑，ended 停了。stop=true 就停下，用完了要停。",
 )
 async def _mcp_remote_control_status(stop: bool = False) -> dict[str, object]:
     return await anyio.to_thread.run_sync(lambda: remote_control_status(stop))
