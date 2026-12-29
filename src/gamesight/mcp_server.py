@@ -124,16 +124,17 @@ mcp = _TrackedMCP(
     "GameSight",
     instructions=(
         "GameSight 是游戏画面识别 + 键鼠自动化。脚本（script）是一串步骤表达式，任务（task）按顺序跑多个脚本。"
-        "GameSight 跑在游戏所在的那台 Windows 上，游戏没开就用 launch_game(game_id) 启动（会自动绑定窗口），"
-        "不需要也不要去自己的命令行环境里找 exe。\n"
+        "没另外选电脑时，启动游戏、跑脚本、截图动的都是 GameSight 所在的这台服务器，不是用户手边的、也不是正在远程协助的电脑；"
+        "现在对着哪台看 list_runnables 和 start_run 返回的 runs_on。"
+        "这台服务器上的游戏没开就用 launch_game(game_id) 启动（会自动绑定窗口），不需要也不要去自己的命令行环境里找 exe。\n"
         "跑现成的：list_runnables 拿 id → 先看 get_game_guide(game_id) 了解该游戏的快捷键与已知经验 → "
         "start_run(target_id) → 按 async_continuation 轮询 get_run_result，terminal=true 就停。"
         "结论看 outcome：succeeded 才是全部做完；partial 表示有脚本中途跳过（没做成）；failed 表示中断。"
         "report 是这次运行的真实数据（用时、消耗体力、脚本记下的数字、等待、求助），汇报只用它有的数，没有的不要编；以前的运行用 list_runs 查。\n"
         "state=needs_help 表示脚本停在原地等你帮忙：看截图和 assist，用 assist_act 点几下把画面弄好（只有这时候能直接操作），"
         "再用 assist_finish 让它重试或往下走，然后接着轮询到结束。付费、抽卡、分解丢弃、账号设置的界面一律不点，交给用户。\n"
-        "帮别人玩他自己电脑上的游戏：list_capture_sources 找到他的电脑（remote: 开头）→ list_remote_windows 看有哪些窗口 → "
-        "request_remote_control 申请操作，等他在自己电脑上点同意 → 再 start_run。"
+        "帮别人玩他自己电脑上的游戏：request_remote_control(game_id) 申请操作，等他在自己电脑上点同意 → 再 start_run。"
+        "他的游戏没开就用远程协助的工具在他电脑上打开，launch_game 只会开这台服务器上的。"
         "这三个 remote 工具只为跑游戏脚本用，电脑要已经连上远程协助；发起协助、看普通窗口、替他点鼠标打字不归这里。\n"
         "scripts[] 里若有 skipped_steps，说明内部有动作没命中被跳过，要核查是否真做成。\n"
         "试错与写脚本的黄金循环（不要建一堆 tmp 临时脚本试点击！）：\n"
@@ -1753,6 +1754,27 @@ def _remote_status(source_id: str = "") -> dict[str, Any] | None:
     return selected if ours and source_id in ("", selected.get("id")) else None
 
 
+_HERE = "GameSight 所在的这台服务器，不是正在远程协助的电脑"
+
+
+def _where(source_id: str, label: str = "") -> str:
+    return f"远程协助的电脑「{label or source_id}」" if source_id else _HERE
+
+
+def _runs_on() -> str:
+    """现在开始跑脚本会动哪台电脑。看不出来就说看不出来，不猜。"""
+    try:
+        status = _web_json("GET", "/api/capture/status") if _capture_backend() == "web" else {"selected": capture_manager.selected_json()}
+    except Exception:
+        return "现在看不出来，先用 get_capture_status 看"
+    selected = status.get("selected")
+    if isinstance(selected, dict) and selected.get("kind") == view_only.REMOTE_KIND:
+        return _where(str(selected.get("id") or ""), str(selected.get("label") or ""))
+    if status.get("remote_hidden"):
+        return "另一台远程电脑，正被别人用着"
+    return "还没选电脑，先用 request_remote_control(game_id) 申请操作他电脑上的游戏" if _only_remote() else _HERE
+
+
 def _require_web_for_remote() -> None:
     if _capture_backend() != "web":
         raise RuntimeError("GameSight WebUI 没开，用不了远程电脑，让用户先打开它。")
@@ -1776,12 +1798,24 @@ def _control_state(selected: dict[str, Any] | None) -> dict[str, object]:
     return {**base, "state": "watching", "next": "只在看，没有申请操作。"}
 
 
-def list_remote_windows(source_id: str) -> dict[str, object]:
+def _the_remote(source_id: str) -> str:
+    """没写是哪台远程电脑时，只有一台就是它；不止一台不猜。"""
+    if source_id := source_id.strip():
+        return source_id
+    found = [item for item in list_capture_sources()["sources"] if item.get("kind") == view_only.REMOTE_KIND]
+    if len(found) == 1:
+        return str(found[0]["id"])
+    if not found:
+        raise ValueError("现在没有能用的远程电脑，要先连上远程协助")
+    raise ValueError("能用的远程电脑不止一台，source_id 写清是哪台：" + "、".join(f"{item.get('label')}（{item['id']}）" for item in found))
+
+
+def list_remote_windows(source_id: str = "") -> dict[str, object]:
     """对方电脑上有哪些窗口；还没在看就先要画面。"""
-    source_id = source_id.strip()
+    _require_web_for_remote()
+    source_id = _the_remote(source_id)
     if not is_remote_source(source_id):
         raise ValueError("source_id 填 list_capture_sources 里 remote: 开头的")
-    _require_web_for_remote()
     selected = _remote_status(source_id)
     if selected is None or selected.get("stopped"):
         selected = _bind_remote(source_id).get("selected")
@@ -1793,16 +1827,26 @@ def list_remote_windows(source_id: str) -> dict[str, object]:
     return {
         "source_id": source_id,
         "windows": [{key: item[key] for key in keep if key in item} for item in windows if isinstance(item, dict)],
-        "next": "只能申请操作带 game_id 的窗口。没有要的游戏，就让对方先把它打开。",
+        "next": "只能申请操作带 game_id 的窗口。没有要的游戏，就先用远程协助的工具在他电脑上打开，或者请他自己打开。",
     }
 
 
-def request_remote_control(source_id: str, window: str, game_id: str) -> dict[str, object]:
-    """向对方申请操作一个游戏窗口，马上返回。"""
+def request_remote_control(game_id: str, window: str = "", source_id: str = "") -> dict[str, object]:
+    """向对方申请操作一个游戏窗口，马上返回。没写窗口就找这个游戏的那个。"""
     _require_web_for_remote()
+    if not game_id.strip():
+        raise ValueError("game_id 要填，从 list_runnables 的 games[] 拿")
+    source_id = _the_remote(source_id)
+    if not window.strip():
+        listed = list_remote_windows(source_id)
+        mine = [item for item in listed["windows"] if item.get("game_id") == game_id.strip()]
+        if len(mine) != 1:
+            if not listed["windows"]:
+                return {"state": "waiting", **listed, "next": "画面还没来，可能在等对方同意。过几秒原样再调一次。"}
+            why = "他电脑上没开着这个游戏，先用远程协助的工具打开，窗口出来后再申请" if not mine else "这个游戏不止一个窗口，window 写清是哪个"
+            raise ValueError(f"{why}。现在开着的：{'、'.join(str(item.get('title') or item.get('app') or '') + '（' + str(item.get('id')) + '）' for item in listed['windows'][:12])}")
+        window = str(mine[0]["id"])
     payload = {"source_id": source_id.strip(), "window": window.strip(), "game_id": game_id.strip()}
-    if not all(payload.values()):
-        raise ValueError("source_id、window、game_id 都要填，从 list_remote_windows 拿")
     selected = _web_json("POST", "/api/capture/remote/control", payload, timeout=20.0).get("selected")
     _audit("request_remote_control", **payload)
     return _control_state(selected if isinstance(selected, dict) else None)
@@ -2677,10 +2721,13 @@ def list_runnables() -> dict[str, object]:
     ]
     return {
         "version": __version__,
+        "runs_on": _runs_on(),
         **({} if _only_remote() else {"workspace": str(profile_registry.paths.workspace_dir)}),
         "note": (
             "start_run 只接受 scripts[]/tasks[] 中出现的 id；game_id 仅表示脚本绑定的游戏，不能作为 start_run 的目标。"
-            "游戏没开时用 launch_game(game_id) 启动。"
+            "runs_on 是现在开始跑会动哪台电脑，下面列的只是有哪些脚本，不代表那台电脑上装了、开着这些游戏。"
+            "要在用户自己的电脑上跑，先在那台上打开游戏，再 request_remote_control(game_id)，同意后 start_run。"
+            "这台服务器上的游戏没开时用 launch_game(game_id) 启动。"
             "带 params 的可以在 start_run 时传值，只对那一次运行有效，不用改脚本或长期设置。"
         ),
         "games": games,
@@ -2804,6 +2851,7 @@ def start_run(
         "target_id": target_id,
         "name": profile.name,
         **({"params": params} if params else {}),
+        "runs_on": _where(source),
         "state": "submitted",
         "execution_backend": backend,
         **extra,
@@ -2896,6 +2944,16 @@ def _log_id_before(backend: str, started_at: float) -> int:
 
 
 def get_run_result(run_id: str = "", wait_seconds: float = 0) -> dict[str, object]:
+    """结果里写明是哪台电脑上的，说起来才不会张冠李戴。"""
+    result = _run_result(run_id, wait_seconds)
+    report = result.get("report")
+    source = result.get("source") or (report.get("source") if isinstance(report, dict) else "") or (_get_run_meta(str(result.get("run_id") or "")) or {}).get("source")
+    if not source and not _may_read(LOCAL):  # 不给他看细节的，也不猜是哪台
+        return result
+    return {**result, "runs_on": _where(str(source or ""))}
+
+
+def _run_result(run_id: str = "", wait_seconds: float = 0) -> dict[str, object]:
     """Fetch a run outcome (default: latest run).
 
     Returns immediately when wait_seconds is 0 (recommended for non-blocking polling).
@@ -3276,6 +3334,12 @@ def assist_finish(run_id: str, assist_id: str, resolution: str, note: str = "", 
 
 def list_runs(game_id: str = "", limit: int = 10, before: float = 0, stats_days: float = 0) -> dict[str, object]:
     """Recent run reports, newest first, optionally with totals."""
+    listing = _list_runs(game_id, limit, before, stats_days)
+    runs = [{**item, "runs_on": _where(str(item.get("source") or ""))} for item in listing.get("runs") or []]
+    return {**listing, "runs": runs}
+
+
+def _list_runs(game_id: str, limit: int, before: float, stats_days: float) -> dict[str, object]:
     limit = max(1, min(50, int(limit)))
     if _preferred_backend() != "web":
         listing = run_reports.list(game_id=game_id, limit=limit, before=before)
@@ -3874,7 +3938,7 @@ async def _mcp_read_screen_text(
 @mcp.tool(
     name="launch_game",
     description=(
-        "在游戏所在的电脑上启动游戏（用游戏档案里配置的程序路径），并等窗口出来后绑定为捕获源；"
+        "在 GameSight 所在的这台服务器上启动游戏（用游戏档案里配置的程序路径），并等窗口出来后绑定为捕获源；开不了远程协助的电脑上的游戏。"
         "游戏已经开着就直接绑定。要先过启动器的游戏会改跑它的启动脚本并返回 run_id。game_id 来自 list_runnables 的 games[]。截图、找图、跑脚本前游戏没开就先调它。"
     ),
 )
@@ -3922,22 +3986,22 @@ async def _mcp_auto_bind_capture(
 
 @mcp.tool(
     name="list_remote_windows",
-    description="跑游戏脚本前，看对方电脑上开着哪些游戏窗口（只是看看、修电脑不用这个，用远程协助自己的工具）。source_id 用 list_capture_sources 里 remote: 开头的；对方可能要先点同意给看屏幕。",
+    description="跑游戏脚本前，看对方电脑上开着哪些游戏窗口（只是看看、修电脑不用这个，用远程协助自己的工具）。只连着一台时 source_id 不用写；对方可能要先点同意给看屏幕。",
 )
-async def _mcp_list_remote_windows(source_id: str) -> dict[str, object]:
+async def _mcp_list_remote_windows(source_id: str = "") -> dict[str, object]:
     return await anyio.to_thread.run_sync(lambda: list_remote_windows(source_id))
 
 
 @mcp.tool(
     name="request_remote_control",
-    description="为了跑游戏脚本，申请操作对方的一个游戏窗口，窗口要带 game_id。不是用来发起远程协助或操作普通窗口的。马上返回，对方要在自己电脑上点同意；同意后用 start_run 跑这个游戏的脚本。",
+    description="为了跑游戏脚本，申请操作对方的一个游戏窗口。一般只写 game_id，会自己找到那台电脑和那个窗口；游戏要先在他电脑上开着。不是用来发起远程协助或操作普通窗口的。马上返回，对方要在自己电脑上点同意；同意后用 start_run 跑这个游戏的脚本。",
 )
 async def _mcp_request_remote_control(
-    source_id: str,
-    window: Annotated[str, Field(description="list_remote_windows 里的窗口 id")],
-    game_id: Annotated[str, Field(description="那个窗口的 game_id")],
+    game_id: Annotated[str, Field(description="list_runnables 里 games[] 的 id")],
+    window: Annotated[str, Field(description="这个游戏开着不止一个窗口时才写，list_remote_windows 里的窗口 id")] = "",
+    source_id: Annotated[str, Field(description="连着不止一台远程电脑时才写，list_capture_sources 里 remote: 开头的")] = "",
 ) -> dict[str, object]:
-    return await anyio.to_thread.run_sync(lambda: request_remote_control(source_id, window, game_id))
+    return await anyio.to_thread.run_sync(lambda: request_remote_control(game_id, window, source_id))
 
 
 @mcp.tool(
@@ -4014,6 +4078,7 @@ async def _mcp_probe_step(
     name="start_run",
     description=(
         "启动一个脚本或任务（target_id 必须是 list_runnables 里 scripts[] / tasks[] 的 id）。"
+        "没选远程电脑时跑在 GameSight 所在的这台服务器上；要跑在正在远程协助的电脑上，先用 request_remote_control 申请到操作。"
         "立即返回 run_id，之后按 async_continuation 用 get_run_result 轮询。修脚本时只跑改过的那个脚本验证。"
         "默认 assist=true：步骤失败时脚本先停在原地求助（get_run_result 返回 state=needs_help），你处理完它接着跑；"
         "没人能盯着时传 false，失败就直接按脚本的失败策略走。"
@@ -4374,6 +4439,10 @@ async def _mcp_inspect_combat_perception(game_id: str, profile_id: str) -> CallT
 
 
 def get_stamina_status(game_id: str = "") -> dict[str, object]:
+    return {"runs_on": _HERE, **_stamina_status(game_id)}
+
+
+def _stamina_status(game_id: str) -> dict[str, object]:
     """查询指定游戏或全部游戏的实时推算体力、已选去向选项、回复倒计时及自动定时策略。"""
     clean_gid = (game_id or "").strip()
     if _capture_backend() == "web":

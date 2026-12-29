@@ -221,7 +221,9 @@ def test_from_asking_to_running_through_mcp(mcp_and_web, feed, tmp_path) -> None
     assert [(item["id"], item["game_id"]) for item in windows] == [("w1", ""), ("0x9", "demo")]
     text, _image, wrong = _ask("request_remote_control", {"source_id": SOURCE, "window": "w1", "game_id": "demo"}, ZHANG)
     assert wrong and "notepad.exe" in text and feed.count("control") == 0
-    want = {"source_id": SOURCE, "window": "0x9", "game_id": "demo"}
+    text, _image, wrong = _ask("request_remote_control", {"game_id": "other"}, ZHANG)
+    assert wrong and "没开着" in text and feed.count("control") == 0
+    want = {"game_id": "demo"}  # 电脑和窗口都由它自己找
     assert json.loads(_ask("request_remote_control", want, ZHANG)[0])["state"] == "waiting"
     assert json.loads(_ask("request_remote_control", want, ZHANG)[0])["state"] == "waiting" and feed.count("control") == 1
     feed.session = "ready"

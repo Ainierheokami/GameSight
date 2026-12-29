@@ -66,6 +66,14 @@ _OPERATE_KINDS = frozenset(
 CONFIRM_KINDS = frozenset({"foreground_window", "wait_window", "bind_capture", "check_process", "is_running"})
 
 
+def on_remote(kind: str, params: dict[str, str]) -> str:
+    """这一步在远程上当哪一步做。没指定程序的 launch_process 是「打开这个游戏」：
+    对方同意操作的就是已经开着的游戏窗口，只要确认它在，任务不用另写一份跳过启动的。"""
+    if kind == "launch_process" and not any(value.strip() for name, value in params.items() if name in ("executable", "path", "args", "cwd", "then_script")):
+        return "wait_window"
+    return kind
+
+
 class ViewOnlyError(PermissionError):
     """选着远程来源时要做会动到本机的事，或者还不能操作对方的窗口。"""
 

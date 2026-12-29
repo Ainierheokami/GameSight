@@ -76,7 +76,7 @@ def test_scroll_and_turn(runner, feed) -> None:  # noqa: F811
 
 @pytest.mark.parametrize(
     "step",
-    ["type_text(text=hi)", "launch_process(path=C:/a.exe)", "kill_process(process_name=demo.exe)", "close_window", "move_to_monitor",
+    ["type_text(text=hi)", "launch_process(path=C:/a.exe)", "launch_process(executable=C:/a.exe)", "launch_process(then_script=x)", "kill_process(process_name=demo.exe)", "close_window", "move_to_monitor",
      "attach_hud", "made_up_step"],
 )
 def test_local_actions_and_typing_stay_refused(runner, feed, step) -> None:  # noqa: F811
@@ -86,7 +86,7 @@ def test_local_actions_and_typing_stay_refused(runner, feed, step) -> None:  # n
 
 
 def test_window_steps_only_check_the_picture(runner, feed) -> None:  # noqa: F811
-    for step in ("foreground_window", "wait_window(process_name=demo.exe)", "bind_capture"):
+    for step in ("foreground_window", "wait_window(process_name=demo.exe)", "bind_capture", "launch_process()"):
         assert runner.run_single_step(step, game=GAME)
     assert feed.acts == []
     with pytest.raises(PermissionError, match="other.exe"):

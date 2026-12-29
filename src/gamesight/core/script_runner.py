@@ -3054,6 +3054,8 @@ class ScriptRunner(RecoverMixin, ScreenNavMixin, RunSupportMixin):
         if on_failure:
             params["on_failure"] = on_failure
         watching = self.watching_remote()
+        if watching:
+            kind = view_only.on_remote(kind, params)
         remote_controller = self._check_remote_step(kind, params, game or self._step_game) if watching else None
         if self._programs is not None:
             check_step_programs(self._programs, kind, params)

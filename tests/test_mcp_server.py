@@ -341,6 +341,25 @@ def test_list_runnables_reports_scripts_tasks_and_games(monkeypatch) -> None:
     assert "start_run" in result["note"]
 
 
+@pytest.mark.parametrize(
+    ("status", "said"),
+    [
+        ({"selected": None}, "这台服务器"),
+        ({"selected": {"kind": "window", "id": "window:1", "label": "演示"}}, "这台服务器"),
+        ({"selected": {"kind": "remote", "id": "remote:7", "label": "小王的电脑"}}, "小王的电脑"),
+        ({"selected": None, "remote_hidden": True}, "别人"),
+    ],
+)
+def test_says_which_computer_it_would_run_on(monkeypatch, status, said) -> None:
+    _registry(monkeypatch)
+    monkeypatch.setattr(mcp_server, "_capture_backend", lambda: "web")
+    monkeypatch.setattr(mcp_server, "_web_json", lambda *_a, **_k: status)
+    assert said in mcp_server.list_runnables()["runs_on"]
+
+    monkeypatch.setattr(mcp_server, "_web_json", lambda *_a, **_k: (_ for _ in ()).throw(RuntimeError("没开")))
+    assert "看不出来" in mcp_server.list_runnables()["runs_on"]
+
+
 def test_start_run_rejects_unknown_disabled_or_busy(monkeypatch) -> None:
     disabled = ScriptProfile("off-script", "demo", "停用脚本", "", False, ())
     task = TaskProfile("demo-task", "demo", "示例任务", "", True, ())
@@ -515,7 +534,7 @@ def test_start_run_returns_async_continuation_and_keeps_legacy_fields(monkeypatc
     continuation = result["async_continuation"]
 
     assert {"started", "run_id", "kind", "target_id", "name", "step_count"} <= set(result)
-    assert result["state"] == "submitted"
+    assert result["state"] == "submitted" and "这台服务器" in result["runs_on"]
     assert continuation["state"] == "submitted"
     assert continuation["terminal"] is False
     assert continuation["poll_tool"] == "get_run_result"
@@ -1034,3 +1053,13 @@ def test_launch_game_runs_the_launch_script_when_the_game_has_one(monkeypatch) -
     result = mcp_server.launch_game("g")
 
     assert result["run_id"] == "r1" and result["target_id"] == "open_g" and result["capture_bound"] is False
+
+
+def test_records_say_which_computer_they_are_from(monkeypatch) -> None:
+    monkeypatch.setattr(mcp_server, "_list_runs", lambda *_a: {"runs": [{"run_id": "a", "source": ""}, {"run_id": "b", "source": "remote:7"}]})
+    here, there = mcp_server.list_runs()["runs"]
+    assert "这台服务器" in here["runs_on"] and "remote:7" in there["runs_on"]
+    monkeypatch.setattr(mcp_server, "_stamina_status", lambda _game: {"games": []})
+    assert "这台服务器" in mcp_server.get_stamina_status()["runs_on"]
+    monkeypatch.setattr(mcp_server, "_run_result", lambda *_a: {"run_id": "a", "report": {"source": "remote:7"}})
+    assert "remote:7" in mcp_server.get_run_result()["runs_on"]
