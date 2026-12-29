@@ -43,6 +43,8 @@ from gamesight.core.script_runner import (
 from gamesight.profiles import ScriptProfile
 from gamesight.storage import app_paths, read_json, safe_id, write_json
 from gamesight.platform_windows import enable_per_monitor_dpi_awareness
+from gamesight.core import view_only
+from gamesight.web.agent_access import MESSAGE as AGENT_REFUSED
 from gamesight.web.app import capture_manager, log_service, profile_registry, script_runner
 
 _calls = mcp_follow.CallTracker()
@@ -1310,6 +1312,8 @@ def _crop_frame_to_asset(
 ) -> dict[str, object]:
     """在指定全分辨率帧上执行裁剪、对齐诊断、资产登记与双图可视化生成。"""
 
+    if _remote_selected():
+        raise RuntimeError("远程画面只在内存里看，不存成文件，不能从上面裁模板。")
     if width <= 0 or height <= 0 or x < 0 or y < 0:
         raise ValueError("Crop coordinates and dimensions must be positive")
     game = _game_for_id(game_id)
@@ -1568,18 +1572,21 @@ def _capture_backend() -> str:
 
 
 def list_capture_sources() -> dict[str, object]:
-    """List the visible windows of configured games."""
+    """List the visible windows of configured games and the computers seen through remote assist."""
 
     if _capture_backend() == "web":
         sources = _web_json("GET", "/api/capture/sources").get("sources") or []
     else:
-        sources = [source.json() for source in capture_manager.sources()]
+        found = capture_manager.all_sources() if capture_manager.agent_may_watch() else capture_manager.sources()
+        sources = [source.json() for source in found]
     return {"sources": [source for source in sources if isinstance(source, dict) and _is_game_source(source)]}
 
 
 def _is_game_source(source: dict[str, object]) -> bool:
-    """只给 agent 看已添加的游戏，用户的其他窗口连标题也不给。"""
+    """只给 agent 看已添加的游戏，用户的其他窗口连标题也不给。远程画面是用户自己启用的，可以看。"""
 
+    if source.get("kind") == view_only.REMOTE_KIND:
+        return True
     if source.get("kind", "window") != "window":
         return False
     return _programs().window_owner(str(source.get("process_name") or ""), str(source.get("label") or "")) is not None
@@ -1596,7 +1603,7 @@ def get_capture_status() -> dict[str, object]:
         result = dict(_web_json("GET", "/api/capture/status"))
     else:
         result = {
-            "selected": capture_manager.selected.json() if capture_manager.selected else None,
+            "selected": capture_manager.selected_json(),
             "fps": capture_manager.fps,
             "gpu_accelerated": True,
         }
@@ -1609,14 +1616,55 @@ def get_capture_status() -> dict[str, object]:
     return result
 
 
+def _require_agent_access() -> None:
+    """WebUI 没开、画面在本进程里时由这里判断；开着时由 WebUI 判断。"""
+
+    if _capture_backend() != "web" and view_only.is_remote(capture_manager.selected) and not capture_manager.agent_may_watch():
+        raise PermissionError(AGENT_REFUSED)
+
+
+def _remote_selected() -> bool:
+    if _capture_backend() != "web":
+        return view_only.active()
+    status = _web_json("GET", "/api/capture/status")
+    if status.get("remote_hidden"):
+        return True
+    selected = status.get("selected")
+    return isinstance(selected, dict) and selected.get("kind") == view_only.REMOTE_KIND
+
+
+def _bind_remote(source_id: str) -> dict[str, object]:
+    """选远程来源：向对方要一次画面，画面可能要等对方同意才来。"""
+
+    if not source_id.startswith("remote:"):
+        raise ValueError("source_id 只用来选远程来源（remote: 开头）；本机游戏用 game_id 绑定。")
+    if _capture_backend() == "web":
+        result = dict(_web_json("POST", f"/api/capture/source/{quote(source_id, safe=':')}", {}))
+    else:
+        if not capture_manager.agent_may_watch():
+            raise PermissionError(AGENT_REFUSED)
+        if script_runner.get_status().is_running:
+            raise RuntimeError("有脚本在跑，等它结束或先停止，再换远程画面来源。")
+        try:
+            capture_manager.select(source_id)
+        except KeyError:
+            raise ValueError(f"没有这个远程来源：{source_id}，先用 list_capture_sources 看看") from None
+        result = {"selected": capture_manager.selected_json()}
+    note = f"{view_only.MESSAGE}：能截图、找图、认字，不能点击、按键、启停游戏。status 写着现在的状态，要等对方同意的话用 get_capture_status 再看。"
+    return {**result, "capture_bound": True, "view_only": True, "note": note}
+
+
 def auto_bind_capture(
     game_id: str = "",
     process_name: str = "",
     window_title: str = "",
     wait_seconds: float = 8.0,
+    source_id: str = "",
 ) -> dict[str, object]:
     """Find a launched application window and select it as the capture source."""
 
+    if source_id.strip():
+        return _bind_remote(source_id.strip())
     payload = {
         "game_id": game_id.strip(),
         "process_name": process_name.strip(),
@@ -1630,6 +1678,8 @@ def auto_bind_capture(
             payload,
             timeout=float(payload["wait_seconds"]) + _AUTO_BIND_EXTRA_SECONDS,
         )
+    if view_only.active() and script_runner.get_status().is_running:
+        raise RuntimeError("有脚本在跑，等它结束或先停止，再换远程画面来源。")
     game = _game_for_id(payload["game_id"]) if payload["game_id"] else None
     if payload["process_name"]:
         _programs().require_process(str(payload["process_name"]))
@@ -1655,7 +1705,10 @@ _SNAPSHOT_MAX_SIDE = 1600
 def _current_frame():
     """Full-resolution BGR frame of the selected capture source (same pixels find_template sees)."""
 
+    _require_agent_access()
     status = get_capture_status()
+    if status.get("remote_hidden"):
+        raise PermissionError(AGENT_REFUSED)
     if not status.get("selected"):
         raise RuntimeError(
             "还没绑定游戏窗口：游戏开着就 auto_bind_capture(game_id=...)，没开就 launch_game(game_id=...) 启动并绑定。"
@@ -1668,6 +1721,11 @@ def _current_frame():
         try:
             raw = _web_bytes("/api/capture/frame", timeout=8.0)
         except RuntimeError as error:
+            if status["selected"].get("kind") == view_only.REMOTE_KIND:
+                raise RuntimeError(
+                    f"看不到远程画面：{status['selected'].get('status') or '还没有画面'}。"
+                    "停了的话要重新选这个来源才会再向对方要画面。"
+                ) from error
             if "(503)" in str(error) or "(504)" in str(error) or "(422)" in str(error):
                 raise RuntimeError(
                     "截不到绑定的游戏窗口：游戏可能没开、最小化了或窗口已经换了。"
@@ -1780,6 +1838,8 @@ def launch_game(game_id: str, wait_seconds: float = _LAUNCH_BIND_WAIT_SECONDS) -
         raise ValueError(f"Unknown game id: {game_id}; games: {known}")
     wait = max(0.0, min(float(wait_seconds), _MAX_WAIT_SECONDS))
     if _running_window(game.process_name) is not None:
+        if _remote_selected():  # 不悄悄把用户正在看的远程画面换掉
+            raise view_only.ViewOnlyError("启动游戏")
         bound = auto_bind_capture(game.id, game.process_name, "", min(wait, 10.0))
         return {"game_id": game.id, "already_running": True, "launched": False, **bound}
     launch_script = getattr(game, "launch_script", "")
@@ -1865,6 +1925,9 @@ def capture_snapshot(
     import cv2
 
     status, frame = _current_frame()
+    if status["selected"].get("kind") == view_only.REMOTE_KIND:  # 别人的屏幕只在内存里看，不存文件
+        view_bytes, info = _view_image(frame, x=x, y=y, width=width, height=height, grid=grid)
+        return {"selected": status["selected"], **info, "view_jpeg": view_bytes}
     success, encoded_png = cv2.imencode(".png", frame)
     if not success:
         raise RuntimeError("Unable to encode the selected source frame")
@@ -2083,6 +2146,9 @@ def pick_ui_object(
             known = sorted(objects_map.keys())
             raise ValueError(f"Unknown object_id: {object_id}; 可选编号: {known}")
         frame = sess["frame"]
+        if clean_action != "inspect" and (sess.get("selected") or {}).get("kind") == view_only.REMOTE_KIND:
+            # 画面来源后来换回本机也不行：这些位置是别人屏幕上的
+            raise view_only.ViewOnlyError("这个编号是在远程画面上认出来的")
     elif int(x) >= 0 and int(y) >= 0:
         _status, frame = _current_frame()
         target_obj = select_object_at_point(frame, int(x), int(y))
@@ -2461,6 +2527,8 @@ def start_run(
     poll_tool/poll_args and retry_after to poll get_run_result (long-poll via
     wait_seconds); do not tight-loop.
     """
+
+    _require_agent_access()
     profile_registry.ensure_defaults()
     target_id = target_id.strip()
     script = next((item for item in profile_registry.scripts() if item.id == target_id), None)
@@ -2881,6 +2949,7 @@ def _assist_view(assist_id: str) -> bytes:
         if _preferred_backend() == "web":
             raw = _web_bytes(f"/api/execution/assist/{quote(assist_id, safe='')}/screenshot?marked=1")
         else:
+            _require_agent_access()
             raw = script_runner.assist_screenshot(assist_id, marked=True)
         frame = cv2.imdecode(np.frombuffer(raw, dtype=np.uint8), cv2.IMREAD_COLOR) if raw else None
         return _view_image(frame, grid=False, max_side=ASSIST_MAX_SIDE)[0] if frame is not None else b""
@@ -2918,6 +2987,8 @@ def assist_act(
     mark: int = 0,
 ) -> dict[str, object]:
     """Perform one bounded input action while that run is waiting for help."""
+
+    _require_agent_access()
     if not run_id.strip() or not assist_id.strip():
         raise ValueError("run_id 和 assist_id 都要填，从 get_run_result 的 run_id 和 assist.id 拿")
     params: dict[str, Any] = {"x": x, "y": y, "text": text, "key": key, "dx": dx, "dy": dy, "seconds": seconds, "mark": mark}
@@ -2938,6 +3009,8 @@ def assist_act(
 
 def assist_finish(run_id: str, assist_id: str, resolution: str, note: str = "", choice: int = 0) -> dict[str, object]:
     """Tell a waiting run how to go on."""
+
+    _require_agent_access()
     if not run_id.strip() or not assist_id.strip():
         raise ValueError("run_id 和 assist_id 都要填，从 get_run_result 的 run_id 和 assist.id 拿")
     _audit("assist_finish", run_id=run_id, assist_id=assist_id, resolution=resolution, note=note, choice=choice)
@@ -3562,7 +3635,7 @@ async def _mcp_close_game(game_id: str) -> dict[str, object]:
     return await anyio.to_thread.run_sync(lambda: close_game(game_id))
 
 
-@mcp.tool(name="list_capture_sources", description="列出已添加游戏的可见窗口（捕获源）。一般不用，auto_bind_capture 会按游戏自动找窗口。")
+@mcp.tool(name="list_capture_sources", description="列出已添加游戏的可见窗口（捕获源），用户允许 agent 看远程画面时还有别人电脑的画面（kind=remote，view_only=true：只能看，不能操作）。本机游戏一般不用查，auto_bind_capture 会按游戏自动找窗口。")
 async def _mcp_list_capture_sources() -> dict[str, object]:
     return await anyio.to_thread.run_sync(list_capture_sources)
 
@@ -3574,16 +3647,18 @@ async def _mcp_get_capture_status() -> dict[str, object]:
 
 @mcp.tool(
     name="auto_bind_capture",
-    description="按游戏（game_id）或进程名 / 窗口标题等待并绑定游戏窗口为捕获源，只能绑已添加的游戏。截图、找图前必须先绑上。",
+    description="按游戏（game_id）或进程名 / 窗口标题等待并绑定游戏窗口为捕获源，只能绑已添加的游戏。截图、找图前必须先绑上。"
+    "看远程画面时只传 source_id（list_capture_sources 里 remote: 开头的），对方可能会看到弹窗；远程画面只能看，不能操作，停了要重新绑。",
 )
 async def _mcp_auto_bind_capture(
     game_id: str = "",
     process_name: str = "",
     window_title: str = "",
     wait_seconds: float = 8.0,
+    source_id: str = "",
 ) -> dict[str, object]:
     return await anyio.to_thread.run_sync(
-        lambda: auto_bind_capture(game_id, process_name, window_title, wait_seconds)
+        lambda: auto_bind_capture(game_id, process_name, window_title, wait_seconds, source_id)
     )
 
 

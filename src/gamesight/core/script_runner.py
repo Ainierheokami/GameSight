@@ -15,6 +15,7 @@ from typing import Any
 if sys.platform == "win32":
     from ctypes import wintypes
 
+from gamesight.core import view_only
 from gamesight.core.recover_run import RecoverGame, RecoverMixin
 from gamesight.core.run_params import declared_params, fill_params, launch_phase, resolve_params, task_script_ids
 from gamesight.core.logging_service import log_service
@@ -241,6 +242,8 @@ def _capture_error_snapshot(capture_manager: Any | None = None) -> str | None:
     """发生异常时抓取当前画面的轻量 Base64 现场截图（供 WebUI 报错弹窗与日志详情直接预览）。"""
     try:
         frame = None
+        if view_only.is_remote(getattr(capture_manager, "selected", None)):
+            return None  # 错误截图会随运行结果存盘，别人的屏幕不存
         if capture_manager:
             try:
                 frame = capture_manager.latest_frame()
@@ -646,6 +649,7 @@ def launch_executable(
     activate: bool = True,
 ) -> int | None:
     """``activate=False``：请程序打开窗口时不要抢焦点（安静模式）。"""
+    view_only.require_local("启动程序")
     exe_p = Path(executable).resolve()
     if not exe_p.is_file():
         raise FileNotFoundError(f"可执行文件不存在: {executable}")
@@ -697,6 +701,8 @@ def terminate_process_by_name(
     tree: bool = True,
 ) -> bool:
     """Safely terminate processes matching ``process_name`` (exact name match, never self-kill)."""
+
+    view_only.require_local("关闭程序")
 
     clean = (process_name or "").strip()
     if not clean:
@@ -776,6 +782,7 @@ def _wait_until_activated(hwnd: int, timeout: float = 1.5) -> None:
 
 def _bring_to_foreground(hwnd: int) -> bool:
     """强制将目标窗口拉至屏幕最前台并激活焦点，突破 Windows 前台锁定与窗口遮挡。"""
+    view_only.require_local("切换本机窗口")
     if sys.platform != "win32" or not hwnd:
         return False
     user32 = ctypes.windll.user32
@@ -917,6 +924,8 @@ class ScriptRunner(RecoverMixin, ScreenNavMixin, RunSupportMixin):
         # 正在执行的步骤用哪个停止信号；等用户停手时靠它马上停下
         self._step_stop: Event | None = None
         self._quiet_wait_limit: float | None = None
+        # 这次运行是看着远程画面开始的：中途来源没了也不能转去操作本机
+        self._watch_only_run = False
 
         self._init_run_support()
         self._init_recover()
@@ -943,6 +952,15 @@ class ScriptRunner(RecoverMixin, ScreenNavMixin, RunSupportMixin):
             self._current_status.assist = self._assist_desk.snapshot()
             return self._current_status
 
+    # ---- 远程画面只能看 ----
+
+    def watching_remote(self) -> bool:
+        return self._watch_only_run or view_only.active()
+
+    def _require_operable(self, what: str = "") -> None:
+        if self.watching_remote():
+            raise view_only.ViewOnlyError(what)
+
     # ---- 安静模式 ----
 
     @property
@@ -952,6 +970,8 @@ class ScriptRunner(RecoverMixin, ScreenNavMixin, RunSupportMixin):
 
     def quiet_problem(self, quiet: bool | None = None, *, wake: bool = False) -> str:
         """安静模式下没有虚拟屏可用时的说明；能启动就返回空。启动前先问，好马上告诉调用方。"""
+        if self.watching_remote():
+            return ""  # 只看远程画面，用不着本机的虚拟屏
         return self._quiet_mode.problem(quiet, wake=wake) if self._quiet_mode is not None else ""
 
     def quiet_waited_seconds(self) -> float:
@@ -987,6 +1007,7 @@ class ScriptRunner(RecoverMixin, ScreenNavMixin, RunSupportMixin):
         ``session.waited`` 大于 0 说明进来前等过，之前认出的位置可能已经变了。
         安静模式关着时什么也不做。
         """
+        self._require_operable(reason)
         if not self.quiet_active:
             yield InputSession(kind)
             return
@@ -1023,6 +1044,7 @@ class ScriptRunner(RecoverMixin, ScreenNavMixin, RunSupportMixin):
         from gamesight.core.quiet_run import NO_DISPLAY, on_game_monitor
         from gamesight.vdd import parsec_vdd_manager
 
+        self._require_operable("准备本机窗口")
         _ensure_input_access(hwnd)
         game = self._step_game
         if self._programs is not None:
@@ -1134,6 +1156,7 @@ class ScriptRunner(RecoverMixin, ScreenNavMixin, RunSupportMixin):
 
     def launch_quietly(self, game: Any | None, *, outside_run: bool = False) -> bool:
         """启动程序前调用。安静模式下先备好虚拟屏并看着新窗口，返回 True；没有虚拟屏时抛错，不启动。"""
+        self._require_operable("启动游戏")
         if not self.quiet_active:
             return False
         self._quiet_mode.before_launch(game)
@@ -1164,6 +1187,9 @@ class ScriptRunner(RecoverMixin, ScreenNavMixin, RunSupportMixin):
     def _begin_quiet(self, quiet: bool | None) -> str:
         """开始一次运行；返回不能启动的原因。"""
         if self._quiet_mode is None:
+            return ""
+        if self.watching_remote():
+            self._quiet_mode.begin(False)  # 不挪本机窗口，也不等用户停手
             return ""
         problem = self._quiet_mode.problem(quiet, wake=True)
         if not problem:
@@ -1212,6 +1238,7 @@ class ScriptRunner(RecoverMixin, ScreenNavMixin, RunSupportMixin):
         ensure_vdd: bool = False,
     ) -> dict[str, object] | None:
         """确保目标窗口位于非串流副屏（若已有独立副屏直接移过去；必要时可自动挂载 Parsec 虚拟屏）。"""
+        self._require_operable("移动本机窗口")
         if not hwnd or sys.platform != "win32":
             return None
         if _is_window_hung(hwnd):
@@ -1356,7 +1383,11 @@ class ScriptRunner(RecoverMixin, ScreenNavMixin, RunSupportMixin):
 
     def escape_focus(self) -> dict[str, object]:
         """紧急逃脱：解除 ClipCursor 锁鼠并把焦点与鼠标归位到主屏工作窗口。"""
-        from gamesight.windowing import escape_to_primary_monitor
+        from gamesight.windowing import escape_to_primary_monitor, release_cursor_clip
+
+        if self.watching_remote():
+            # 只解除锁鼠，不切窗口、不挪鼠标
+            return {"ok": True, "cursor_unlocked": release_cursor_clip(), "focus_restored": False, "reason": view_only.MESSAGE}
 
         if self.quiet_active and self._quiet_mode.desktop.foreground() and not self._quiet_mode.owns_foreground():
             # 焦点本来就在用户手里，只解锁鼠标，不动他的窗口和光标
@@ -1390,7 +1421,7 @@ class ScriptRunner(RecoverMixin, ScreenNavMixin, RunSupportMixin):
 
     def _remember_work_window(self, game: Any | None) -> bool:
         """记下开始前用户所在的窗口；游戏用虚拟屏时返回 True，表示结束后要还焦点。"""
-        if sys.platform != "win32" or self.quiet_active or not self._should_use_virtual_display(game):
+        if sys.platform != "win32" or self.watching_remote() or self.quiet_active or not self._should_use_virtual_display(game):
             return False  # 安静模式每次发完键鼠就还，不用等到跑完
         self._capture_work_focus(game)
         return True
@@ -1597,6 +1628,7 @@ class ScriptRunner(RecoverMixin, ScreenNavMixin, RunSupportMixin):
         """结束游戏和它的启动器，解绑画面，收回虚拟屏。by="runner" 是自己关掉重开，其他的关了就不再自动打开。"""
         from gamesight.vdd import parsec_vdd_manager
 
+        self._require_operable("关闭游戏")
         if by != "runner":
             self._note_closed(game, by)
         process = game_process_name(game)
@@ -1657,6 +1689,13 @@ class ScriptRunner(RecoverMixin, ScreenNavMixin, RunSupportMixin):
         if self._capture_manager:
             deadline = time.monotonic() + _FRAME_WAIT_SECONDS
             while (located := self._selected_frame()) is None:
+                source = getattr(self._capture_manager, "selected", None)
+                if view_only.is_remote(source) or self._watch_only_run:
+                    # 停了就马上报原因；不去找本机的游戏窗口，也不重新要画面
+                    if self._stop_event.is_set() or time.monotonic() >= deadline or self._remote_stopped():
+                        raise RuntimeError(self._remote_problem())
+                    time.sleep(0.2)
+                    continue
                 if self._stop_event.is_set() or time.monotonic() >= deadline:
                     name = game_process_name(self._step_game)
                     if name and not _process_is_running(name):
@@ -1668,6 +1707,18 @@ class ScriptRunner(RecoverMixin, ScreenNavMixin, RunSupportMixin):
 
         frame = capture_screen()
         return frame, None, (0, 0)
+
+    def _remote_state(self) -> dict[str, Any]:
+        described = getattr(self._capture_manager, "selected_json", None)
+        return (described() if callable(described) else None) or {}
+
+    def _remote_stopped(self) -> bool:
+        return not view_only.is_remote(getattr(self._capture_manager, "selected", None)) or bool(self._remote_state().get("stopped"))
+
+    def _remote_problem(self) -> str:
+        if not view_only.is_remote(getattr(self._capture_manager, "selected", None)):
+            return "运行途中画面来源不再是远程画面，停下了。"
+        return f"看不到远程画面：{self._remote_state().get('status') or '还没有画面'}"
 
     def _rebind_game_window(self) -> None:
         """还没绑定画面，或绑定的窗口已经关掉时，改绑游戏现在的窗口。"""
@@ -1712,7 +1763,7 @@ class ScriptRunner(RecoverMixin, ScreenNavMixin, RunSupportMixin):
         """游戏档案设了「锁定窗口大小」时，把窗口客户区调回那个尺寸。"""
         from gamesight.windowing import hold_game_window
 
-        if _is_window_hung(hwnd):
+        if self.watching_remote() or _is_window_hung(hwnd):
             return
         result = hold_game_window(game, hwnd)
         if not result or (not result.get("changed") and result.get("ok")):
@@ -2921,13 +2972,16 @@ class ScriptRunner(RecoverMixin, ScreenNavMixin, RunSupportMixin):
         params = fill_params(params, self._run_params)
         if on_failure:
             params["on_failure"] = on_failure
+        watching = self.watching_remote()
+        if watching:
+            view_only.check_step(kind, params)
         if self._programs is not None:
             check_step_programs(self._programs, kind, params)
         if game is not None:
             self._step_game = game
-        controller = self._get_controller()
+        controller = None if watching else self._get_controller()
 
-        if kind in _INPUT_STEP_KINDS and game and sys.platform == "win32" and not self.quiet_active:
+        if not watching and kind in _INPUT_STEP_KINDS and game and sys.platform == "win32" and not self.quiet_active:
             process_name = getattr(game, "process_name", "")
             game_title = getattr(game, "name", "")
             input_hwnd = _find_window_by_process(process_name, game_title)
@@ -3958,10 +4012,12 @@ class ScriptRunner(RecoverMixin, ScreenNavMixin, RunSupportMixin):
         work_hwnd: int | None = None
         work_pos: tuple[int, int] | None = None
         own_quiet = self._quiet_mode is not None and not self._current_status.is_running
+        watching = view_only.active()
+        pinned, self._watch_only_run = self._watch_only_run, self._watch_only_run or watching
         if own_quiet:
-            self._quiet_mode.begin(quiet)
+            self._quiet_mode.begin(False if watching else quiet)
             self._quiet_wait_limit = _SINGLE_STEP_WAIT_SECONDS
-        use_snap_back = use_snap_back and not self.quiet_active
+        use_snap_back = use_snap_back and not self.quiet_active and not watching
         if use_snap_back and kind in _INPUT_STEP_KINDS:
             work_hwnd, work_pos = self._capture_work_focus(resolved_game)
         try:
@@ -3978,6 +4034,7 @@ class ScriptRunner(RecoverMixin, ScreenNavMixin, RunSupportMixin):
             log_service.error("SCRIPT", f"单步运行失败: {err_text}", detail)
             raise e
         finally:
+            self._watch_only_run = pinned
             if own_quiet:
                 self._quiet_wait_limit = None
                 self._end_quiet()
@@ -4057,7 +4114,7 @@ class ScriptRunner(RecoverMixin, ScreenNavMixin, RunSupportMixin):
         work_pos: tuple[int, int] | None = None
         return_focus = False
         quiet_problem = self._begin_quiet(self._quiet_choice()) if parent_task is None else ""
-        use_snap_back = use_snap_back and not self.quiet_active
+        use_snap_back = use_snap_back and not self.quiet_active and not self.watching_remote()
         if parent_task is None:
             evt.clear()
             self._pause_event.set()
@@ -4326,7 +4383,7 @@ class ScriptRunner(RecoverMixin, ScreenNavMixin, RunSupportMixin):
         self._pause_event.set()
         use_snap_back = self._snap_back if snap_back is None else bool(snap_back)
         quiet_problem = self._begin_quiet(self._quiet_choice())
-        use_snap_back = use_snap_back and not self.quiet_active
+        use_snap_back = use_snap_back and not self.quiet_active and not self.watching_remote()
         items = list(task.scripts)
         ids = [str(item.get("script_id")) if isinstance(item, dict) else str(item) for item in items]
         start = ids.index(from_script) if from_script in ids else 0

@@ -124,7 +124,7 @@ class ScreenNavMixin:
 
     def _clear_popup(self, game: Any | None, stop_event: Event, depth: int, max_depth: int) -> bool:
         """要找的东西没出现时，看看是不是被弹窗挡住了；关掉了弹窗返回 True。"""
-        if self._handling_screen or not (rules := self._screen_rules(game)):
+        if self._handling_screen or self.watching_remote() or not (rules := self._screen_rules(game)):
             return False
         rule, _seen = self._recognize_screen(rules, game)
         if rule is None:

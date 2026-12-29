@@ -13,7 +13,9 @@ const generateCopyName = (baseName: string): string => {
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import type { FormEvent } from "react";
 import "./App.css";
-import LiveView from "./LiveView";
+import LiveView, { LiveFrame } from "./LiveView";
+import { RemoteBar, RemoteSettingsCard, RemoteSourceList } from "./RemoteSource";
+import { isRemote, useRemoteStatus } from "./remoteStatus";
 import AssistCard, { type AssistStatus } from "./AssistCard";
 import Overview from "./Overview";
 import { GameHidden, QuietBlocked, QuietSettingsCard, QuietWaiting } from "./Quiet";
@@ -192,6 +194,12 @@ export type Source = {
   process_name?: string;
   hwnd?: number;
   bounds: { width: number; height: number };
+  /** remote：远程协助里对方电脑的画面，只能看 */
+  kind?: string;
+  status?: string;
+  live?: boolean;
+  stopped?: boolean;
+  view?: { mode: "screen" | "window"; screen?: string; window?: string };
 };
 type Osd = {
   process_name: string;
@@ -2483,6 +2491,7 @@ export default function App() {
   const [pipelineScriptToAdd, setPipelineScriptToAdd] = useState<string>("");
   const [sources, setSources] = useState<Source[]>([]);
   const [selected, setSelected] = useState<Source | null>(null);
+  useRemoteStatus(selected, setSelected);
   const [hudTarget, setHudTarget] = useState<number | null>(null);
   const [captureFps, setCaptureFps] = useState(30);
   const [note, setNote] = useState("正在连接本地服务。");
@@ -4299,6 +4308,7 @@ export default function App() {
 
         {view === "预览" && (
           <LiveView
+            onSelected={setSelected}
             processes={gameProcesses}
             selected={selected}
             execStatus={execStatus}
@@ -7824,6 +7834,7 @@ export default function App() {
                   </small>
                 </button>
               ))}
+              <RemoteSourceList selected={selected} reloadKey={refreshCount} onSelected={setSelected} />
             </section>
             <section className="preview large">
               <div className="panel-title">
@@ -7836,14 +7847,14 @@ export default function App() {
                   >
                     刷新帧
                   </button>
-                  <button onClick={() => void attachHud()} disabled={!selected}>
+                  <button onClick={() => void attachHud()} disabled={!selected || isRemote(selected)}>
                     附着 HUD
                   </button>
                   <button
                     type="button"
                     className="secondary"
                     onClick={() => void moveSelectedToVirtualDisplay()}
-                    disabled={!selected}
+                    disabled={!selected || isRemote(selected)}
                     title="把选中的窗口移到独立虚拟屏（避开主屏与 Sunshine 串流屏），关闭后自动回收虚拟屏"
                   >
                     🖥️ 移至独立虚拟屏
@@ -7864,7 +7875,10 @@ export default function App() {
                   </button>
                 </div>
               </div>
-              {selected ? (
+              {selected && isRemote(selected) && <RemoteBar key={selected.id} selected={selected} onSelected={setSelected} />}
+              {selected && isRemote(selected) ? (
+                !selected.stopped && <LiveFrame key={selected.id} src="/api/capture/preview" intervalMs={400} width={1280} label="远程画面" />
+              ) : selected ? (
                 <img
                   src={preview || `/api/capture/preview?t=${Date.now()}`}
                   alt="捕获画面"
@@ -7887,6 +7901,7 @@ export default function App() {
                 setExecStatus((old) => ({ ...old, quiet: { ...(old.quiet ?? { waiting: false }), enabled: settings.enabled } }))
               }
             />
+            <RemoteSettingsCard onSaved={() => void refresh()} />
             <section className="tool-card system-update-card">
               <div className="asset-library-heading">
                 <div>

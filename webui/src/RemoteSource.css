@@ -1,0 +1,67 @@
+.remote-tag {
+  display: inline-block;
+  margin-right: 6px;
+  padding: 1px 6px;
+  border-radius: 4px;
+  background: #e3edfb;
+  color: #1f4f8f;
+  font-size: 11px;
+  font-weight: 600;
+}
+.remote-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  margin: 0 0 10px;
+  font-size: 13px;
+}
+.remote-bar p {
+  flex: 1 1 100%;
+  margin: 0;
+}
+.remote-bar select {
+  flex: 0 1 280px;
+  min-width: 0;
+}
+.remote-hint {
+  color: #667386;
+  font-size: 12px;
+}
+.remote-problem,
+.tool-card p.remote-problem {
+  color: #b3261e;
+  font-size: 13px;
+}
+.tool-card p.remote-ok {
+  color: #1c6b43;
+}
+.remote-card label small {
+  color: #667386;
+  font: inherit;
+  line-height: 1.5;
+}
+.tool-card .remote-check {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  color: var(--ink);
+  font-size: 13px;
+}
+.remote-check small {
+  display: block;
+}
+.remote-check input {
+  width: auto;
+  margin: 0;
+}
+.remote-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.preview.large canvas {
+  display: block;
+  max-width: 100%;
+  height: auto;
+}

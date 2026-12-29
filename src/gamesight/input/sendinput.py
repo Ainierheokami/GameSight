@@ -7,6 +7,8 @@ import sys
 import time
 from ctypes import wintypes
 
+from gamesight.core import view_only
+
 
 class _MouseInput(ctypes.Structure):
     _fields_ = [("dx", wintypes.LONG), ("dy", wintypes.LONG), ("mouseData", wintypes.DWORD), ("dwFlags", wintypes.DWORD), ("time", wintypes.DWORD), ("dwExtraInfo", ctypes.c_size_t)]
@@ -29,7 +31,10 @@ _BUTTONS = {"left": (0x0002, 0x0004), "right": (0x0008, 0x0010), "middle": (0x00
 
 
 class SendInputController:
-    """Standard Windows input sender; does not install a driver or emulate hardware."""
+    """Standard Windows input sender; does not install a driver or emulate hardware.
+
+    选着远程来源时一律不发；松开除外，已经按下的必须能松开。
+    """
 
     def __init__(self) -> None:
         if sys.platform != "win32":
@@ -41,6 +46,7 @@ class SendInputController:
             raise OSError("SendInput failed; check desktop focus and privilege level")
 
     def key_down(self, scan_code: int) -> None:
+        view_only.require_local("按键")
         self._send_scan_code(scan_code, key_up=False)
 
     def key_up(self, scan_code: int) -> None:
@@ -54,11 +60,13 @@ class SendInputController:
 
     def type_text(self, text: str) -> None:
         for index in range(0, len(text.encode("utf-16-le")), 2):
+            view_only.require_local("输入文字")
             unit = int.from_bytes(text.encode("utf-16-le")[index:index + 2], "little")
             self._send_one(_Input(_INPUT_KEYBOARD, _InputUnion(ki=_KeyInput(0, unit, _KEY_UNICODE, 0, OWN_INPUT_TAG))))
             self._send_one(_Input(_INPUT_KEYBOARD, _InputUnion(ki=_KeyInput(0, unit, _KEY_UNICODE | _KEY_UP, 0, OWN_INPUT_TAG))))
 
     def move_to(self, x: int, y: int) -> None:
+        view_only.require_local("移动鼠标")
         user32 = ctypes.windll.user32
         left = user32.GetSystemMetrics(_SM_XVIRTUALSCREEN)
         top = user32.GetSystemMetrics(_SM_YVIRTUALSCREEN)
@@ -93,15 +101,20 @@ class SendInputController:
             step_dy = next_dy - sent_dy
             sent_dx = next_dx
             sent_dy = next_dy
+            view_only.require_local("移动鼠标")
             if step_dx != 0 or step_dy != 0:
                 self._send_one(_Input(_INPUT_MOUSE, _InputUnion(mi=_MouseInput(step_dx, step_dy, 0, _MOUSE_MOVE, 0, OWN_INPUT_TAG))))
             if idx < segments and delay > 0:
                 time.sleep(delay)
 
-    def mouse_down(self, button: str) -> None: self._button(button, 0)
+    def mouse_down(self, button: str) -> None:
+        view_only.require_local("按下鼠标")
+        self._button(button, 0)
+
     def mouse_up(self, button: str) -> None: self._button(button, 1)
 
     def scroll(self, dx: int, dy: int) -> None:
+        view_only.require_local("滚轮")
         if dy:
             self._send_one(_Input(_INPUT_MOUSE, _InputUnion(mi=_MouseInput(0, 0, (dy * 120) & 0xFFFFFFFF, _MOUSE_WHEEL, 0, OWN_INPUT_TAG))))
         if dx:

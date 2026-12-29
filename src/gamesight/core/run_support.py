@@ -20,6 +20,7 @@ from gamesight.core.assist import (
     AssistRequest,
     AssistSession,
 )
+from gamesight.core import view_only
 from gamesight.core.logging_service import log_service
 from gamesight.core.run_reports import RunOptions, RunRecorder, new_run_id, run_reports
 
@@ -157,6 +158,7 @@ class RunSupportMixin:
                 trigger=options.trigger,
             )
             self._active_run = _ActiveRun(options, recorder, threading.get_ident())
+            self._watch_only_run = view_only.active()
             crash = ""
             try:
                 return body()
@@ -167,6 +169,7 @@ class RunSupportMixin:
             finally:
                 recorder.finish(*self._report_result(recorder.run_id, crash))
                 self._active_run = None
+                self._watch_only_run = False
         finally:
             self._run_slot.release()
 
@@ -278,6 +281,8 @@ class RunSupportMixin:
             try:
                 with self._mute_assist() if kind in _WHOLE_KINDS else nullcontext():
                     return self._perform_step(step_expr, game, stop_event, depth, max_depth, on_failure="abort" if explicit else "")
+            except view_only.ViewOnlyError:
+                raise  # 点什么都不会发出去，不求助，也不按失败策略跳过
             except Exception as error:
                 if evt.is_set() or self._stop_event.is_set():
                     raise
@@ -533,6 +538,7 @@ class RunSupportMixin:
                     raise RuntimeError("这次求助已经结束，没有执行。")
                 self._stop_event.wait(seconds)
             else:
+                self._require_operable(f"协助动作 {action}")
                 entry["detail"] = self._send_assist_input(session, request, game)
                 self._stop_event.wait(_SETTLE_SECONDS)
         except Exception as failure:

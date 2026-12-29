@@ -10,6 +10,7 @@ import threading
 import time
 from typing import Any
 
+from gamesight.core import view_only
 from gamesight.core.logging_service import log_service
 from gamesight.core.managed import game_process_name
 from gamesight.input.quiet import (
@@ -139,6 +140,8 @@ class GameWindowKeeper:
         self._newest_at = self._desktop.now()
 
     def tick(self) -> None:
+        if view_only.active():
+            return  # 在看远程画面，不动本机窗口
         if not self._lease.held:
             self._watch_focus()
         if not self._settled():

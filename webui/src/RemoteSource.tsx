@@ -1,0 +1,272 @@
+import { useEffect, useState } from "react";
+import type { Source } from "./App";
+import { HttpError, loadFailure, request, sendJson, type Loaded } from "./http";
+import { isRemote } from "./remoteStatus";
+import "./RemoteSource.css";
+
+type RemoteView = { mode: "screen" | "window"; screen?: string; window?: string };
+type RemoteSettings = { enabled: boolean; base_url: string; token_set: boolean; agent_access: boolean };
+type RemoteWindows = {
+  screens: { id: string; primary?: boolean; rect?: number[] }[];
+  windows: { id: string; title?: string; app?: string; minimized?: boolean }[];
+};
+
+const textOf = (error: unknown) => (error instanceof Error ? error.message : String(error));
+
+/** 向对方要画面。只在用户点了以后调用，不自动重试。 */
+const selectRemote = (id: string, view?: RemoteView) =>
+  sendJson<{ selected: Source }>(`/api/capture/source/${encodeURIComponent(id)}`, "POST", view ? { view } : {}).then((body) => body.selected);
+
+/** 「进程」页里的远程来源。没启用时什么都不显示。 */
+export function RemoteSourceList({ selected, reloadKey, onSelected }: { selected: Source | null; reloadKey: number; onSelected: (source: Source) => void }) {
+  const [sources, setSources] = useState<Source[]>([]);
+  const [remote, setRemote] = useState({ enabled: false, error: "" });
+  const [problem, setProblem] = useState("");
+  const [busy, setBusy] = useState(false);
+
+  useEffect(() => {
+    let active = true;
+    let timer = 0;
+    const load = async () => {
+      if (document.visibilityState === "visible") {
+        try {
+          const body = await request<{ sources: Source[]; remote?: { enabled: boolean; error: string } }>("/api/capture/sources");
+          if (!active) return;
+          setSources(body.sources.filter(isRemote));
+          setRemote(body.remote ?? { enabled: false, error: "" });
+        } catch {
+          // 本机列表那边会提示服务没响应
+        }
+      }
+      if (active) timer = window.setTimeout(() => void load(), 5000);
+    };
+    void load();
+    return () => {
+      active = false;
+      window.clearTimeout(timer);
+    };
+  }, [reloadKey]);
+
+  if (!remote.enabled) return null;
+
+  const pick = (id: string) => {
+    setBusy(true);
+    setProblem("");
+    selectRemote(id)
+      .then(onSelected, (error: unknown) => setProblem(textOf(error)))
+      .finally(() => setBusy(false));
+  };
+
+  return (
+    <>
+      {sources.map((item) => (
+        <button key={item.id} type="button" className={selected?.id === item.id ? "selected" : ""} disabled={busy} onClick={() => pick(item.id)}>
+          <b>
+            <span className="remote-tag">远程</span>
+            {item.label.replace(/^远程：/, "")}
+          </b>
+          <small>{(selected?.id === item.id && selected.status) || item.status || "只能看"}</small>
+        </button>
+      ))}
+      {remote.error && <p className="remote-problem">没查到远程来源：{remote.error}</p>}
+      {!remote.error && !sources.length && <p className="remote-hint">现在没有连着的远程协助。</p>}
+      {problem && <p className="remote-problem" role="alert">{problem}</p>}
+    </>
+  );
+}
+
+/** 选着远程来源时的状态和范围选择。 */
+export function RemoteBar({ selected, onSelected }: { selected: Source; onSelected: (source: Source) => void }) {
+  const [options, setOptions] = useState<RemoteWindows | null>(null);
+  const [problem, setProblem] = useState("");
+  const [busy, setBusy] = useState(false);
+
+  const act = async (work: () => Promise<void>) => {
+    setBusy(true);
+    setProblem("");
+    try {
+      await work();
+    } catch (error) {
+      setProblem(textOf(error));
+    } finally {
+      setBusy(false);
+    }
+  };
+  const view = selected.view;
+  const current = view?.mode === "window" ? `window:${view.window}` : view?.screen ? `screen:${view.screen}` : "screen:";
+  const known =
+    current === "screen:" ||
+    options?.screens.some((item) => `screen:${item.id}` === current) ||
+    options?.windows.some((item) => `window:${item.id}` === current);
+
+  const change = (value: string) => {
+    const mode = value.startsWith("window:") ? "window" : "screen";
+    const id = value.slice(mode.length + 1);
+    void act(async () => onSelected(await selectRemote(selected.id, { mode, ...(id ? { [mode]: id } : {}) })));
+  };
+
+  return (
+    <div className="remote-bar">
+      <p role="status">
+        <span className="remote-tag">远程</span>
+        {selected.status || "正在连接"}。只能看，不能操作；脚本里要点击、按键的步骤会停下。
+      </p>
+      {selected.stopped ? (
+        <button type="button" disabled={busy} onClick={() => void act(async () => onSelected(await selectRemote(selected.id)))}>
+          重新要画面
+        </button>
+      ) : (
+        <>
+          <select aria-label="看哪里" value={current} disabled={busy} onChange={(event) => change(event.target.value)}>
+            <option value="screen:">整个主屏</option>
+            {!known && <option value={current}>{view?.mode === "window" ? "选好的窗口" : "选好的屏幕"}</option>}
+            {options?.screens.map((item, index) => (
+              <option key={item.id} value={`screen:${item.id}`}>
+                屏幕 {index + 1}
+                {item.primary ? "（主屏）" : ""}
+              </option>
+            ))}
+            {options?.windows.map((item) => (
+              <option key={item.id} value={`window:${item.id}`} disabled={item.minimized}>
+                {item.title || item.app || item.id}
+                {item.minimized ? "（最小化了）" : ""}
+              </option>
+            ))}
+          </select>
+          <button
+            type="button"
+            className="secondary"
+            disabled={busy || !selected.live}
+            title={selected.live ? "查对方电脑上有哪些屏幕和窗口" : "画面来了才能查"}
+            onClick={() => void act(async () => setOptions(await request<RemoteWindows>("/api/capture/remote/windows")))}
+          >
+            {options ? "刷新窗口" : "选窗口"}
+          </button>
+        </>
+      )}
+      {problem && <p className="remote-problem" role="alert">{problem}</p>}
+    </div>
+  );
+}
+
+export function RemoteSettingsCard({ onSaved }: { onSaved: () => void }) {
+  const [saved, setSaved] = useState<Loaded<RemoteSettings>>({ state: "loading" });
+  const [enabled, setEnabled] = useState(false);
+  const [agentAccess, setAgentAccess] = useState(false);
+  const [baseUrl, setBaseUrl] = useState("");
+  const [token, setToken] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [message, setMessage] = useState<{ ok: boolean; text: string } | null>(null);
+  const [attempt, setAttempt] = useState(0);
+
+  useEffect(() => {
+    let active = true;
+    request<{ remote: RemoteSettings }>("/api/settings/remote-source")
+      .then(({ remote }) => {
+        if (!active) return;
+        setSaved({ state: "ready", data: remote });
+        setEnabled(remote.enabled);
+        setAgentAccess(remote.agent_access);
+        setBaseUrl(remote.base_url);
+      })
+      .catch((error: unknown) => {
+        if (active) setSaved(loadFailure(error));
+      });
+    return () => {
+      active = false;
+    };
+  }, [attempt]);
+
+  // 令牌没重新填就不带，后端接着用存好的
+  const draft = { enabled, base_url: baseUrl, agent_access: agentAccess, ...(token.trim() ? { token: token.trim() } : {}) };
+
+  const act = async (work: () => Promise<{ ok: boolean; text: string }>) => {
+    setBusy(true);
+    setMessage(null);
+    try {
+      setMessage(await work());
+    } catch (error) {
+      const outdated = error instanceof HttpError && error.missingApi;
+      setMessage({ ok: false, text: outdated ? "后端还没有这个设置，更新并重启服务后再试。" : textOf(error) });
+    } finally {
+      setBusy(false);
+    }
+  };
+  const save = (body: object, text: string) =>
+    act(async () => {
+      const { remote } = await sendJson<{ remote: RemoteSettings }>("/api/settings/remote-source", "PUT", body);
+      setSaved({ state: "ready", data: remote });
+      setEnabled(remote.enabled);
+      setAgentAccess(remote.agent_access);
+      setBaseUrl(remote.base_url);
+      setToken("");
+      onSaved();
+      return { ok: true, text };
+    });
+  const test = () =>
+    act(async () => {
+      const result = await sendJson<{ ok: boolean; message: string }>("/api/settings/remote-source/test", "POST", draft);
+      return { ok: result.ok, text: result.message };
+    });
+
+  return (
+    <section className="tool-card remote-card">
+      <h2>远程画面</h2>
+      <p>把 Foxran 远程协助里对方电脑的画面当成画面来源。只能看，不能操作；对方可能会看到弹窗，同意后才有画面。</p>
+      {saved.state === "loading" && <p role="status">正在读取设置…</p>}
+      {saved.state === "outdated" && <p className="remote-problem">后端还没有这个设置。更新 GameSight 并重启服务后就能用。</p>}
+      {saved.state === "failed" && (
+        <p className="remote-problem" role="alert">
+          设置没读到：{saved.message}{" "}
+          <button type="button" className="link" onClick={() => setAttempt(attempt + 1)}>重试</button>
+        </p>
+      )}
+      {saved.state === "ready" && (
+        <form
+          onSubmit={(event) => {
+            event.preventDefault();
+            void save(draft, "已保存。");
+          }}
+        >
+          <label className="remote-check">
+            <input type="checkbox" checked={enabled} onChange={(event) => setEnabled(event.target.checked)} />
+            <span>启用远程画面</span>
+          </label>
+          <label>
+            Foxran 地址
+            <input type="text" required spellCheck={false} value={baseUrl} onChange={(event) => setBaseUrl(event.target.value)} />
+            <small>只能填这台电脑或局域网里的地址，写到端口为止。</small>
+          </label>
+          <label>
+            令牌
+            <input
+              type="password"
+              autoComplete="off"
+              value={token}
+              placeholder={saved.data.token_set ? "已设置，不改就留空" : "从 Foxran 的远程协助设置里复制"}
+              onChange={(event) => setToken(event.target.value)}
+            />
+            <small>只存在这台电脑上。</small>
+          </label>
+          <label className="remote-check">
+            <input type="checkbox" checked={agentAccess} onChange={(event) => setAgentAccess(event.target.checked)} />
+            <span>
+              允许 agent 看远程画面
+              <small>默认关。谁能让 agent 用 GameSight，谁就能看到对方的画面；agent 接在群聊里时，群里的人都算。</small>
+            </span>
+          </label>
+          <div className="remote-actions">
+            <button type="submit" disabled={busy}>保存</button>
+            <button type="button" className="secondary" disabled={busy} onClick={() => void test()}>测试连接</button>
+            {saved.data.token_set && (
+              <button type="button" className="secondary" disabled={busy} onClick={() => void save({ enabled: false, token: "" }, "令牌已清除，远程画面已关闭。")}>
+                清除令牌
+              </button>
+            )}
+          </div>
+          {message && <p className={message.ok ? "remote-ok" : "remote-problem"} role={message.ok ? "status" : "alert"}>{message.text}</p>}
+        </form>
+      )}
+    </section>
+  );
+}

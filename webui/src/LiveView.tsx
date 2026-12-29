@@ -1,13 +1,16 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import type { ExecutionStatus, GameProcessEntry, LogItem, Source } from "./App";
 import type { ScreenRule } from "./relationGraph";
+import { RemoteBar } from "./RemoteSource";
+import { isRemote } from "./remoteStatus";
 import "./LiveView.css";
 
 type Channel = {
   key: string;
   gameId: string;
   name: string;
-  hwnd: number | null;
+  /** 取画面的地址，还没有窗口时为空 */
+  src: string | null;
   running: boolean;
   captured: boolean;
   detail: string;
@@ -53,14 +56,14 @@ const savePref = (key: string, value: string) => {
 };
 
 /** 一帧画完再取下一帧，慢的时候自然降速，不会堆请求。 */
-function LiveFrame({
-  hwnd,
+export function LiveFrame({
+  src,
   intervalMs,
   width,
   label,
   onState,
 }: {
-  hwnd: number;
+  src: string;
   intervalMs: number;
   width: number;
   label: string;
@@ -83,7 +86,7 @@ function LiveFrame({
       if (document.visibilityState !== "visible") return next(500);
       const started = performance.now();
       try {
-        const response = await fetch(`/api/live/${hwnd}/frame?width=${width}`, { signal: abort.signal });
+        const response = await fetch(`${src}?width=${width}`, { signal: abort.signal });
         if (!response.ok) throw Error(String(response.status));
         const image = await createImageBitmap(await response.blob());
         const canvas = canvasRef.current;
@@ -110,7 +113,7 @@ function LiveFrame({
       abort.abort();
       window.clearTimeout(timer);
     };
-  }, [hwnd, intervalMs, width]);
+  }, [src, intervalMs, width]);
 
   return <canvas ref={canvasRef} role="img" aria-label={label} />;
 }
@@ -225,6 +228,8 @@ function LogFeed({ onEnlarge }: { onEnlarge: (url: string) => void }) {
   );
 }
 
+const windowFrame = (hwnd: number | undefined) => (hwnd ? `/api/live/${hwnd}/frame` : null);
+
 const channelsFrom = (processes: GameProcessEntry[], selected: Source | null): Channel[] => {
   const channels = processes.map((item): Channel => {
     const windows = [...item.windows].sort(
@@ -237,7 +242,7 @@ const channelsFrom = (processes: GameProcessEntry[], selected: Source | null): C
       key: item.game_id,
       gameId: item.game_id,
       name: item.name,
-      hwnd: windows[0]?.hwnd ?? null,
+      src: windowFrame(windows[0]?.hwnd),
       running: item.running,
       captured: item.captured,
       detail: facts.filter(Boolean).join(" · ") || "运行中",
@@ -249,10 +254,21 @@ const channelsFrom = (processes: GameProcessEntry[], selected: Source | null): C
       key: `window:${selected.hwnd}`,
       gameId: "",
       name: selected.label,
-      hwnd: selected.hwnd,
+      src: windowFrame(selected.hwnd),
       running: true,
       captured: true,
       detail: "手动选的捕获窗口",
+    });
+  }
+  if (selected && isRemote(selected)) {
+    channels.unshift({
+      key: selected.id,
+      gameId: "",
+      name: selected.label,
+      src: selected.stopped ? null : "/api/capture/preview",
+      running: true,
+      captured: true,
+      detail: `${selected.status || "正在连接"} · 只能看`,
     });
   }
   return channels.sort((a, b) => Number(b.running) - Number(a.running));
@@ -270,6 +286,7 @@ export default function LiveView({
   onEnlarge,
   screensOf,
   onGoto,
+  onSelected,
 }: {
   processes: GameProcessEntry[];
   selected: Source | null;
@@ -282,6 +299,7 @@ export default function LiveView({
   onEnlarge: (url: string) => void;
   screensOf: (gameId: string) => ScreenRule[];
   onGoto: (gameId: string, name: string, screen: string) => void;
+  onSelected: (source: Source) => void;
 }) {
   const [goal, setGoal] = useState("world");
   const [picked, setPicked] = useState<string | null>(null);
@@ -289,7 +307,7 @@ export default function LiveView({
     const saved = Number(readPref("gamesight_live_rate", "120"));
     return FRAME_RATES.some((item) => item.ms === saved) ? saved : 120;
   });
-  const [frame, setFrame] = useState<{ hwnd: number; state: FrameState } | null>(null);
+  const [frame, setFrame] = useState<{ src: string; state: FrameState } | null>(null);
   const [fullscreen, setFullscreen] = useState(false);
   const roomRef = useRef<HTMLDivElement>(null);
 
@@ -298,9 +316,9 @@ export default function LiveView({
   const current =
     channels.find((item) => item.key === picked) ??
     channels.find((item) => item.captured) ??
-    channels.find((item) => item.hwnd) ??
+    channels.find((item) => item.src) ??
     channels[0];
-  const state: FrameState = frame && frame.hwnd === current?.hwnd ? frame.state : "loading";
+  const state: FrameState = frame && frame.src === current?.src ? frame.state : "loading";
 
   useEffect(() => {
     const onChange = () => setFullscreen(document.fullscreenElement === roomRef.current);
@@ -312,12 +330,15 @@ export default function LiveView({
     return <div className="live-empty">还没有游戏。先到「游戏」页建一个档案，或到「进程」页选一个窗口。</div>;
   }
 
+  const remote = isRemote(selected) && current.key === selected!.id ? selected : null;
   const goals = current.gameId ? screensOf(current.gameId) : [];
   const chosen = goals.find((item) => item.id === goal) ?? goals.find((item) => item.id === "world") ?? goals[0];
   const busy = busyGameId !== null && busyGameId === current.gameId;
   const badge = !current.running
     ? { tone: "off", text: "未运行" }
-    : !current.hwnd
+    : remote?.stopped
+    ? { tone: "off", text: "已停止" }
+    : !current.src
     ? { tone: "wait", text: "等待窗口" }
     : state === "live"
     ? { tone: "live", text: "实时" }
@@ -330,22 +351,22 @@ export default function LiveView({
       <div className="live-room" ref={roomRef}>
         <section className="live-stage" aria-label={`${current.name} 的画面`}>
           <div className="live-screen" onDoubleClick={() => void (fullscreen ? document.exitFullscreen() : roomRef.current?.requestFullscreen())}>
-            {current.hwnd ? (
+            {current.src ? (
               <LiveFrame
-                key={current.hwnd}
-                hwnd={current.hwnd}
+                key={current.src}
+                src={current.src}
                 intervalMs={rate}
                 width={fullscreen ? 1920 : 1280}
                 label={`${current.name} 实时画面`}
                 onState={(next) =>
                   setFrame((old) =>
-                    old?.hwnd === current.hwnd && old.state === next ? old : { hwnd: current.hwnd!, state: next }
+                    old?.src === current.src && old.state === next ? old : { src: current.src!, state: next }
                   )
                 }
               />
             ) : (
               <div className="live-offline">
-                <strong>{current.running ? "游戏窗口还没出来" : `${current.name} 没在运行`}</strong>
+                <strong>{remote ? `远程画面停了：${remote.status}` : current.running ? "游戏窗口还没出来" : `${current.name} 没在运行`}</strong>
                 {!current.running && (
                   <button type="button" onClick={() => onLaunch(current.gameId, current.name)}>
                     启动游戏
@@ -353,13 +374,16 @@ export default function LiveView({
                 )}
               </div>
             )}
-            {current.hwnd && state === "lost" && <p className="live-lost">暂时取不到画面，窗口可能最小化或没有响应，正在重试…</p>}
+            {current.src && state === "lost" && (
+              <p className="live-lost">{remote ? remote.status || "还没有画面" : "暂时取不到画面，窗口可能最小化或没有响应，正在重试…"}</p>
+            )}
             {fullscreen && execStatus.is_running && (
               <p className="live-step">
                 {execStatus.target_name} · 第 {execStatus.current_step_index}/{execStatus.total_steps || 1} 步 {execStatus.current_step_hint}
               </p>
             )}
           </div>
+          {remote && <RemoteBar key={remote.id} selected={remote} onSelected={onSelected} />}
           <footer>
             <span className={`live-state ${badge.tone}`}>{badge.text}</span>
             <div className="live-title">
@@ -438,10 +462,10 @@ export default function LiveView({
               onClick={() => setPicked(item.key)}
             >
               <span className="live-thumb">
-                {item.hwnd ? (
-                  <LiveFrame key={item.hwnd} hwnd={item.hwnd} intervalMs={3000} width={320} label={`${item.name} 缩略图`} />
+                {item.src ? (
+                  <LiveFrame key={item.src} src={item.src} intervalMs={3000} width={320} label={`${item.name} 缩略图`} />
                 ) : (
-                  <i>{item.running ? "等待窗口" : "未运行"}</i>
+                  <i>{item.key.startsWith("remote:") ? "已停止" : item.running ? "等待窗口" : "未运行"}</i>
                 )}
               </span>
               <b>{item.name}</b>

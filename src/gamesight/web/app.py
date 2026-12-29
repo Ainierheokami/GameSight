@@ -14,7 +14,7 @@ from urllib.parse import quote
 
 import numpy as np
 import uvicorn
-from fastapi import FastAPI, File, Form, HTTPException, UploadFile
+from fastapi import Depends, FastAPI, File, Form, HTTPException, Request, UploadFile
 from pydantic import BaseModel, Field
 from fastapi.responses import FileResponse, Response
 from fastapi.staticfiles import StaticFiles
@@ -28,8 +28,11 @@ from gamesight.web import system_ops
 from gamesight.vision.screens import load_rules
 from gamesight.core.screen_nav import destinations
 from gamesight.web.access import LocalAccessMiddleware
+from gamesight.web.agent_access import MESSAGE as AGENT_REFUSED, AgentAccessMiddleware
 from gamesight.capture import CaptureManager
 from gamesight.capture.live import LiveViewer
+from gamesight.capture.remote import FeedClient, FeedError, RemoteSettings, RemoteSettingsStore, check_base_url, check_token, try_connection
+from gamesight.core import view_only
 from gamesight.core.capture import capture_screen
 from gamesight.core.contracts import Rect
 from gamesight.core.logging_service import log_service
@@ -197,13 +200,18 @@ app = FastAPI(
     description="Local control surface for GameSight automation.",
     lifespan=lifespan,
 )
-app.add_middleware(LocalAccessMiddleware)
+app.add_middleware(
+    AgentAccessMiddleware,
+    allowed=lambda: remote_settings.load().agent_access,
+    watching=view_only.active,
+)
+app.add_middleware(LocalAccessMiddleware)  # 后加的在外层，先判断
 def _macro_click_snapshot(screen_x: int, screen_y: int) -> tuple[np.ndarray, tuple[int, int]] | None:
     """捕获点击瞬间的游戏帧并把桌面坐标映射到帧内像素坐标。"""
     import cv2
 
     frame, source = capture_manager.latest_frame_with_source()
-    if frame is None:
+    if frame is None or view_only.is_remote(source):  # 本机点的位置在远程画面上没有意义
         return None
     if frame.ndim == 3 and frame.shape[2] == 4:
         frame = cv2.cvtColor(frame, cv2.COLOR_BGRA2BGR)
@@ -240,7 +248,8 @@ def _macro_click_snapshot(screen_x: int, screen_y: int) -> tuple[np.ndarray, tup
     return frame, (fx, fy)
 
 
-capture_manager = CaptureManager()
+remote_settings = RemoteSettingsStore()
+capture_manager = CaptureManager(remote_settings)
 live_viewer = LiveViewer()
 macro_runtime = MacroRuntime(
     snapshot_provider=_macro_click_snapshot,
@@ -335,6 +344,10 @@ def _trigger_stamina_execution(
     profile_registry.ensure_defaults()
     game = next((g for g in profile_registry.games() if g.id == cfg.game_id), None)
     target = cfg.current_target(target_id)
+    if view_only.active():
+        problem = str(view_only.ViewOnlyError("清体力"))
+        log_service.warn("SYSTEM", problem)
+        return False, problem
     if problem := script_runner.quiet_problem(options.quiet if options else None, wake=True):
         log_service.warn("SYSTEM", problem)
         return False, problem
@@ -497,6 +510,24 @@ class CaptureAutoBindRequest(BaseModel):
     wait_seconds: float = 8.0
 
 
+class RemoteViewRequest(BaseModel):
+    """看对方的整屏还是一个窗口；编号来自 /api/capture/remote/windows。"""
+
+    mode: Literal["screen", "window"] = "screen"
+    screen: str = Field(default="", max_length=100)
+    window: str = Field(default="", max_length=100)
+
+    def clean(self) -> dict[str, str]:
+        if self.mode == "window" and not self.window.strip():
+            raise HTTPException(422, "要写看哪个窗口")
+        chosen = self.window if self.mode == "window" else self.screen
+        return {"mode": self.mode, **({self.mode: chosen.strip()} if chosen.strip() else {})}
+
+
+class CaptureSelectRequest(BaseModel):
+    view: RemoteViewRequest | None = None
+
+
 class MacroRecordToggleRequest(BaseModel):
     screen_x: int | None = None
     screen_y: int | None = None
@@ -514,6 +545,17 @@ def _cursor_position() -> tuple[int, int] | None:
 
     point = Point()
     return (point.x, point.y) if ctypes.windll.user32.GetCursorPos(ctypes.byref(point)) else None
+
+
+def _require_local() -> None:
+    """会动到本机的接口都挂上它：选着远程来源时直接拒绝。"""
+    try:
+        view_only.require_local()
+    except view_only.ViewOnlyError as error:
+        raise HTTPException(409, str(error)) from error
+
+
+LOCAL_ONLY = [Depends(_require_local)]
 
 
 @app.get("/api/macro/status")
@@ -587,7 +629,7 @@ def toggle_macro_recording(request: MacroRecordToggleRequest | None = None) -> d
         raise HTTPException(409, str(error)) from error
 
 
-@app.post("/api/macro/play")
+@app.post("/api/macro/play", dependencies=LOCAL_ONLY)
 def play_macro() -> dict[str, object]:
     if not macro_runtime.play():
         raise HTTPException(409, "Record a macro first, or wait for the current operation to finish")
@@ -754,7 +796,7 @@ def _grab_capture_bgr() -> np.ndarray:
     source = capture_manager.selected
     if source is None:
         raise HTTPException(409, "请先在【进程】页绑定游戏捕获窗口")
-    if source.hwnd is not None:
+    if source.hwnd is not None or view_only.is_remote(source):
         try:
             frame = capture_manager.grab(timeout=2.0)
         except TimeoutError as error:
@@ -1157,7 +1199,7 @@ def _hold_window_size(game: GameProfile, hwnd: int | None) -> dict[str, object] 
     return held
 
 
-@app.post("/api/games/{game_id}/launch")
+@app.post("/api/games/{game_id}/launch", dependencies=LOCAL_ONLY)
 def launch_game(game_id: str) -> dict[str, object]:
     game = _game_profile(game_id)
     _require_quiet_display()
@@ -1225,7 +1267,7 @@ class TerminateGameRequest(BaseModel):
     tree: bool = True
 
 
-@app.post("/api/games/{game_id}/terminate")
+@app.post("/api/games/{game_id}/terminate", dependencies=LOCAL_ONLY)
 def terminate_game(game_id: str, request: TerminateGameRequest | None = None) -> dict[str, object]:
     """Terminate a configured game's processes and reclaim any orphaned virtual display."""
     game = _game_profile(game_id)
@@ -1392,7 +1434,7 @@ class GotoScreenRequest(RunStartOptions):
     screen: str = "world"
 
 
-@app.post("/api/games/{game_id}/goto")
+@app.post("/api/games/{game_id}/goto", dependencies=LOCAL_ONLY)
 def goto_screen(game_id: str, request: GotoScreenRequest) -> dict[str, object]:
     """让游戏回到某个画面。和跑脚本走同一套：记运行报告，安静模式、让出键鼠、停止都照旧。"""
     game = _game_profile(game_id)
@@ -1481,9 +1523,14 @@ def run_task(task_id: str, from_script: str = "", request: RunRequest | None = N
 
 
 @app.get("/api/execution/status")
-def execution_status() -> dict[str, object]:
+def execution_status(request: Request) -> dict[str, object]:
+    status = script_runner.get_status().json()
+    if request.scope.get("hide_remote") and view_only.is_remote(capture_manager.selected):
+        # 只说跑没跑、跑到哪；认出的文字、报错、求助现场都可能是对方屏幕上的
+        shown = ("is_running", "runner_type", "target_id", "target_name", "total_steps", "current_step_index", "status", "started_at", "elapsed_seconds")
+        status = {key: status[key] for key in shown}
     return {
-        "status": script_runner.get_status().json(),
+        "status": status,
         "pending_prompts": user_prompt_broker.pending_snapshots(),
         # The stdio MCP process may run at a lower integrity level than this
         # WebUI service.  Advertising the service integrity lets it safely use
@@ -1631,7 +1678,7 @@ class MoveWindowRequest(BaseModel):
     hide_from_taskbar: bool = False
 
 
-@app.post("/api/windows/move-to-monitor")
+@app.post("/api/windows/move-to-monitor", dependencies=LOCAL_ONLY)
 def move_window_to_monitor_endpoint(request: MoveWindowRequest) -> dict[str, object]:
     from gamesight.vdd import parsec_vdd_manager
     from gamesight.windowing import move_window_to_monitor
@@ -1677,7 +1724,7 @@ def get_vdd_status() -> dict[str, object]:
     return parsec_vdd_manager.status()
 
 
-@app.post("/api/vdd/install")
+@app.post("/api/vdd/install", dependencies=LOCAL_ONLY)
 def install_vdd_driver() -> dict[str, object]:
     """一键下载并静默安装开源/官方签名的 Parsec 独立虚拟显示器驱动。"""
     from gamesight.vdd import parsec_vdd_manager
@@ -1690,7 +1737,7 @@ def install_vdd_driver() -> dict[str, object]:
         raise HTTPException(409, str(error)) from error
 
 
-@app.post("/api/vdd/displays")
+@app.post("/api/vdd/displays", dependencies=LOCAL_ONLY)
 def add_vdd_display(request: AddVddDisplayRequest) -> dict[str, object]:
     from gamesight.vdd import parsec_vdd_manager
 
@@ -1708,7 +1755,7 @@ def add_vdd_display(request: AddVddDisplayRequest) -> dict[str, object]:
         raise HTTPException(409, str(error)) from error
 
 
-@app.delete("/api/vdd/displays/{target}")
+@app.delete("/api/vdd/displays/{target}", dependencies=LOCAL_ONLY)
 def remove_vdd_display(target: str) -> dict[str, object]:
     from gamesight.vdd import parsec_vdd_manager
 
@@ -1779,7 +1826,46 @@ def save_quiet_settings(request: QuietSettingsRequest) -> dict[str, object]:
 
 
 
-@app.post("/api/shelter/show")
+class RemoteSettingsRequest(BaseModel):
+    """没给的项保持原样；token 给空字符串是清掉。"""
+
+    enabled: bool | None = None
+    base_url: str | None = Field(default=None, max_length=300)
+    token: str | None = Field(default=None, max_length=1000, repr=False)
+    agent_access: bool | None = None
+
+    def merged(self) -> RemoteSettings:
+        return replace(remote_settings.load(), **self.model_dump(exclude_none=True))
+
+
+@app.get("/api/settings/remote-source")
+def get_remote_settings() -> dict[str, object]:
+    """远程画面的设置；令牌只说有没有。"""
+    return {"remote": remote_settings.load().json()}
+
+
+@app.put("/api/settings/remote-source")
+def save_remote_settings(request: RemoteSettingsRequest) -> dict[str, object]:
+    settings = request.merged()
+    if settings.enabled and not settings.token.strip():
+        raise HTTPException(422, "启用前先填令牌")
+    try:
+        return {"remote": capture_manager.save_remote_settings(settings).json()}
+    except ValueError as error:
+        raise HTTPException(422, str(error)) from error
+
+
+@app.post("/api/settings/remote-source/test")
+def test_remote_settings(request: RemoteSettingsRequest) -> dict[str, object]:
+    """用填着的内容试一次，不保存，也不要画面。"""
+    settings = request.merged()
+    try:
+        return try_connection(replace(settings, base_url=check_base_url(settings.base_url), token=check_token(settings.token)))
+    except ValueError as error:
+        return {"ok": False, "message": str(error)}
+
+
+@app.post("/api/shelter/show", dependencies=LOCAL_ONLY)
 def show_sheltered_game() -> dict[str, object]:
     """把虚拟屏上（或藏着）的游戏显示到主屏。正在跑的脚本会先暂停。"""
     if not shelter.json()["guarding"]:
@@ -1788,14 +1874,14 @@ def show_sheltered_game() -> dict[str, object]:
     return {"ok": True}
 
 
-@app.post("/api/shelter/retry")
+@app.post("/api/shelter/retry", dependencies=LOCAL_ONLY)
 def retry_virtual_display() -> dict[str, object]:
     """虚拟屏重建次数用完后，用户要求再试。"""
     _parsec_vdd_manager.try_again()
     return {"ok": True}
 
 
-@app.post("/api/vdd/restart-driver")
+@app.post("/api/vdd/restart-driver", dependencies=LOCAL_ONLY)
 def restart_vdd_driver() -> dict[str, object]:
     """用户点的「重启虚拟屏驱动」。只重启 Parsec 这一个虚拟显示设备；没有管理员权限时弹一次系统确认。"""
     from gamesight.vdd_device import find_devices, restart_device
@@ -2122,6 +2208,8 @@ def calibrate_game_stamina(game_id: str, request: StaminaCalibrateRequest) -> di
             "stamina": stamina_manager.telemetry(game_id),
         }
 
+    if view_only.active():
+        raise HTTPException(409, "现在看的是远程画面，读到的体力不是这台电脑上的游戏的，没有校准。")
     frame, _ = capture_manager.latest_frame_with_source()
     if frame is None:
         raise HTTPException(409, "当前没有活跃捕获画面，无法执行 OCR 校准，请先手动输入或开启游戏捕获。")
@@ -2157,7 +2245,7 @@ def calibrate_game_stamina(game_id: str, request: StaminaCalibrateRequest) -> di
     }
 
 
-@app.post("/api/games/{game_id}/stamina/run-now")
+@app.post("/api/games/{game_id}/stamina/run-now", dependencies=LOCAL_ONLY)
 def run_game_stamina_now(game_id: str, request: StaminaRunNowRequest | None = None) -> dict[str, object]:
     req = request or StaminaRunNowRequest()
     current = script_runner.get_status()
@@ -2214,22 +2302,36 @@ def save_hud_settings(request: HudSettingsRequest) -> dict[str, object]:
     }}
 
 @app.get("/api/capture/sources")
-def capture_sources() -> dict[str, list[dict[str, object]]]:
-    return {"sources": [source.json() for source in capture_manager.sources()]}
+def capture_sources(request: Request) -> dict[str, object]:
+    if request.scope.get("hide_remote"):
+        return {"sources": [source.json() for source in capture_manager.sources()]}
+    sources = [source.json() for source in capture_manager.all_sources()]
+    return {"sources": sources, "remote": capture_manager.remote_info()}
 
 @app.get("/api/capture/status")
-def capture_status() -> dict[str, object]:
+def capture_status(request: Request) -> dict[str, object]:
     selected = capture_manager.selected
     if selected is not None and selected.hwnd is not None and sys.platform == "win32":
         if not ctypes.windll.user32.IsWindow(int(selected.hwnd)):
             capture_manager.clear()
             selected = None
-    return {"selected": selected.json() if selected else None, "fps": capture_manager.fps, "gpu_accelerated": True}
+    if request.scope.get("hide_remote") and view_only.is_remote(selected):
+        return {"selected": None, "remote_hidden": True, "note": AGENT_REFUSED, "fps": capture_manager.fps, "gpu_accelerated": True}
+    described = capture_manager.selected_json() if selected else None
+    return {"selected": described, "fps": capture_manager.fps, "gpu_accelerated": True}
 
 
 @app.put("/api/capture/settings")
 def save_capture_settings(request: CaptureSettingsRequest) -> dict[str, object]:
     return {"fps": capture_manager.configure(request.fps), "gpu_accelerated": True}
+
+
+def _require_source_free(target_id: str = "") -> None:
+    """有脚本或宏在跑时，不能在本机和远程画面之间换：后面的步骤会对着另一台电脑的画面操作。"""
+    if not view_only.active() and not target_id.startswith("remote:"):
+        return
+    if script_runner.get_status().is_running or macro_runtime.status().state == "playing":
+        raise HTTPException(409, "有脚本或宏在跑，等它结束或先停止，再换远程画面来源。")
 
 
 def _require_managed(process_name: str) -> None:
@@ -2258,6 +2360,7 @@ def auto_bind_capture(request: CaptureAutoBindRequest) -> dict[str, object]:
         _require_managed(process_name)
     elif programs.window_owner(None, window_title) is None:
         raise HTTPException(403, f"「{window_title}」不是已添加的游戏")
+    _require_source_free()
     try:
         source = capture_manager.auto_select(
             process_name=process_name,
@@ -2281,23 +2384,50 @@ def auto_bind_capture(request: CaptureAutoBindRequest) -> dict[str, object]:
     return result
 
 @app.post("/api/capture/source/{source_id:path}")
-def select_capture_source(source_id: str) -> dict[str, object]:
-    try: return {"selected": capture_manager.select(source_id).json()}
-    except KeyError as error: raise HTTPException(404, "Capture source is no longer available") from error
+def select_capture_source(source_id: str, request: CaptureSelectRequest | None = None) -> dict[str, object]:
+    """选来源。远程的会向对方要画面；停了以后要再看，也是重新选一次。"""
+    view = request.view.clean() if request and request.view else None
+    _require_source_free(source_id)
+    try:
+        capture_manager.select(source_id, view) if view else capture_manager.select(source_id)
+    except KeyError as error:
+        raise HTTPException(404, "这个画面来源已经不在了，重新扫描一下") from error
+    if view_only.active():
+        try:
+            overlay.detach()  # HUD 不留在本机窗口上
+        except Exception as error:
+            log_service.debug("HUD", f"分离 HUD 略过: {error}")
+    return {"selected": capture_manager.selected_json()}
+
+
+@app.get("/api/capture/remote/windows")
+def remote_windows() -> dict[str, object]:
+    """正在看的那台电脑有哪些屏幕和窗口能选。"""
+    source = capture_manager.selected
+    if not view_only.is_remote(source):
+        raise HTTPException(409, "先选一个远程来源")
+    client = FeedClient(remote_settings.load())
+    try:
+        return client.windows(source.id.removeprefix("remote:"))
+    except FeedError as error:
+        raise HTTPException(409 if error.status else 502, str(error)) from error
+    finally:
+        client.close()
 
 
 @app.post("/api/capture/stop")
 def stop_capture() -> dict[str, bool]:
     """Release the selected capture source without changing the HUD state."""
 
+    _require_source_free()
     capture_manager.clear()
     return {"stopped": True}
 
 @app.get("/api/capture/preview")
-def capture_preview() -> Response:
+def capture_preview(width: int = 640) -> Response:
     source = capture_manager.selected
     if source is None: raise HTTPException(409, "Select a capture source first")
-    if source.hwnd is not None:
+    if source.hwnd is not None or view_only.is_remote(source):
         # WGC captures the target HWND itself, excluding our external HUD and
         # any other top-level desktop window.
         try:
@@ -2317,7 +2447,8 @@ def capture_preview() -> Response:
             raise HTTPException(422, "Selected window is outside the visible desktop")
         with overlay.hidden_during_capture():
             frame = capture_screen(Rect(left, top, right - left, bottom - top))
-    return Response(_encode_preview_jpeg(frame), media_type="image/jpeg")
+    jpeg = _encode_preview_jpeg(frame, max(160, min(1920, width)), 70 if width <= 640 else 80)
+    return Response(jpeg, media_type="image/jpeg", headers={"Cache-Control": "no-store"})
 
 
 @app.get("/api/capture/frame")
@@ -2327,7 +2458,7 @@ def capture_frame() -> Response:
     source = capture_manager.selected
     if source is None:
         raise HTTPException(409, "Select a capture source first")
-    if source.hwnd is not None:
+    if source.hwnd is not None or view_only.is_remote(source):
         try:
             frame = capture_manager.grab(timeout=2.0)
         except TimeoutError as error:
@@ -2396,6 +2527,9 @@ def _encode_preview_jpeg(frame: np.ndarray, max_width: int = 640, quality: int =
 def attach_overlay(source_id: str) -> dict[str, object]:
     """Attach the click-through HUD to a selected game window."""
 
+    if source_id.startswith("remote:"):
+        raise HTTPException(409, str(view_only.ViewOnlyError("附着 HUD")))
+    _require_source_free(source_id)
     try:
         source = capture_manager.select(source_id)
     except KeyError as error:

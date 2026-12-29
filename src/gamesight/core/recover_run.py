@@ -14,6 +14,7 @@ import traceback
 from dataclasses import dataclass, field
 from typing import Any
 
+from gamesight.core import view_only
 from gamesight.core.logging_service import log_service
 from gamesight.core.managed import game_process_name, program_key
 from gamesight.core.recovery import DEFAULT_LIMIT, GameInterrupted
@@ -125,7 +126,8 @@ class RecoverMixin:
     def _start_recover(self, task: Any, game: Any | None) -> None:
         self._closed_games.clear()
         spec = getattr(task, "recover", None) or {}
-        on = spec.get("enabled") and game is not None
+        # 看着远程画面时本机的游戏开没开都不相干，不能去重新打开它
+        on = spec.get("enabled") and game is not None and not view_only.active()
         self._recover = RecoverPlan(int(spec.get("limit") or DEFAULT_LIMIT), str(spec.get("enter") or "")) if on else None
         if self._recover is not None:
             args = (self._recover, game, threading.get_ident())
