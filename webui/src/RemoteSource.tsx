@@ -278,7 +278,7 @@ export function RemoteSettingsCard({ onSaved }: { onSaved: () => void }) {
               placeholder={saved.data.token_set ? "已设置，不改就留空" : "从 Foxran 的远程协助设置里复制"}
               onChange={(event) => setToken(event.target.value)}
             />
-            <small>只存在这台电脑上。取画面和核对是谁在用都靠它，没填的话 Foxran 里谁都用不了 GameSight。</small>
+            <small>只存在这台电脑上。取画面和核对是谁在用都靠它，没填就认不出人，聊天里谁都能让 agent 用这台电脑上的游戏。</small>
           </label>
           <label className="remote-check">
             <input type="checkbox" checked={agentAccess} onChange={(event) => setAgentAccess(event.target.checked)} />

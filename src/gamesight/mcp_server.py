@@ -73,7 +73,7 @@ _REMOTE_TOOLS = frozenset(
 def _caller() -> Caller | None:
     """这次是谁在用；没带票据返回 None。每次都按现在的权限，5 秒内不重复问。"""
     ticket = _ticket.get()
-    return None if ticket is None else _caller_book.resolve(ticket)
+    return None if ticket is None or not _caller_book.ready() else _caller_book.resolve(ticket)
 
 
 def _only_remote() -> bool:

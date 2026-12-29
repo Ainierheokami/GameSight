@@ -220,6 +220,7 @@ app.add_middleware(
     resolve=lambda ticket: caller_book.resolve(ticket),
     desk=device_desk,
     selected=lambda: capture_manager.selected,
+    checkable=lambda: caller_book.ready(),
 )
 app.add_middleware(LocalAccessMiddleware)  # 后加的在外层，先判断
 def _macro_click_snapshot(screen_x: int, screen_y: int) -> tuple[np.ndarray, tuple[int, int]] | None:

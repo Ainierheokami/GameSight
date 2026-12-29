@@ -330,6 +330,16 @@ def test_who_may_watch_and_who_may_operate(web, feed) -> None:  # noqa: F811
     assert feed.count("control") == 0 and web.manager._remote_settings.load().agent_access is False  # 和那个开关没关系
 
 
+def test_before_a_token_is_filled_in_everyone_is_a_stranger(web, feed) -> None:  # noqa: F811
+    """核对不了是谁，就照没带票据的来：本机照旧能用，远程的还是不行。"""
+    web.manager.save_remote_settings(_settings(feed, enabled=False, token=""))
+    someone = _as(ZHANG)
+    assert someone.get("/api/capture/sources").status_code == 200 and "caller" not in someone.get("/api/capture/sources").json()
+    assert someone.get("/api/runs").status_code == 200
+    assert someone.post("/api/capture/remote/control", json={"window": "0x9"}).status_code == 403
+    assert _choose(someone).status_code == 403 and feed.count("caller") == 0
+
+
 def test_type_text_and_local_actions_stay_refused_for_the_owner(web, feed) -> None:  # noqa: F811
     zhang = _as(ZHANG)
     _operating(web, feed, zhang)

@@ -1,7 +1,7 @@
 """agent（MCP）能碰什么，都在 WebUI 这边判断：MCP 是另一个进程，画面和键鼠在这里。
 
 带身份票据的，按那个人的权限来：远程电脑看 Foxran 里的分享，本机的游戏看他能不能用这台电脑。
-不带票据的按老规矩：默认看不到远程画面，更不能操作。来的不是浏览器就当成 agent，旧版 MCP 也一样挡住。
+不带票据的、还没填令牌核对不了的，按老规矩：默认看不到远程画面，更不能操作。来的不是浏览器就当成 agent，旧版 MCP 也一样挡住。
 """
 
 from __future__ import annotations
@@ -94,6 +94,7 @@ class AgentAccessMiddleware:
         resolve: Callable[[str], Caller],
         desk: Desk,
         selected: Callable[[], Any],
+        checkable: Callable[[], bool] = lambda: True,
     ) -> None:
         self._app = app
         self._allowed = allowed
@@ -102,11 +103,12 @@ class AgentAccessMiddleware:
         self._resolve = resolve
         self._desk = desk
         self._selected = selected
+        self._checkable = checkable
 
     async def __call__(self, scope: dict, receive: Callable, send: Callable) -> None:
         if scope["type"] != "http":
             await self._app(scope, receive, send)
-        elif (ticket := _ticket(scope)) is not None:
+        elif (ticket := _ticket(scope)) is not None and await anyio.to_thread.run_sync(self._checkable):
             await self._for_caller(ticket, scope, receive, send)
         elif is_agent(scope):
             await self._for_stranger(scope, receive, send)

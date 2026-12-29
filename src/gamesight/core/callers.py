@@ -97,6 +97,10 @@ class CallerBook:
         self._lock = threading.Lock()
         self._known: dict[tuple[str, str, str], tuple[float, Caller]] = {}
 
+    def ready(self) -> bool:
+        """填过令牌才核对得了；没填的带着票据来也按没带算。"""
+        return bool(self._store.load().token)
+
     def resolve(self, ticket: object) -> Caller:
         if not isinstance(ticket, str) or not _TICKET.fullmatch(ticket):
             return Caller(problem="Foxran 给的身份票据不对，没认出是谁在用。")
