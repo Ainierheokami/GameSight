@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import hashlib
+import json
 import logging
 import os
 from pathlib import Path
@@ -120,6 +122,36 @@ def _latest_mtime(paths: list[Path], *, suffixes: tuple[str, ...] | None = None)
                 entries.append((mt, fpath))
     entries.sort(key=lambda item: item[0], reverse=True)
     return max_mtime, entries
+
+
+# 和 webui/buildInfo.ts 是同一套算法，改一边要改另一边
+_WEBUI_SOURCES = ("src", "public", "index.html", "package.json", "package-lock.json", "vite.config.ts", "buildInfo.ts")
+
+
+def webui_fingerprint(webui_dir: Path) -> str:
+    """前端源码的指纹；Windows 检出的换行不同，不算改动。"""
+    files: list[str] = []
+    for item in _WEBUI_SOURCES:
+        path = webui_dir / item
+        found = path.rglob("*") if path.is_dir() else [path]
+        files += [entry.relative_to(webui_dir).as_posix() for entry in found if entry.is_file()]
+    digest = hashlib.sha256()
+    for name in sorted(files):
+        digest.update(name.encode() + b"\0" + (webui_dir / name).read_bytes().replace(b"\r\n", b"\n") + b"\0")
+    return digest.hexdigest()
+
+
+def _frontend_is_stale(webui_dir: Path, dist_index: Path) -> bool:
+    """产物里记着构建时的源码指纹就比指纹；旧产物没记，只能比时间（拉过代码会误报）。"""
+    try:
+        built_from = json.loads((dist_index.parent / "build-info.json").read_text(encoding="utf-8"))["source"]
+        return built_from != webui_fingerprint(webui_dir)
+    except (OSError, ValueError, KeyError, TypeError):
+        pass
+    source_mtime, _ = _latest_mtime(
+        [webui_dir / "src", webui_dir / "public", webui_dir / "index.html", webui_dir / "package.json"]
+    )
+    return source_mtime > dist_index.stat().st_mtime + 0.5
 
 
 def _run_cmd(args: list[str], *, cwd: Path, timeout: float = 15.0) -> tuple[int, str, str]:
@@ -269,13 +301,10 @@ def check_for_updates(*, fetch_remote: bool = False, project_dir: Path | None = 
     backend_needs_restart = backend_mtime > (SERVER_STARTED_AT + 0.5)
 
     webui_dir = root / "webui"
-    webui_src_mtime, _ = _latest_mtime(
-        [webui_dir / "src", webui_dir / "public", webui_dir / "index.html", webui_dir / "package.json"]
-    )
     dist_index = _dist_index_path(root)
     dist_exists = dist_index.is_file()
     dist_mtime = dist_index.stat().st_mtime if dist_exists else 0.0
-    frontend_needs_rebuild = webui_dir.is_dir() and ((not dist_exists) or (webui_src_mtime > dist_mtime + 0.5))
+    frontend_needs_rebuild = webui_dir.is_dir() and (not dist_exists or _frontend_is_stale(webui_dir, dist_index))
     dist_updated_since_boot = dist_exists and (
         _DIST_MTIME_AT_BOOT is None or dist_mtime > (_DIST_MTIME_AT_BOOT + 0.5)
     )

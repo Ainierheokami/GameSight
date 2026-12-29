@@ -1,3 +1,5 @@
+import json
+import os
 from types import SimpleNamespace
 
 from fastapi.testclient import TestClient
@@ -524,6 +526,27 @@ def test_system_info_and_update_check(tmp_path, monkeypatch) -> None:
     assert "src/gamesight/mod.py" in upd["backend_changed_files"]
     assert upd["frontend_needs_rebuild"] is True
     assert upd["has_any_update"] is True
+
+
+def test_pulling_code_after_a_build_is_not_a_stale_frontend(tmp_path) -> None:
+    """12-29：先放好构建产物再拉代码，源码时间更新，页面一直提示前端待构建，其实内容一样。"""
+    from gamesight.web import system_ops
+
+    webui = tmp_path / "webui"
+    (webui / "src").mkdir(parents=True)
+    (webui / "dist").mkdir()
+    source, index = webui / "src" / "App.tsx", webui / "dist" / "index.html"
+    source.write_bytes(b"export {};\n")
+    index.write_text("<html></html>", encoding="utf-8")
+    os.utime(index, (1000, 1000))
+    assert system_ops._frontend_is_stale(webui, index), "no fingerprint: falls back to file times"
+
+    info = index.parent / "build-info.json"
+    info.write_text(json.dumps({"source": system_ops.webui_fingerprint(webui)}), encoding="utf-8")
+    source.write_bytes(b"export {};\r\n")
+    assert not system_ops._frontend_is_stale(webui, index), "same content, newer file"
+    source.write_bytes(b"export { a };\n")
+    assert system_ops._frontend_is_stale(webui, index)
 
 
 def test_system_restart_blocks_while_running_and_applies_update(tmp_path, monkeypatch) -> None:
