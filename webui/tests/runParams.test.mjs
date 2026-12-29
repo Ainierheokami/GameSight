@@ -19,7 +19,7 @@ test("没有选项的用输入框，默认值照实写", () => {
 
 test("货币战争的模式和难度排在最前，两种模式都写明影不影响职级", () => {
   const script = JSON.parse(readFileSync(new URL("../../workspace/games/starrail/scripts/starrail_script_cw_play.json", import.meta.url), "utf8"));
-  assert.deepEqual(script.params.slice(0, 2).map((item) => item.name), ["mode", "difficulty"]);
+  assert.deepEqual(script.params.slice(0, 3).map((item) => item.name), ["mode", "goal", "difficulty"]);
   assert.match(defaultText(script.params[0]), /标准博弈.*能晋级/);
   assert.match(optionsOf(script.params[0])[1][1], /超频博弈.*不能晋级/);
 });
