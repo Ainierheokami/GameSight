@@ -12,6 +12,7 @@ import re
 import sys
 import threading
 import time
+from contextvars import ContextVar
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Annotated, Any, Iterable
@@ -44,20 +45,73 @@ from gamesight.profiles import ScriptProfile
 from gamesight.storage import app_paths, read_json, safe_id, write_json
 from gamesight.platform_windows import enable_per_monitor_dpi_awareness
 from gamesight.core import view_only
+from gamesight.core.callers import HEADER as CALLER_HEADER, LOCAL, META_KEY, Caller, CallerBook, is_remote_source
 from gamesight.web.agent_access import MESSAGE as AGENT_REFUSED
-from gamesight.web.app import capture_manager, log_service, profile_registry, script_runner
+from gamesight.web.app import capture_manager, log_service, profile_registry, remote_settings, script_runner
 
 _calls = mcp_follow.CallTracker()
 # 默认会悄悄丢掉不认识的参数，调用方以为生效了其实没有；改成报错。要在注册工具之前设。
 ArgModelBase.model_config["extra"] = "forbid"
 
 
+# 这次调用带来的身份票据；没带是 None。同时处理的几个调用各有各的，放进线程池也跟着走
+_ticket: ContextVar[object | None] = ContextVar("gamesight_ticket", default=None)
+_caller_book = CallerBook(remote_settings)
+
+# 不能用这台电脑上的游戏的人能用的工具：看有什么能跑，和对着远程电脑做的。能不能看、能不能操作由 WebUI 判断
+_REMOTE_TOOLS = frozenset(
+    {
+        "list_runnables", "step_reference", "inspect_script", "validate_script", "get_game_guide",
+        "list_capture_sources", "get_capture_status", "auto_bind_capture", "capture_snapshot", "read_screen_text",
+        "test_template", "detect_ui_objects", "pick_ui_object", "probe_step",
+        "start_run", "stop_run", "get_run_result", "assist_act", "assist_finish",
+        "list_remote_windows", "request_remote_control", "remote_control_status",
+    }
+)  # fmt: skip
+
+
+def _caller() -> Caller | None:
+    """这次是谁在用；没带票据返回 None。每次都按现在的权限，5 秒内不重复问。"""
+    ticket = _ticket.get()
+    return None if ticket is None else _caller_book.resolve(ticket)
+
+
+def _only_remote() -> bool:
+    """带了票据，而且不能用这台电脑上的游戏。"""
+    caller = _caller()
+    return caller is not None and not caller.local
+
+
+def _may_read(source: str) -> bool:
+    """能不能看对着这台电脑的画面和运行细节。没说是谁的，只能看本机的。"""
+    caller = _caller()
+    return source == LOCAL if caller is None else caller.may_watch(source)
+
+
+def _check_tool(name: str) -> None:
+    if name not in _REMOTE_TOOLS and _only_remote():
+        raise PermissionError(_caller().why_not(LOCAL))
+
+
 class _TrackedMCP(FastMCP):
-    """记下正在处理的调用，换版本退出时不打断它们。"""
+    """记下正在处理的调用，换版本退出时不打断它们；顺便取出这次是替谁调用的。"""
 
     async def call_tool(self, name, arguments):
         with _calls:
-            return await super().call_tool(name, arguments)
+            token = _ticket.set(self._given_ticket())
+            try:
+                if _ticket.get() is not None:
+                    await anyio.to_thread.run_sync(_check_tool, name)
+                return await super().call_tool(name, arguments)
+            finally:
+                _ticket.reset(token)
+
+    def _given_ticket(self) -> object | None:
+        try:
+            meta = self.get_context().request_context.meta
+        except (LookupError, ValueError):  # 不是从协议里来的，测试里直接调用
+            return None
+        return (getattr(meta, "model_extra", None) or {}).get(META_KEY)
 
 
 mcp = _TrackedMCP(
@@ -72,6 +126,8 @@ mcp = _TrackedMCP(
         "report 是这次运行的真实数据（用时、消耗体力、脚本记下的数字、等待、求助），汇报只用它有的数，没有的不要编；以前的运行用 list_runs 查。\n"
         "state=needs_help 表示脚本停在原地等你帮忙：看截图和 assist，用 assist_act 点几下把画面弄好（只有这时候能直接操作），"
         "再用 assist_finish 让它重试或往下走，然后接着轮询到结束。付费、抽卡、分解丢弃、账号设置的界面一律不点，交给用户。\n"
+        "帮别人玩他自己电脑上的游戏：list_capture_sources 找到他的电脑（remote: 开头）→ list_remote_windows 看有哪些窗口 → "
+        "request_remote_control 申请操作，等他在自己电脑上点同意 → 再 start_run。\n"
         "scripts[] 里若有 skipped_steps，说明内部有动作没命中被跳过，要核查是否真做成。\n"
         "试错与写脚本的黄金循环（不要建一堆 tmp 临时脚本试点击！）：\n"
         "1. get_run_result / get_logs(level=WARN) 查失败步骤与画面认出的文字；\n"
@@ -214,6 +270,15 @@ def _web_connection_error(method: str, path: str, error: BaseException, timeout:
     )
 
 
+def _caller_headers() -> dict[str, str]:
+    """把票据转给 WebUI，由它按这个人的权限放行。写得不对的也要带上，不能当成没带。"""
+    ticket = _ticket.get()
+    if ticket is None:
+        return {}
+    good = isinstance(ticket, str) and ticket.isascii() and ticket.isprintable()
+    return {CALLER_HEADER: ticket if good else "?"}
+
+
 def _web_json(
     method: str,
     path: str,
@@ -223,6 +288,7 @@ def _web_json(
 ) -> dict[str, object]:
     data = json.dumps(payload).encode("utf-8") if payload is not None else None
     headers = {"Content-Type": "application/json"} if data is not None else {}
+    headers.update(_caller_headers())
     headers["Connection"] = "close"
     request = Request(
         f"{_WEB_API_BASE}{path}",
@@ -254,7 +320,7 @@ def _web_json(
 
 
 def _web_bytes(path: str, *, timeout: float = _WEB_TIMEOUT_SECONDS) -> bytes:
-    request = Request(f"{_WEB_API_BASE}{path}", headers={"Connection": "close"})
+    request = Request(f"{_WEB_API_BASE}{path}", headers={**_caller_headers(), "Connection": "close"})
     last_error: Exception | None = None
     for attempt in range(2):
         try:
@@ -275,6 +341,10 @@ def _web_bytes(path: str, *, timeout: float = _WEB_TIMEOUT_SECONDS) -> bytes:
     raise _web_connection_error("GET", path, last_error, timeout)
 
 
+# 上一次查到的状态是不是去掉了细节的（来的人看不了那台电脑）
+_limited: ContextVar[bool] = ContextVar("gamesight_limited_status", default=False)
+
+
 def _web_status(*, require_elevated: bool = False, raise_on_error: bool = False) -> ExecutionStatus | None:
     try:
         response = _web_json("GET", "/api/execution/status")
@@ -290,7 +360,9 @@ def _web_status(*, require_elevated: bool = False, raise_on_error: bool = False)
     if not isinstance(raw_status, dict):
         raise RuntimeError("GameSight WebUI 状态响应缺少 status。")
     fields = ExecutionStatus.__dataclass_fields__
-    return ExecutionStatus(**{key: value for key, value in raw_status.items() if key in fields})
+    status = ExecutionStatus(**{key: value for key, value in raw_status.items() if key in fields})
+    _limited.set(response.get("limited") is True)
+    return status
 
 
 def _preferred_backend() -> str:
@@ -304,13 +376,16 @@ def _preferred_backend() -> str:
       checked accurately by ``_ensure_input_access`` when sending input.
     When running in tests or embedded Python, default to 'local'.
     """
-    if not _is_mcp_console_entrypoint():
-        return "local"
-
-    if _web_status(require_elevated=False, raise_on_error=False) is not None:
+    if _is_mcp_console_entrypoint() and _web_status(require_elevated=False, raise_on_error=False) is not None:
         return "web"
-
+    _require_local_caller()
     return "local"
+
+
+def _require_local_caller() -> None:
+    """WebUI 没开就只剩这台电脑，不能用它的人到这里为止。"""
+    if _only_remote():
+        raise RuntimeError(_caller().problem or "GameSight WebUI 没开，用不了远程电脑，让用户先打开它。")
 
 
 def _backend_status(backend: str) -> ExecutionStatus:
@@ -1568,18 +1643,23 @@ def _capture_backend() -> str:
                 return "web"
         except Exception:
             pass
+    _require_local_caller()
     return "local"
 
 
 def list_capture_sources() -> dict[str, object]:
     """List the visible windows of configured games and the computers seen through remote assist."""
 
+    more: dict[str, object] = {}
     if _capture_backend() == "web":
-        sources = _web_json("GET", "/api/capture/sources").get("sources") or []
+        answer = _web_json("GET", "/api/capture/sources")
+        sources = answer.get("sources") or []
+        more = {key: answer[key] for key in ("caller", "in_use_by") if answer.get(key)}
     else:
-        found = capture_manager.all_sources() if capture_manager.agent_may_watch() else capture_manager.sources()
+        remote_too = _caller() is None and capture_manager.agent_may_watch()
+        found = capture_manager.all_sources() if remote_too else capture_manager.sources()
         sources = [source.json() for source in found]
-    return {"sources": [source for source in sources if isinstance(source, dict) and _is_game_source(source)]}
+    return {"sources": [source for source in sources if isinstance(source, dict) and _is_game_source(source)], **more}
 
 
 def _is_game_source(source: dict[str, object]) -> bool:
@@ -1619,8 +1699,9 @@ def get_capture_status() -> dict[str, object]:
 def _require_agent_access() -> None:
     """WebUI 没开、画面在本进程里时由这里判断；开着时由 WebUI 判断。"""
 
-    if _capture_backend() != "web" and view_only.is_remote(capture_manager.selected) and not capture_manager.agent_may_watch():
-        raise PermissionError(AGENT_REFUSED)
+    if _capture_backend() != "web" and view_only.is_remote(capture_manager.selected):
+        if _caller() is not None or not capture_manager.agent_may_watch():
+            raise PermissionError(AGENT_REFUSED)
 
 
 def _remote_selected() -> bool:
@@ -1641,6 +1722,8 @@ def _bind_remote(source_id: str) -> dict[str, object]:
     if _capture_backend() == "web":
         result = dict(_web_json("POST", f"/api/capture/source/{quote(source_id, safe=':')}", {}))
     else:
+        if _caller() is not None:
+            raise RuntimeError("GameSight WebUI 没开，用不了远程电脑，让用户先打开它。")
         if not capture_manager.agent_may_watch():
             raise PermissionError(AGENT_REFUSED)
         if script_runner.get_status().is_running:
@@ -1650,8 +1733,83 @@ def _bind_remote(source_id: str) -> dict[str, object]:
         except KeyError:
             raise ValueError(f"没有这个远程来源：{source_id}，先用 list_capture_sources 看看") from None
         result = {"selected": capture_manager.selected_json()}
-    note = f"{view_only.MESSAGE}：能截图、找图、认字，不能点击、按键、启停游戏。status 写着现在的状态，要等对方同意的话用 get_capture_status 再看。"
+    note = "现在能截图、找图、认字。status 写着现在的状态，要等对方同意的话用 get_capture_status 再看。"
+    note += "要操作就用 request_remote_control 申请。" if _caller() is not None else f"{view_only.MESSAGE}，不能点击、按键、启停游戏。"
     return {**result, "capture_bound": True, "view_only": True, "note": note}
+
+
+def _remote_status(source_id: str = "") -> dict[str, Any] | None:
+    """选着的远程电脑现在的样子；没选着（或不是 ``source_id``）返回 None。"""
+    selected = _web_json("GET", "/api/capture/status").get("selected")
+    ours = isinstance(selected, dict) and selected.get("kind") == view_only.REMOTE_KIND
+    return selected if ours and source_id in ("", selected.get("id")) else None
+
+
+def _require_web_for_remote() -> None:
+    if _capture_backend() != "web":
+        raise RuntimeError("GameSight WebUI 没开，用不了远程电脑，让用户先打开它。")
+
+
+def _control_state(selected: dict[str, Any] | None) -> dict[str, object]:
+    """申请操作到哪一步了。"""
+    if selected is None:
+        return {"state": "none", "next": "现在没有选着远程电脑。"}
+    control = selected.get("control") if isinstance(selected.get("control"), dict) else {}
+    base = {"source_id": selected.get("id"), "picture": selected.get("status"), "window": control.get("window"), "game_id": control.get("game_id")}
+    if selected.get("stopped"):
+        return {**base, "state": "ended", "reason": selected.get("status"), "next": "已经停了。对方没同意就别马上再申请，先问问他。"}
+    if control.get("state") == "asking":
+        return {**base, "state": "waiting", "next": "等对方在自己电脑上点同意，过几秒用 remote_control_status 再看。"}
+    if control.get("state") == "ready":
+        paused = control.get("paused")
+        return {**base, "state": "paused" if paused else "ready", "next": "对方在用电脑，他停手后会接着做。" if paused else "可以 start_run 跑这个游戏的脚本了。"}
+    if control.get("problem"):
+        return {**base, "state": "ended", "reason": control["problem"], "next": "没在操作。对方没同意就别马上再申请，先问问他。"}
+    return {**base, "state": "watching", "next": "只在看，没有申请操作。"}
+
+
+def list_remote_windows(source_id: str) -> dict[str, object]:
+    """对方电脑上有哪些窗口；还没在看就先要画面。"""
+    source_id = source_id.strip()
+    if not is_remote_source(source_id):
+        raise ValueError("source_id 填 list_capture_sources 里 remote: 开头的")
+    _require_web_for_remote()
+    selected = _remote_status(source_id)
+    if selected is None or selected.get("stopped"):
+        selected = _bind_remote(source_id).get("selected")
+    if not isinstance(selected, dict) or not selected.get("live"):
+        status = selected.get("status") if isinstance(selected, dict) else ""
+        return {"source_id": source_id, "windows": [], "status": status, "next": "画面还没来，可能在等对方同意。过几秒再调一次。"}
+    windows = _web_json("GET", "/api/capture/remote/windows", timeout=15.0).get("windows") or []
+    keep = ("id", "title", "app", "minimized", "game_id")
+    return {
+        "source_id": source_id,
+        "windows": [{key: item[key] for key in keep if key in item} for item in windows if isinstance(item, dict)],
+        "next": "只能申请操作带 game_id 的窗口。没有要的游戏，就让对方先把它打开。",
+    }
+
+
+def request_remote_control(source_id: str, window: str, game_id: str) -> dict[str, object]:
+    """向对方申请操作一个游戏窗口，马上返回。"""
+    _require_web_for_remote()
+    payload = {"source_id": source_id.strip(), "window": window.strip(), "game_id": game_id.strip()}
+    if not all(payload.values()):
+        raise ValueError("source_id、window、game_id 都要填，从 list_remote_windows 拿")
+    selected = _web_json("POST", "/api/capture/remote/control", payload, timeout=20.0).get("selected")
+    _audit("request_remote_control", **payload)
+    return _control_state(selected if isinstance(selected, dict) else None)
+
+
+def remote_control_status(stop: bool = False) -> dict[str, object]:
+    """申请到哪一步了；``stop`` 就停下操作，画面也不看了。"""
+    _require_web_for_remote()
+    selected = _remote_status()
+    if stop and selected is not None:
+        operating = bool((selected.get("control") or {}).get("state"))
+        _web_json("POST", "/api/capture/remote/control/stop" if operating else "/api/capture/stop", {}, timeout=10.0)
+        _audit("stop_remote_control", source_id=selected.get("id"))
+        return {"source_id": selected.get("id"), "state": "ended", "reason": "已经停了", "next": "不用再查。"}
+    return _control_state(selected)
 
 
 def auto_bind_capture(
@@ -1709,6 +1867,8 @@ def _current_frame():
     status = get_capture_status()
     if status.get("remote_hidden"):
         raise PermissionError(AGENT_REFUSED)
+    if not status.get("selected") and _only_remote():
+        raise RuntimeError(f"{status.get('note') or ''}先用 list_capture_sources 找到远程电脑，再用 auto_bind_capture(source_id=...) 选。")
     if not status.get("selected"):
         raise RuntimeError(
             "还没绑定游戏窗口：游戏开着就 auto_bind_capture(game_id=...)，没开就 launch_game(game_id=...) 启动并绑定。"
@@ -2113,6 +2273,14 @@ def detect_ui_objects(
     }
 
 
+def _may_pick(selected: object) -> bool:
+    """编号是谁都能报的，先看这个人能不能看认编号时的那台电脑。"""
+    source = str(selected.get("id") or "") if isinstance(selected, dict) else ""
+    if _caller() is None:
+        return True
+    return _may_read(source if is_remote_source(source) else LOCAL)
+
+
 def pick_ui_object(
     object_id: int = 0,
     action: str = "crop",
@@ -2140,6 +2308,8 @@ def pick_ui_object(
             sess = _PICKER_SESSIONS.get((session_id or "latest").strip() or "latest")
         if not sess:
             raise ValueError("还没有对象选择器会话：请先调用 detect_ui_objects 扫描画面生成编号，或传 x / y 使用 PS 点选吸附。")
+        if not _may_pick(sess.get("selected")):
+            raise PermissionError("这个编号是在别人的画面上认出来的，先用 detect_ui_objects 扫描现在的画面。")
         objects_map = sess["objects"]
         target_obj = objects_map.get(int(object_id))
         if target_obj is None:
@@ -2499,7 +2669,7 @@ def list_runnables() -> dict[str, object]:
     ]
     return {
         "version": __version__,
-        "workspace": str(profile_registry.paths.workspace_dir),
+        **({} if _only_remote() else {"workspace": str(profile_registry.paths.workspace_dir)}),
         "note": (
             "start_run 只接受 scripts[]/tasks[] 中出现的 id；game_id 仅表示脚本绑定的游戏，不能作为 start_run 的目标。"
             "游戏没开时用 launch_game(game_id) 启动。"
@@ -2564,7 +2734,9 @@ def start_run(
     run_id = _new_run_id(target_id)
     launch = _launch_options(run_id, assist, assist_timeout_seconds)
     notes: dict[str, object] = {}
-    if backend == "web":
+    if _only_remote():
+        log_since_id = 0  # 日志里混着别人的，这种运行的结果都从报告里拿
+    elif backend == "web":
         log_since_id = _web_log_cursor()
     else:
         recent = log_service.list(limit=1)
@@ -2584,6 +2756,7 @@ def start_run(
             "assist": bool(assist),
         },
     )
+    source = str(capture_manager.selected.id) if backend != "web" and view_only.is_remote(capture_manager.selected) else ""
     if backend == "web":
         try:
             encoded_target = quote(target_id, safe="")
@@ -2595,6 +2768,7 @@ def start_run(
                 started = _web_json("POST", f"/api/tasks/{encoded_target}/run{resume}", {"params": params, **launch})
                 extra = {"script_count": len(task.scripts)}
             notes = _old_web_note(started)
+            source = str(started.get("source") or "")
         except Exception:
             _RUN_HISTORY.pop(run_id, None)
             if run_id in _RUN_ORDER:
@@ -2612,6 +2786,9 @@ def start_run(
             target=script_runner.run_task, args=(task, mapping), kwargs=options, name=f"mcp-run-{target_id}", daemon=True
         ).start()
         extra = {"script_count": len(task.scripts)}
+    if source:
+        _RUN_HISTORY[run_id]["source"] = source
+        _remember_run(run_id, _RUN_HISTORY[run_id])
     return {
         "started": True,
         "run_id": run_id,
@@ -2642,7 +2819,7 @@ def _old_web_note(started: dict[str, object]) -> dict[str, object]:
 def stop_run() -> dict[str, object]:
     """Stop the currently running script or task."""
     backend = str(_RUN_HISTORY.get(_RUN_ORDER[-1], {}).get("backend", "")) if _RUN_ORDER else ""
-    if backend not in {"local", "web"}:
+    if backend not in {"local", "web"} or _caller() is not None:
         backend = _preferred_backend()
     current = _backend_status(backend)
     if not current.is_running:
@@ -2687,6 +2864,7 @@ def _adopt_external_run() -> str:
             "backend": backend,
             "result": None,
             "assist": status.assist_enabled,
+            **({"source": status.source} if status.source else {}),
         },
     )
     return run_id
@@ -2694,7 +2872,7 @@ def _adopt_external_run() -> str:
 
 def _log_id_before(backend: str, started_at: float) -> int:
     """这次运行开始之前最后一条日志的 id。"""
-    if backend != "web":
+    if backend != "web" or _only_remote():
         return 0
     began = datetime.fromtimestamp(started_at - 1).strftime("%Y-%m-%d %H:%M:%S")
     try:
@@ -2727,6 +2905,8 @@ def get_run_result(run_id: str = "", wait_seconds: float = 0) -> dict[str, objec
     if not key:
         raise ValueError("No run has been started yet; call start_run first.")
     meta = _get_run_meta(key)
+    if meta is None and not _may_read(LOCAL):
+        return _result_from_report(key) or _text_only(key)
     if meta is None:
         disk_res = _check_disk_artifact_result(key)
         if disk_res is not None:
@@ -2748,16 +2928,20 @@ def get_run_result(run_id: str = "", wait_seconds: float = 0) -> dict[str, objec
 def _observe(run_id: str) -> dict[str, object]:
     meta = _get_run_meta(run_id)
     if meta is None:
-        disk_res = _check_disk_artifact_result(run_id)
+        disk_res = _check_disk_artifact_result(run_id) if _may_read(LOCAL) else None
         if disk_res is not None:
             return disk_res
         raise ValueError(f"Unknown run id: {run_id}")
 
+    # 对着远程跑的结果不缓存也不存盘：每次按现在的权限给
+    source = str(meta.get("source") or "")
+    if not _may_read(source):
+        return _text_only(run_id)
     cached = meta.get("result")
-    if isinstance(cached, dict):
+    if isinstance(cached, dict) and not source:
         return cached
 
-    disk_res = _check_disk_artifact_result(run_id)
+    disk_res = _check_disk_artifact_result(run_id) if not source else None
     if disk_res is not None and isinstance(disk_res, dict):
         meta["result"] = disk_res
         _remember_run(run_id, meta)
@@ -2767,6 +2951,10 @@ def _observe(run_id: str) -> dict[str, object]:
     status = _backend_status(backend)
     # 新版执行器会报自己的 run_id，按它对；旧版只能按目标猜
     matched = status.run_id == run_id if status.run_id else bool(status.target_id) and status.target_id == meta["target_id"]
+    if matched and status.source and not source:
+        source = meta["source"] = status.source
+    if (_limited.get() and (matched or _caller() is None) and backend == "web") or not _may_read(source):
+        return _text_only(run_id)
     base = {
         "run_id": run_id,
         "kind": meta["kind"],
@@ -2794,17 +2982,14 @@ def _observe(run_id: str) -> dict[str, object]:
         else status.started_at >= queued_at - 2.0
     )
     if matched and status.status in _TERMINAL_STATES and (is_fresh_status or status.started_at == 0.0):
-        built = _build_terminal_result(run_id, meta, status)
-        meta["result"] = built
-        _remember_run(run_id, meta)
-        return built
+        return _keep_result(run_id, meta, _build_terminal_result(run_id, meta, status))
     report = _fetch_report(run_id, backend)
+    if report is not None and not _may_read(str(report.get("source") or "")):
+        return _text_only(run_id)
     if report is not None and report.get("outcome") != "running":
         # 执行器已经在跑别的，或 WebUI 重启过；报告里有这次的结局
-        built = _build_terminal_result(run_id, meta, _status_from_report(report), report)
-        meta["result"] = built
-        _remember_run(run_id, meta)
-        return built
+        meta["source"] = str(report.get("source") or "")
+        return _keep_result(run_id, meta, _build_terminal_result(run_id, meta, _status_from_report(report), report))
     if time.time() - float(meta["queued_at"]) <= _START_GRACE_SECONDS:
         return {
             **base,
@@ -2821,6 +3006,55 @@ def _observe(run_id: str) -> dict[str, object]:
             "该运行可能已被 WebUI 等其他入口的执行覆盖。"
         ),
         "async_continuation": _async_continuation("stale", run_id, terminal=True),
+    }
+
+
+def _keep_result(run_id: str, meta: dict[str, object], built: dict[str, object]) -> dict[str, object]:
+    if not meta.get("source"):
+        meta["result"] = built
+        _remember_run(run_id, meta)
+    return built
+
+
+_TEXT_ONLY_NOTE = "这次运行的画面、认出的字和报错细节只给能看那台电脑的人，这里只有文字状态。"
+
+
+def _text_only(run_id: str) -> dict[str, object]:
+    """看不了那台电脑的人（包括没说是谁的程序代查）只拿到文字状态。"""
+    if _preferred_backend() == "web":
+        try:
+            found: dict[str, Any] | None = _web_json("GET", f"/api/runs/{quote(run_id, safe='')}/outcome")
+        except RuntimeError as error:
+            if "(404)" not in str(error):
+                raise
+            found = None
+    else:
+        found = script_runner.run_outcome(run_id)
+    if found is None:
+        meta = _get_run_meta(run_id)
+        if meta is not None and time.time() - float(meta["queued_at"]) <= _START_GRACE_SECONDS:  # type: ignore[arg-type]
+            return {"run_id": run_id, "state": "running", "note": "等待执行线程启动", "async_continuation": _async_continuation("running", run_id, terminal=False)}
+        raise ValueError(f"Unknown run id: {run_id}")
+    base = {key: found.get(key) for key in ("run_id", "kind", "target_id", "target_name", "elapsed_seconds", "step_index", "total_steps", "paused") if key in found}
+    outcome, asking = str(found.get("outcome")), str(found.get("needs_help") or "")
+    if outcome == "running":
+        state = "needs_help" if asking else "running"
+        return {
+            **base,
+            "state": state,
+            "note": ("脚本停着等人处理。" if asking else "") + _TEXT_ONLY_NOTE,
+            "async_continuation": _async_continuation(
+                state, run_id, terminal=False, assist=bool(found.get("assist_enabled")), attention_id=asking
+            ),
+        }
+    state = {"failed": "failed", "cancelled": "stopped"}.get(outcome, "completed")
+    return {
+        **base,
+        "state": state,
+        "outcome": outcome,
+        "success": outcome == "succeeded",
+        "note": _TEXT_ONLY_NOTE,
+        "async_continuation": _async_continuation(state, run_id, terminal=True),
     }
 
 
@@ -2849,7 +3083,10 @@ def _result_from_report(run_id: str) -> dict[str, object] | None:
     report = _fetch_report(run_id, backend)
     if report is None:
         return None
+    if not _may_read(str(report.get("source") or "")):
+        return _text_only(run_id)
     meta: dict[str, object] = {
+        "source": report.get("source") or "",
         "kind": report.get("target_type"),
         "target_id": report.get("target_id"),
         "target_name": report.get("target_name"),
@@ -3067,7 +3304,8 @@ def _skips_from_logs(records: list[tuple[str, str]]) -> list[dict[str, object]]:
 
 def _run_outcome(status: ExecutionStatus, scripts: list[dict[str, object]]) -> tuple[str, str]:
     if status.status == "stopped":
-        return "cancelled", "运行被手动停止。"
+        reason = status.error_message or ""
+        return "cancelled", reason if reason and "手动" not in reason else "运行被手动停止。"
     if status.status != "completed":
         return "failed", f"运行中断：{status.error_message or '未知错误'}"
     skipped = [item for item in scripts if item.get("outcome") == "skipped"]
@@ -3126,6 +3364,10 @@ def _restart_hint(hint: dict[str, object], meta: dict[str, object], status: Exec
     hint["next"] = f"游戏卡死了，点什么都没有反应，不用再看画面。{again}处理办法：{steps}。"
 
 
+class _NotKept(Exception):
+    pass
+
+
 def _build_terminal_result(
     run_id: str, meta: dict[str, object], status: ExecutionStatus, report: dict[str, object] | None = None
 ) -> dict[str, object]:
@@ -3133,10 +3375,14 @@ def _build_terminal_result(
     from_report = report is not None
     if report is None and status.run_id == run_id:
         report = _fetch_report(run_id, str(meta.get("backend", "local")), wait_finished=True)
+        # 对着远程跑的，日志里混着别的；警告和错误从报告里拿
+        from_report = report is not None and bool(meta.get("source"))
     if from_report:
         found = [item for item in report.get("issues") or [] if isinstance(item, dict)]  # type: ignore[union-attr]
         records = [(str(item.get("level", "")).upper(), str(item.get("message", ""))) for item in found]
         lines = [f"[{level}] {message}" for level, message in records]
+    elif meta.get("source"):
+        records, lines = [], []
     elif meta.get("backend") == "web":
         query = urlencode({"since_id": int(meta.get("log_since_id", 0)), "limit": 0})
         response = _web_json("GET", f"/api/logs?{query}")
@@ -3195,6 +3441,8 @@ def _build_terminal_result(
     if outcome == "failed":
         payload.update(_rescue_hint(meta, status, scripts))
     try:
+        if meta.get("source"):  # 别人屏幕上的字不另外存文件
+            raise _NotKept
         saved = mcp_artifacts.save_run_artifacts(run_id, result=payload, log_lines=lines, screenshot_data_uri=snapshot)
         files = saved["files"]
         base_url = mcp_artifacts.artifact_base_url()
@@ -3210,6 +3458,8 @@ def _build_terminal_result(
         )
         if "screenshot" in files:
             payload["screenshot_path"] = str(Path(saved["directory"]) / files["screenshot"])
+    except _NotKept:
+        pass
     except Exception as error:
         payload["artifact_error"] = str(error)
     return {
@@ -3635,7 +3885,7 @@ async def _mcp_close_game(game_id: str) -> dict[str, object]:
     return await anyio.to_thread.run_sync(lambda: close_game(game_id))
 
 
-@mcp.tool(name="list_capture_sources", description="列出已添加游戏的可见窗口（捕获源），用户允许 agent 看远程画面时还有别人电脑的画面（kind=remote，view_only=true：只能看，不能操作）。本机游戏一般不用查，auto_bind_capture 会按游戏自动找窗口。")
+@mcp.tool(name="list_capture_sources", description="列出已添加游戏的可见窗口（捕获源），还有这个人能用的远程电脑（kind=remote，may_operate 是能不能申请操作）。本机游戏一般不用查，auto_bind_capture 会按游戏自动找窗口。")
 async def _mcp_list_capture_sources() -> dict[str, object]:
     return await anyio.to_thread.run_sync(list_capture_sources)
 
@@ -3648,7 +3898,7 @@ async def _mcp_get_capture_status() -> dict[str, object]:
 @mcp.tool(
     name="auto_bind_capture",
     description="按游戏（game_id）或进程名 / 窗口标题等待并绑定游戏窗口为捕获源，只能绑已添加的游戏。截图、找图前必须先绑上。"
-    "看远程画面时只传 source_id（list_capture_sources 里 remote: 开头的），对方可能会看到弹窗；远程画面只能看，不能操作，停了要重新绑。",
+    "看远程画面时只传 source_id（list_capture_sources 里 remote: 开头的），对方可能会看到弹窗，停了要重新绑。",
 )
 async def _mcp_auto_bind_capture(
     game_id: str = "",
@@ -3660,6 +3910,34 @@ async def _mcp_auto_bind_capture(
     return await anyio.to_thread.run_sync(
         lambda: auto_bind_capture(game_id, process_name, window_title, wait_seconds, source_id)
     )
+
+
+@mcp.tool(
+    name="list_remote_windows",
+    description="看一台远程电脑上开着哪些窗口。source_id 用 list_capture_sources 里 remote: 开头的；对方可能要先点同意给看屏幕。",
+)
+async def _mcp_list_remote_windows(source_id: str) -> dict[str, object]:
+    return await anyio.to_thread.run_sync(lambda: list_remote_windows(source_id))
+
+
+@mcp.tool(
+    name="request_remote_control",
+    description="申请操作对方的一个游戏窗口。马上返回，对方要在自己电脑上点同意；同意后用 start_run 跑这个游戏的脚本。",
+)
+async def _mcp_request_remote_control(
+    source_id: str,
+    window: Annotated[str, Field(description="list_remote_windows 里的窗口 id")],
+    game_id: Annotated[str, Field(description="那个窗口的 game_id")],
+) -> dict[str, object]:
+    return await anyio.to_thread.run_sync(lambda: request_remote_control(source_id, window, game_id))
+
+
+@mcp.tool(
+    name="remote_control_status",
+    description="看操作远程窗口的申请到哪一步了：waiting 等对方同意，ready 能操作，paused 对方在用电脑，ended 停了。stop=true 就停下，用完了要停。",
+)
+async def _mcp_remote_control_status(stop: bool = False) -> dict[str, object]:
+    return await anyio.to_thread.run_sync(lambda: remote_control_status(stop))
 
 
 @mcp.tool(
@@ -3785,7 +4063,7 @@ async def _mcp_get_run_result(run_id: str = "", wait_seconds: float = 0) -> Call
                 content.append(_jpeg_content(view))
         except Exception:
             pass
-    if payload.get("state") == "needs_help":
+    if payload.get("state") == "needs_help" and isinstance(payload.get("assist"), dict):
         assist_id = str(payload["assist"].get("id", ""))  # type: ignore[union-attr]
         view = await anyio.to_thread.run_sync(lambda: _assist_view(assist_id))
         if view:

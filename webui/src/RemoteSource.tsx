@@ -83,7 +83,7 @@ const situation = (selected: Source) => {
   if (control.state === "asking") return `${selected.status || "正在连接"}。已经申请操作，等对方同意。`;
   return control.paused
     ? `${PAUSED[control.paused] ?? "对方那边暂停了"}。对方停手后脚本会自己接着做。`
-    : "能操作这个窗口。对方一动鼠标键盘就停手，脚本要由你在这里启动。";
+    : "能操作这个窗口。对方一动鼠标键盘就停手。脚本可以在这里启动，也可以由有权的人让 agent 启动。";
 };
 
 /** 选着远程来源时的状态、范围选择和操作申请。 */
@@ -240,7 +240,11 @@ export function RemoteSettingsCard({ onSaved }: { onSaved: () => void }) {
   return (
     <section className="tool-card remote-card">
       <h2>远程画面</h2>
-      <p>把 Foxran 远程协助里对方电脑的画面当成画面来源。只能看，不能操作；对方可能会看到弹窗，同意后才有画面。</p>
+      <p>把 Foxran 远程协助里对方电脑的画面当成画面来源。对方可能会看到弹窗，同意后才有画面；要操作他的游戏窗口，每次都要他再亲手同意。</p>
+      <p>
+        在聊天里让 agent 用时，Foxran 会说明是谁在用：每个人只能看、操作自己的电脑和别人分享给他的电脑，这台电脑上的游戏只给 Foxran
+        里允许的人用。谁能用、怎么收回，都在 Foxran 的远程协助里改。同一时间只对着一台电脑，别人正在用时要等他用完，或者 5 分钟没动静。
+      </p>
       {saved.state === "loading" && <p role="status">正在读取设置…</p>}
       {saved.state === "outdated" && <p className="remote-problem">后端还没有这个设置。更新 GameSight 并重启服务后就能用。</p>}
       {saved.state === "failed" && (
@@ -274,13 +278,15 @@ export function RemoteSettingsCard({ onSaved }: { onSaved: () => void }) {
               placeholder={saved.data.token_set ? "已设置，不改就留空" : "从 Foxran 的远程协助设置里复制"}
               onChange={(event) => setToken(event.target.value)}
             />
-            <small>只存在这台电脑上。</small>
+            <small>只存在这台电脑上。取画面和核对是谁在用都靠它，没填的话 Foxran 里谁都用不了 GameSight。</small>
           </label>
           <label className="remote-check">
             <input type="checkbox" checked={agentAccess} onChange={(event) => setAgentAccess(event.target.checked)} />
             <span>
-              允许 agent 看远程画面
-              <small>默认关。谁能让 agent 用 GameSight，谁就能看到对方的画面；agent 接在群聊里时，群里的人都算。</small>
+              允许没说明是谁在用的 agent 看远程画面
+              <small>
+                默认关，一般不用开。只管别的 MCP 客户端和旧版 Foxran：打开后，谁能让它们用 GameSight，谁就能看到对方的画面，但还是不能操作。
+              </small>
             </span>
           </label>
           <div className="remote-actions">

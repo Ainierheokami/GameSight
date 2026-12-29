@@ -202,6 +202,8 @@ class ExecutionStatus:
     assist: dict[str, Any] | None = None
     # 步骤失败时会不会先求助
     assist_enabled: bool = False
+    # 对着哪台电脑跑的：远程是 remote:<协助编号>，本机是空的
+    source: str = ""
 
     def json(self) -> dict[str, Any]:
         return {
@@ -235,6 +237,7 @@ class ExecutionStatus:
             "run_id": self.run_id,
             "assist": self.assist,
             "assist_enabled": self.assist_enabled,
+            "source": self.source,
         }
 
 
@@ -926,6 +929,9 @@ class ScriptRunner(RecoverMixin, ScreenNavMixin, RunSupportMixin):
         self._quiet_wait_limit: float | None = None
         # 这次运行是看着远程画面开始的：中途来源没了也不能转去操作本机
         self._watch_only_run = False
+        # 这次运行对着哪个来源（见 ExecutionStatus.source）；没在跑时是 None。换了就停，不能接着操作另一台
+        self._run_source: str | None = None
+        self._stop_reason = ""
 
         self._init_run_support()
         self._init_recover()
@@ -957,12 +963,28 @@ class ScriptRunner(RecoverMixin, ScreenNavMixin, RunSupportMixin):
     def watching_remote(self) -> bool:
         return self._watch_only_run or view_only.active()
 
+    def selected_source(self) -> str:
+        """现在选着哪台电脑的画面：远程来源的编号，本机是空的。"""
+        selected = getattr(self._capture_manager, "selected", None)
+        return str(selected.id) if view_only.is_remote(selected) else ""
+
+    def running_source(self) -> str | None:
+        """正在跑的对着哪台电脑；没在跑是 None。"""
+        return self._run_source
+
+    def _turned_away(self) -> bool:
+        """对着远程跑的时候，画面换成了另一台远程电脑。"""
+        now = self.selected_source()
+        return bool(self._run_source and now and now != self._run_source)
+
     def _require_operable(self, what: str = "") -> None:
         if self.watching_remote():
             raise view_only.ViewOnlyError(what)
 
     def remote_input(self) -> Any | None:
         """对方同意操作时，把键鼠发给他那个窗口的控制器。"""
+        if self._turned_away():
+            return None
         return getattr(self._capture_manager, "remote_input", None) if self.watching_remote() else None
 
     def _require_remote_input(self, what: str = "") -> Any:
@@ -1508,9 +1530,12 @@ class ScriptRunner(RecoverMixin, ScreenNavMixin, RunSupportMixin):
         self._wait_while_sheltered(evt)
         return not (evt.is_set() or self._stop_event.is_set())
 
-    def stop(self) -> bool:
+    def stop(self, reason: str = "") -> bool:
+        """``reason``：不是用户点的停止时写明为什么，会进状态和报告。"""
         stopped = False
         with self._lock:
+            if self._current_status.is_running:
+                self._stop_reason = reason
             self._stop_event.set()
             self._pause_clock(False)
             self._pause_event.set()  # 唤醒挂起的暂停
@@ -1518,15 +1543,15 @@ class ScriptRunner(RecoverMixin, ScreenNavMixin, RunSupportMixin):
                 self._current_status.is_running = False
                 self._current_status.is_paused = False
                 self._current_status.status = "stopped"
-                self._current_status.error_message = "执行已被用户手动中止。"
+                self._current_status.error_message = self._stop_reason or "执行已被用户手动中止。"
                 self._current_status.elapsed_seconds = round(time.time() - self._current_status.started_at, 1)
                 stopped = True
         self._assist_desk.wake()
         if stopped:
             self._release_held_inputs()
             if (recorder := self._recorder()) is not None:
-                recorder.finish("cancelled", "运行被手动停止。")
-            log_service.warn("SCRIPT", "自动化执行流程已被用户手动中止。")
+                recorder.finish("cancelled", reason or "运行被手动停止。")
+            log_service.warn("SCRIPT", f"自动化执行停下了：{reason}" if reason else "自动化执行流程已被用户手动中止。")
             if self._overlay:
                 self._overlay.write("已中止执行")
         return stopped
@@ -1734,7 +1759,7 @@ class ScriptRunner(RecoverMixin, ScreenNavMixin, RunSupportMixin):
         self._wait_while_sheltered()
         if self._capture_manager:
             deadline = time.monotonic() + _FRAME_WAIT_SECONDS
-            while (located := self._selected_frame()) is None:
+            while (located := None if self._turned_away() else self._selected_frame()) is None:
                 source = getattr(self._capture_manager, "selected", None)
                 if view_only.is_remote(source) or self._watch_only_run:
                     # 停了就马上报原因；不去找本机的游戏窗口，也不重新要画面
@@ -1759,11 +1784,14 @@ class ScriptRunner(RecoverMixin, ScreenNavMixin, RunSupportMixin):
         return (described() if callable(described) else None) or {}
 
     def _remote_stopped(self) -> bool:
-        return not view_only.is_remote(getattr(self._capture_manager, "selected", None)) or bool(self._remote_state().get("stopped"))
+        gone = self._turned_away() or not view_only.is_remote(getattr(self._capture_manager, "selected", None))
+        return gone or bool(self._remote_state().get("stopped"))
 
     def _remote_problem(self) -> str:
         if not view_only.is_remote(getattr(self._capture_manager, "selected", None)):
             return "运行途中画面来源不再是远程画面，停下了。"
+        if self._turned_away():
+            return "运行途中画面来源换成了另一台电脑，停下了。"
         return f"看不到远程画面：{self._remote_state().get('status') or '还没有画面'}"
 
     def _rebind_game_window(self) -> None:
@@ -4060,7 +4088,9 @@ class ScriptRunner(RecoverMixin, ScreenNavMixin, RunSupportMixin):
         *,
         snap_back: bool | None = None,
         quiet: bool | None = None,
+        source: str | None = None,
     ) -> bool:
+        """``source``：说好对着哪台电脑做（同 RunOptions.source），现在不是它就不做。"""
         resolved_game = _resolve_game_for_script(ScriptProfile("", "", ""), game, self._profile_registry) if game is None else game
         evt = Event()
         use_snap_back = self._snap_back if snap_back is None else bool(snap_back)
@@ -4068,8 +4098,13 @@ class ScriptRunner(RecoverMixin, ScreenNavMixin, RunSupportMixin):
         work_hwnd: int | None = None
         work_pos: tuple[int, int] | None = None
         own_quiet = self._quiet_mode is not None and not self._current_status.is_running
-        watching = view_only.active()
+        if source is not None and (self._run_source is not None or source != self.selected_source()):
+            raise RuntimeError("有脚本在跑，或者画面来源刚换了，没有做这一步。")
+        watching = view_only.active() or bool(source)
         pinned, self._watch_only_run = self._watch_only_run, self._watch_only_run or watching
+        own_source = self._run_source is None
+        if own_source:
+            self._run_source = source if source is not None else self.selected_source()
         if own_quiet:
             self._quiet_mode.begin(False if watching else quiet)
             self._quiet_wait_limit = _SINGLE_STEP_WAIT_SECONDS
@@ -4091,6 +4126,8 @@ class ScriptRunner(RecoverMixin, ScreenNavMixin, RunSupportMixin):
             raise e
         finally:
             self._watch_only_run = pinned
+            if own_source and self._active_run is None:
+                self._run_source = None
             if own_quiet:
                 self._quiet_wait_limit = None
                 self._end_quiet()
@@ -4193,6 +4230,7 @@ class ScriptRunner(RecoverMixin, ScreenNavMixin, RunSupportMixin):
                     params=dict(params or {}),
                     run_id=self.current_run_id(),
                     assist_enabled=bool(self._active_run and self._active_run.options.assist),
+                    source=self._run_source or "",
                 )
 
         self._track_script(script)
@@ -4380,10 +4418,10 @@ class ScriptRunner(RecoverMixin, ScreenNavMixin, RunSupportMixin):
             self._current_status.is_running = False
             self._current_status.is_paused = False
             self._current_status.status = "stopped"
-            self._current_status.error_message = "执行已被用户手动中止。"
+            self._current_status.error_message = self._stop_reason or "执行已被用户手动中止。"
             self._current_status.elapsed_seconds = round(time.time() - self._current_status.started_at, 1)
         self._release_held_inputs()
-        log_service.info("SCRIPT", f"脚本「{script.name}」停在步骤 [{step_index}]，已由用户中止。")
+        log_service.info("SCRIPT", f"脚本「{script.name}」停在步骤 [{step_index}]{'' if self._stop_reason else '，已由用户中止'}。")
         self._record_outcome(script, "stopped", step_index=step_index, step=step)
         return False
 
@@ -4461,6 +4499,7 @@ class ScriptRunner(RecoverMixin, ScreenNavMixin, RunSupportMixin):
                 params=dict(params or {}),
                 run_id=self.current_run_id(),
                 assist_enabled=bool(self._active_run and self._active_run.options.assist),
+                source=self._run_source or "",
             )
 
         if quiet_problem:
@@ -4508,7 +4547,7 @@ class ScriptRunner(RecoverMixin, ScreenNavMixin, RunSupportMixin):
                     with self._lock:
                         self._current_status.is_running = False
                         self._current_status.status = "stopped"
-                        self._current_status.error_message = "执行已被用户手动中止。"
+                        self._current_status.error_message = self._stop_reason or "执行已被用户手动中止。"
                         self._current_status.elapsed_seconds = round(time.time() - self._current_status.started_at, 1)
                     log_service.warn("TASK", f"任务「{task.name}」已中止。")
                     return False

@@ -75,6 +75,36 @@ class RunSupportMixin:
         run = self._active_run
         return run.recorder.snapshot() if run is not None and run.recorder.run_id == run_id else None
 
+    def run_outcome(self, run_id: str) -> dict[str, Any] | None:
+        """只有文字状态：跑没跑、跑到哪、什么结局。不带报错、认出的字和画面，给不能看那台电脑的人。"""
+        report = self.live_report(run_id) or run_reports.get(run_id)
+        if report is None:
+            return None
+        status = self.get_status()
+        running = status.run_id == run_id and status.is_running
+        asking = status.assist if running else None
+        return {
+            "run_id": run_id,
+            "kind": report.get("target_type"),
+            "target_id": report.get("target_id"),
+            "target_name": report.get("target_name"),
+            "source": report.get("source") or "",
+            "outcome": report.get("outcome"),
+            "started_at": report.get("started_at"),
+            "elapsed_seconds": report.get("duration_seconds"),
+            **(
+                {
+                    "step_index": status.current_step_index,
+                    "total_steps": status.total_steps,
+                    "paused": status.is_paused,
+                    "assist_enabled": status.assist_enabled,
+                }
+                if running
+                else {}
+            ),
+            **({"needs_help": asking["id"]} if asking else {}),
+        }
+
     def _recorder(self) -> RunRecorder | None:
         run = self._active_run
         return run.recorder if run is not None else None
@@ -147,6 +177,8 @@ class RunSupportMixin:
                 return False
         try:
             self._paused_seconds, self._paused_since = 0.0, None
+            self._stop_reason = ""
+            source = self.selected_source()
             recorder = RunRecorder(
                 run_reports,
                 run_id=options.run_id or new_run_id(profile.id, run_reports.root),
@@ -156,11 +188,19 @@ class RunSupportMixin:
                 game_id=str(getattr(game, "id", "") or getattr(profile, "game_id", "") or ""),
                 game_name=str(getattr(game, "name", "") or ""),
                 trigger=options.trigger,
+                source=source if options.source is None else options.source,
             )
             self._active_run = _ActiveRun(options, recorder, threading.get_ident())
-            self._watch_only_run = view_only.active()
+            self._run_source = source
+            # 说好是远程的，来源刚好换回本机也不能操作本机
+            self._watch_only_run = view_only.active() or bool(source) or bool(options.source)
             crash = ""
             try:
+                if options.source not in (None, source):
+                    crash = "画面来源刚换了，没有开始跑。"
+                    self._mark_crashed(kind, profile, crash)
+                    log_service.warn("SCRIPT", f"「{profile.name}」{crash}")
+                    return False
                 return body()
             except BaseException as error:
                 crash = str(error) or type(error).__name__
@@ -170,6 +210,7 @@ class RunSupportMixin:
                 recorder.finish(*self._report_result(recorder.run_id, crash))
                 self._active_run = None
                 self._watch_only_run = False
+                self._run_source = None
         finally:
             self._run_slot.release()
 
@@ -181,7 +222,12 @@ class RunSupportMixin:
             run_id = self.current_run_id()
             if self._current_status.run_id != run_id:
                 self._current_status = ExecutionStatus(
-                    runner_type=kind, target_id=profile.id, target_name=profile.name, started_at=time.time(), run_id=run_id
+                    runner_type=kind,
+                    target_id=profile.id,
+                    target_name=profile.name,
+                    started_at=time.time(),
+                    run_id=run_id,
+                    source=run.recorder.source if (run := self._active_run) is not None else "",
                 )
             if self._current_status.status != "stopped":
                 self._current_status.status = "failed"

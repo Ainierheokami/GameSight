@@ -45,6 +45,8 @@ class RunOptions:
     assist_timeout_seconds: float = 180.0
     assist_limit: int = 5
     quiet: bool | None = None  # 这次要不要安静模式，不填按设置
+    # 说好对着哪台电脑跑：远程是 remote:<协助编号>，本机是空字符串。开始时不是它就不跑；None 不核对
+    source: str | None = None
 
 
 def new_run_id(target_id: str, root: Path | None = None) -> str:
@@ -360,13 +362,14 @@ class RunRecorder:
         game_id: str = "",
         game_name: str = "",
         trigger: str = "web",
+        source: str = "",
     ) -> None:
         self._store = store
         self._lock = threading.RLock()
         self._started_mono = time.monotonic()
         self._last_write = 0.0
         self._spent_unknown = False
-        self.run_id = run_id
+        self.run_id, self.source = run_id, source
         self._report: dict[str, Any] = {
             "schema_version": SCHEMA_VERSION,
             "run_id": run_id,
@@ -376,6 +379,7 @@ class RunRecorder:
             "game_id": game_id,
             "game_name": game_name,
             "trigger": trigger if trigger in TRIGGERS else "web",
+            "source": source,
             "started_at": round(time.time(), 3),
             "finished_at": None,
             "duration_seconds": 0.0,

@@ -110,7 +110,7 @@ class RemoteSettings:
     enabled: bool = False
     base_url: str = DEFAULT_BASE_URL
     token: str = ""
-    # 允许 agent（MCP）看远程画面。MCP 可能接在聊天里，谁能让 agent 用 GameSight，谁就能看到对方的屏幕
+    # 允许不说明身份的 agent（MCP）看远程画面。Foxran 会说明是谁在用，按那个人的权限来，不看这一项
     agent_access: bool = False
 
     def __repr__(self) -> str:  # 不让令牌跟着报错和日志出去
@@ -239,15 +239,20 @@ class FeedClient:
             raise FeedError("画面接口返回的内容看不懂，地址可能不是 Foxran", 200)
         return [item for item in items if isinstance(item, dict) and isinstance(item.get("id"), str) and item["id"]]
 
-    def start(self, assist_id: str, view: dict[str, Any]) -> str:
-        return str(self._json("start", {"id": assist_id, "view": view}).get("state") or "calling")
+    def caller(self, ticket: str) -> dict[str, Any]:
+        """拿身份票据换是谁、能用哪些设备。"""
+        return self._json("caller", {"ticket": ticket}, timeout=_CONNECT_SECONDS)
+
+    def start(self, assist_id: str, view: dict[str, Any], ticket: str = "") -> str:
+        body = {"id": assist_id, "view": view, **({"ticket": ticket} if ticket else {})}
+        return str(self._json("start", body).get("state") or "calling")
 
     def windows(self, assist_id: str) -> dict[str, Any]:
         answer = self._json("windows", {"id": assist_id}, timeout=12.0)
         return {key: [item for item in answer.get(key) or [] if isinstance(item, dict)] for key in ("screens", "windows")}
 
-    def control(self, assist_id: str, window: str, title: str) -> None:
-        self.post("control", {"id": assist_id, "window": window, "title": title})
+    def control(self, assist_id: str, window: str, title: str, ticket: str = "") -> None:
+        self.post("control", {"id": assist_id, "window": window, "title": title, **({"ticket": ticket} if ticket else {})})
 
     def act(self, assist_id: str, on: int, steps: list[dict[str, Any]]) -> None:
         self.post("act", {"id": assist_id, "on": on, "steps": steps, "wait": True}, timeout=12.0)
@@ -315,8 +320,10 @@ def decode_frame(content: bytes) -> np.ndarray:
 class RemoteCapture:
     """和 WindowGraphicsCapture 一样用：``grab`` 给最新一张，``closed`` 为真是场次没了。"""
 
-    def __init__(self, settings: RemoteSettings, assist_id: str, fps: int = DEFAULT_FPS, view: dict[str, str] | None = None) -> None:
+    def __init__(self, settings: RemoteSettings, assist_id: str, fps: int = DEFAULT_FPS, view: dict[str, str] | None = None, ticket: str = "") -> None:
+        """``ticket``：替谁要的画面，Foxran 按他的权限给；用户自己在网页上选的不带。"""
         self.assist_id = assist_id
+        self._ticket = ticket
         self._settings = settings
         self._view = dict(view or {"mode": "screen"})
         self._fps = max(1, min(_MAX_FPS, int(fps)))
@@ -366,7 +373,7 @@ class RemoteCapture:
     def _fresh(self) -> bool:
         return not self.closed and self._frame is not None and time.monotonic() - self._confirmed_at <= _STALE_SECONDS
 
-    def change(self, *, fps: int | None = None, view: dict[str, str] | None = None) -> None:
+    def change(self, *, fps: int | None = None, view: dict[str, str] | None = None, ticket: str = "") -> None:
         """换帧率或范围。场次已经没了就只记下，不重新要画面。"""
         with self._lock:
             fps = self._fps if fps is None else max(1, min(_MAX_FPS, int(fps)))
@@ -375,7 +382,11 @@ class RemoteCapture:
                 return
             if view != self._view:
                 self._frame = None  # 换了范围，旧范围的图不能再给
+            if view == self._view and self._ticket:
+                self._fps = fps  # 替别人要的画面，票据这时可能过期了：只改自己取图的快慢
+                return
             self._fps, self._view, self._ask = fps, view, not self.closed and not self._control
+            self._ticket = ticket
 
     def grab(self, timeout: float = 1.0) -> np.ndarray:
         deadline = time.monotonic() + timeout
@@ -392,11 +403,11 @@ class RemoteCapture:
 
     # ---- 操作对方的窗口 ----
 
-    def operate(self, window: str, title: str, game_id: str) -> None:
+    def operate(self, window: str, title: str, game_id: str, ticket: str = "") -> None:
         """问对方同不同意操作这个窗口。马上返回；开不了就抛 FeedError。只在用户点了以后调用一次。"""
         client = FeedClient(self._settings)
         try:
-            client.control(self.assist_id, window, title)
+            client.control(self.assist_id, window, title, ticket)
         finally:
             client.close()
         with self._lock:
@@ -499,9 +510,10 @@ class RemoteCapture:
             with self._lock:
                 asking, self._ask = self._ask, False
                 view, fps = {**self._view, "fps": self._fps, "max": _MAX_SIDE, "quality": _QUALITY}, self._fps
+                ticket = self._ticket
             if asking:
                 try:
-                    self._say(_STATE_TEXT.get(self._client.start(self.assist_id, view), _STATE_TEXT["calling"]))
+                    self._say(_STATE_TEXT.get(self._client.start(self.assist_id, view, ticket), _STATE_TEXT["calling"]))
                 except FeedError as error:
                     if self._stopping.is_set():
                         return

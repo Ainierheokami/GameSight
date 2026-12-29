@@ -119,13 +119,13 @@ class CaptureManager:
                 self.clear()
         return saved
 
-    def _select_remote(self, source_id: str, view: dict[str, str] | None) -> CaptureSource:
+    def _select_remote(self, source_id: str, view: dict[str, str] | None, ticket: str = "") -> CaptureSource:
         capture = self._remote_capture
         if self._selected is not None and self._selected.id == source_id and capture is not None and not capture.closed:
             if view is not None:
                 if capture.control["state"]:
                     raise ValueError("正在操作这个窗口，先停止操作再换范围。")
-                capture.change(view=view)
+                capture.change(view=view, ticket=ticket)
             return self._selected
         settings = self._remote_settings.load() if self._remote_settings is not None else None
         source = next((item for item in self.remote_sources() if item.id == source_id), None)
@@ -135,7 +135,7 @@ class CaptureManager:
         self._selected = source  # 先占上，画面没来之前就不能操作本机了
         self._close_window_capture()
         self._close_remote_capture()
-        self._remote_capture = RemoteCapture(settings, source_id.removeprefix(SOURCE_PREFIX), self._remote_fps, view)
+        self._remote_capture = RemoteCapture(settings, source_id.removeprefix(SOURCE_PREFIX), self._remote_fps, view, ticket)
         return source
 
     @property
@@ -149,12 +149,21 @@ class CaptureManager:
         capture = self._remote_capture
         return capture.control if capture is not None else {}
 
-    def operate_remote(self, window: str, title: str, game_id: str) -> None:
+    @property
+    def remote_ended(self) -> str:
+        """选着的远程画面已经停了时是原因，没停是空的。"""
+        capture = self._remote_capture
+        return capture.status if capture is not None and capture.closed else ""
+
+    def operate_remote(self, window: str, title: str, game_id: str, *, source_id: str = "", ticket: str = "") -> None:
+        """``source_id``：说好的是哪台；中途换了来源就不申请，免得问错人。"""
         with self._switch:
             capture = self._remote_capture
+            if source_id and (self._selected is None or self._selected.id != source_id):
+                raise RuntimeError("画面来源刚换了，没有申请。")
             if capture is None or capture.closed or not capture.live:
                 raise RuntimeError("要先看得到对方的画面，才能申请操作。")
-            capture.operate(window, title, game_id)
+            capture.operate(window, title, game_id, ticket)
 
     def stop_operating_remote(self) -> None:
         """停下操作，这一场也结束；还想看就重新要画面。"""
@@ -214,10 +223,10 @@ class CaptureManager:
 
         criteria = ", ".join(value for value in (process_name.strip(), window_title.strip()) if value)
         raise LookupError(f"No visible capture window matched: {criteria}")
-    def select(self, source_id: str, view: dict[str, str] | None = None) -> CaptureSource:
-        """``view`` 只对远程来源有用：看整屏还是哪个窗口。"""
+    def select(self, source_id: str, view: dict[str, str] | None = None, *, ticket: str = "") -> CaptureSource:
+        """``view`` 和 ``ticket`` 只对远程来源有用：看整屏还是哪个窗口、替谁要的。"""
         with self._switch:
-            return self._select_remote(source_id, view) if source_id.startswith(SOURCE_PREFIX) else self._select_local(source_id)
+            return self._select_remote(source_id, view, ticket) if source_id.startswith(SOURCE_PREFIX) else self._select_local(source_id)
 
     def _select_local(self, source_id: str) -> CaptureSource:
         # Reuse the live session for the same target: re-creating a WGC session

@@ -33,6 +33,8 @@ from gamesight.capture import CaptureManager
 from gamesight.capture.live import LiveViewer
 from gamesight.capture.remote import FeedClient, FeedError, RemoteSettings, RemoteSettingsStore, check_base_url, check_token, try_connection
 from gamesight.core import view_only
+from gamesight.core.callers import CallerBook, acting, is_remote_source
+from gamesight.web.desk import Desk
 from gamesight.core.capture import capture_screen
 from gamesight.core.contracts import Rect
 from gamesight.core.logging_service import log_service
@@ -177,12 +179,14 @@ async def lifespan(_app: FastAPI):
     shelter.start()
     stealth_status_bar.start()
     stamina_scheduler.start()
+    device_desk.start()
     log_service.info("SYSTEM", f"GameSight 服务已启动 (v{__version__})，端口 8787 就绪。")
     try:
         yield
     finally:
         from gamesight.vdd import parsec_vdd_manager
 
+        device_desk.stop()
         script_runner.interrupt(INTERRUPTED_REASON)
         stamina_scheduler.stop()
         stealth_status_bar.stop()
@@ -193,6 +197,14 @@ async def lifespan(_app: FastAPI):
         live_viewer.close()
         log_service.info("SYSTEM", "GameSight 服务正在退出...")
 
+
+# 谁在用由它们管；里面用到的对象在后面才建，所以传函数
+device_desk = Desk(
+    lambda: capture_manager,
+    lambda: script_runner,
+    lambda ticket: caller_book.resolve(ticket),
+    lambda: macro_runtime.status().state == "playing",
+)
 
 app = FastAPI(
     title="GameSight Local API",
@@ -205,6 +217,9 @@ app.add_middleware(
     allowed=lambda: remote_settings.load().agent_access,
     watching=view_only.active,
     operating=lambda: bool(capture_manager.remote_control.get("state")),
+    resolve=lambda ticket: caller_book.resolve(ticket),
+    desk=device_desk,
+    selected=lambda: capture_manager.selected,
 )
 app.add_middleware(LocalAccessMiddleware)  # 后加的在外层，先判断
 def _macro_click_snapshot(screen_x: int, screen_y: int) -> tuple[np.ndarray, tuple[int, int]] | None:
@@ -250,6 +265,7 @@ def _macro_click_snapshot(screen_x: int, screen_y: int) -> tuple[np.ndarray, tup
 
 
 remote_settings = RemoteSettingsStore()
+caller_book = CallerBook(remote_settings)
 capture_manager = CaptureManager(remote_settings)
 live_viewer = LiveViewer()
 macro_runtime = MacroRuntime(
@@ -557,6 +573,13 @@ def _require_local() -> None:
 
 
 LOCAL_ONLY = [Depends(_require_local)]
+
+
+def _may_see(request: Request, source: str) -> bool:
+    """来的人能不能看对着这台电脑的画面和运行细节；用户自己在网页上都能看。"""
+    if (caller := request.scope.get("caller")) is not None:
+        return caller.may_watch(source)
+    return not (request.scope.get("no_remote_runs") and is_remote_source(source))
 
 
 @app.get("/api/macro/status")
@@ -1344,7 +1367,8 @@ def run_single_step(request: StepRunRequest) -> dict[str, object]:
         except Exception:
             pass
     try:
-        success = script_runner.run_single_step(step_expr, game=game, snap_back=request.snap_back, quiet=request.quiet)
+        pinned = {"source": who.source} if (who := acting.get()) is not None else {}
+        success = script_runner.run_single_step(step_expr, game=game, snap_back=request.snap_back, quiet=request.quiet, **pinned)
         return {"success": success, "step_expr": step_expr}
     except Exception as e:
         log_service.error("SCRIPT", f"单步调试执行失败: {e}")
@@ -1364,7 +1388,10 @@ class RunStartOptions(BaseModel):
         run_id = self.run_id
         if not run_id or run_reports.path(run_id).exists():
             run_id = new_run_id(target_id, run_reports.root)
-        return RunOptions(run_id, self.trigger, self.assist, self.assist_timeout_seconds, quiet=self.quiet)
+        if (who := acting.get()) is None:
+            return RunOptions(run_id, self.trigger, self.assist, self.assist_timeout_seconds, quiet=self.quiet)
+        device_desk.run_starting(run_id, who.source, who.caller)
+        return RunOptions(run_id, self.trigger, self.assist, self.assist_timeout_seconds, quiet=self.quiet, source=who.source)
 
 
 class RunRequest(RunStartOptions):
@@ -1425,6 +1452,7 @@ def run_script(script_id: str, request: RunRequest | None = None) -> dict[str, o
         "success": True,
         "script_id": script.id,
         "run_id": options.run_id,
+        "source": script_runner.selected_source() if options.source is None else options.source,
         "name": script.name,
         "step_count": len(script.steps),
     }
@@ -1518,6 +1546,7 @@ def run_task(task_id: str, from_script: str = "", request: RunRequest | None = N
         "success": True,
         "task_id": task.id,
         "run_id": options.run_id,
+        "source": script_runner.selected_source() if options.source is None else options.source,
         "name": task.name,
         "script_count": len(task.scripts),
     }
@@ -1526,13 +1555,20 @@ def run_task(task_id: str, from_script: str = "", request: RunRequest | None = N
 @app.get("/api/execution/status")
 def execution_status(request: Request) -> dict[str, object]:
     status = script_runner.get_status().json()
-    if request.scope.get("hide_remote") and view_only.is_remote(capture_manager.selected):
+    hidden = bool(request.scope.get("hide_remote")) and view_only.is_remote(capture_manager.selected)
+    limited = hidden or not _may_see(request, status["source"])
+    if limited:
         # 只说跑没跑、跑到哪；认出的文字、报错、求助现场都可能是对方屏幕上的
-        shown = ("is_running", "runner_type", "target_id", "target_name", "total_steps", "current_step_index", "status", "started_at", "elapsed_seconds")
+        shown = (
+            "is_running", "is_paused", "runner_type", "target_id", "target_name", "total_steps", "current_step_index", "status", "started_at",
+            "elapsed_seconds", "run_id", "source",
+        )  # fmt: skip
         status = {key: status[key] for key in shown}
+    caller = request.scope.get("caller")
     return {
         "status": status,
-        "pending_prompts": user_prompt_broker.pending_snapshots(),
+        **({"limited": True} if limited else {}),
+        "pending_prompts": user_prompt_broker.pending_snapshots() if caller is None or caller.local else [],
         # The stdio MCP process may run at a lower integrity level than this
         # WebUI service.  Advertising the service integrity lets it safely use
         # this process as the input-injection broker instead of spawning an
@@ -1620,9 +1656,10 @@ def assist_screenshot(assist_id: str, marked: bool = False) -> Response:
 
 
 @app.get("/api/runs")
-def list_runs(game_id: str = "", limit: int = 50, before: float = 0.0) -> dict[str, object]:
+def list_runs(request: Request, game_id: str = "", limit: int = 50, before: float = 0.0) -> dict[str, object]:
     """运行报告列表，从新到旧；翻页时 before 传上一页的 next_before。"""
-    return run_reports.list(game_id=game_id, limit=limit, before=before)
+    listing = run_reports.list(game_id=game_id, limit=limit, before=before)
+    return {**listing, "runs": [item for item in listing["runs"] if _may_see(request, str(item.get("source") or ""))]}
 
 
 @app.get("/api/runs/stats")
@@ -1630,14 +1667,28 @@ def run_stats(game_id: str = "", days: float = 7) -> dict[str, object]:
     return run_reports.stats(game_id=game_id, days=days)
 
 
+@app.get("/api/runs/{run_id}/outcome")
+def run_outcome(run_id: str) -> dict[str, object]:
+    """只有文字状态，不带画面和认出的字；没说明是谁在用、看不了那台电脑的也能查。"""
+    try:
+        found = script_runner.run_outcome(run_id)
+    except ValueError as error:
+        raise HTTPException(422, "运行编号的格式不对") from error
+    if found is None:
+        raise HTTPException(404, "没有这次运行的报告")
+    return found
+
+
 @app.get("/api/runs/{run_id}")
-def run_report(run_id: str) -> dict[str, object]:
+def run_report(run_id: str, request: Request) -> dict[str, object]:
     try:
         report = script_runner.live_report(run_id) or run_reports.get(run_id)
     except ValueError as error:
         raise HTTPException(422, "运行编号的格式不对") from error
     if report is None:
         raise HTTPException(404, "没有这次运行的报告：可能是旧版本跑的，或报告文件坏了")
+    if not _may_see(request, str(report.get("source") or "")):
+        raise HTTPException(403, "这次是对着别人的电脑跑的，细节只给能看那台电脑的人。")
     return report
 
 
@@ -2304,6 +2355,16 @@ def save_hud_settings(request: HudSettingsRequest) -> dict[str, object]:
 
 @app.get("/api/capture/sources")
 def capture_sources(request: Request) -> dict[str, object]:
+    if (caller := request.scope.get("caller")) is not None:
+        found = [*(capture_manager.sources() if caller.local else ()), *capture_manager.remote_sources()]
+        listed = [source.json() for source in found if caller.may_watch(source.id if is_remote_source(source.id) else "")]
+        return {
+            "sources": [
+                {**item, "may_operate": caller.may_operate(item["id"])} if is_remote_source(item["id"]) else item for item in listed
+            ],
+            "caller": caller.problem or caller.name,
+            "in_use_by": device_desk.user(),
+        }
     if request.scope.get("hide_remote"):
         return {"sources": [source.json() for source in capture_manager.sources()]}
     sources = [source.json() for source in capture_manager.all_sources()]
@@ -2318,6 +2379,11 @@ def capture_status(request: Request) -> dict[str, object]:
             selected = None
     if request.scope.get("hide_remote") and view_only.is_remote(selected):
         return {"selected": None, "remote_hidden": True, "note": AGENT_REFUSED, "fps": capture_manager.fps, "gpu_accelerated": True}
+    if (caller := request.scope.get("caller")) is not None:
+        user = device_desk.user()
+        if not caller.may_watch(selected.id if view_only.is_remote(selected) else ""):
+            note = f"{user}正在用 GameSight，等用完再来。" if user else "现在没有选着你能看的画面。"
+            return {"selected": None, "note": caller.problem or note, "in_use_by": user, "fps": capture_manager.fps, "gpu_accelerated": True}
     described = capture_manager.selected_json() if selected else None
     return {"selected": described, "fps": capture_manager.fps, "gpu_accelerated": True}
 
@@ -2390,7 +2456,8 @@ def select_capture_source(source_id: str, request: CaptureSelectRequest | None =
     view = request.view.clean() if request and request.view else None
     _require_source_free(source_id)
     try:
-        capture_manager.select(source_id, view) if view else capture_manager.select(source_id)
+        given = {"ticket": who.caller.ticket} if (who := acting.get()) is not None and is_remote_source(source_id) else {}
+        capture_manager.select(source_id, view, **given) if view else capture_manager.select(source_id, **given)
     except ValueError as error:
         raise HTTPException(409, str(error)) from error
     except KeyError as error:
@@ -2403,25 +2470,46 @@ def select_capture_source(source_id: str, request: CaptureSelectRequest | None =
     return {"selected": capture_manager.selected_json()}
 
 
+def _game_of_program(app_name: str) -> GameProfile | None:
+    """这个程序是不是在这里添加过的游戏。"""
+    key = program_key(app_name)
+    return next((item for item in profile_registry.games() if key and key == program_key(game_process_name(item))), None)
+
+
 class RemoteControlRequest(BaseModel):
     """要操作对方的哪个窗口；编号来自 /api/capture/remote/windows。"""
 
     window: str = Field(min_length=1, max_length=40)
+    game_id: str = Field(default="", max_length=100)  # 说好操作哪个游戏；窗口不是它就不申请
+    source_id: str = Field(default="", max_length=200)  # 说好是哪台电脑；现在选着的不是它就不申请
 
 
 @app.post("/api/capture/remote/control")
 def operate_remote_window(request: RemoteControlRequest) -> dict[str, object]:
     """申请操作对方的一个游戏窗口。对方每次都要亲手同意；只能是在这里添加过的游戏。"""
+    who = acting.get()
+    chosen = getattr(capture_manager.selected, "id", "")
+    if any(item and item != chosen for item in (request.source_id, who.source if who is not None else "")):
+        raise HTTPException(409, "现在选着的不是这台电脑，先选它再申请。")
     _require_source_free()
+    now = capture_manager.remote_control
+    if now.get("state") and now.get("window") == request.window and request.game_id in ("", now.get("game_id")):
+        return {"selected": capture_manager.selected_json()}  # 已经在等，或者已经能操作，不再问对方
+    if now.get("state"):
+        raise HTTPException(409, "已经在操作或申请操作另一个窗口，先停止再换。")
     window = next((item for item in remote_windows()["windows"] if item.get("id") == request.window), None)
     if window is None:
         raise HTTPException(409, "对方那边没有这个窗口了，刷新一下再选")
     app_name = str(window.get("app") or "")
-    game = next((item for item in profile_registry.games() if program_key(app_name) == program_key(game_process_name(item))), None)
-    if not program_key(app_name) or game is None:
+    game = _game_of_program(app_name)
+    if game is None:
         raise HTTPException(409, f"「{app_name or window.get('title') or '这个窗口'}」不是在这里添加的游戏，不能操作。先在「游戏」页添加它。")
+    if request.game_id and request.game_id != game.id:
+        raise HTTPException(409, f"这个窗口是「{game.name}」（{game.id}），不是 {request.game_id}。")
+    title = f"GameSight 自动操作「{game.name}」"[:80]
+    pinned = {"source_id": who.source, "ticket": who.caller.ticket} if who is not None else {}
     try:
-        capture_manager.operate_remote(request.window, f"GameSight 自动操作「{game.name}」"[:80], game.id)
+        capture_manager.operate_remote(request.window, title, game.id, **pinned)
     except (FeedError, RuntimeError) as error:
         raise HTTPException(409, str(error)) from error
     return {"selected": capture_manager.selected_json()}
@@ -2445,7 +2533,11 @@ def remote_windows() -> dict[str, object]:
         raise HTTPException(409, "先选一个远程来源")
     client = FeedClient(remote_settings.load())
     try:
-        return client.windows(source.id.removeprefix("remote:"))
+        found = client.windows(source.id.removeprefix("remote:"))
+        for item in found["windows"]:
+            game = _game_of_program(str(item.get("app") or ""))
+            item["game_id"] = game.id if game is not None else ""  # 空的就是不能操作
+        return found
     except FeedError as error:
         raise HTTPException(409 if error.status else 502, str(error)) from error
     finally:
