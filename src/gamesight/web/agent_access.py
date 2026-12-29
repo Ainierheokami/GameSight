@@ -23,6 +23,12 @@ _HARMLESS = re.compile(
 )
 
 
+# 允许 agent 看也不等于能让它操作对方的游戏：申请和动手都只能由用户在网页上来
+_OPERATE_PATHS = re.compile(r"/api/capture/remote/control")
+_ACT_PATHS = re.compile(r"/api/(scripts|steps|tasks)/(.*/)?run|/api/execution/assist/[^/]+/(act|finish)|/api/execution/resume")
+OPERATE_MESSAGE = "远程窗口只能由用户在 GameSight 网页上操作，agent 不能申请，也不能在上面跑脚本。"
+
+
 def is_agent(scope: dict) -> bool:
     agent = next((value for key, value in scope["headers"] if key == b"user-agent"), b"")
     return not agent.startswith(b"Mozilla/")
@@ -35,16 +41,22 @@ def refused(method: str, path: str, watching: bool) -> bool:
 
 
 class AgentAccessMiddleware:
-    def __init__(self, app: Callable, allowed: Callable[[], bool], watching: Callable[[], bool]) -> None:
+    def __init__(self, app: Callable, allowed: Callable[[], bool], watching: Callable[[], bool], operating: Callable[[], bool]) -> None:
         self._app = app
         self._allowed = allowed
         self._watching = watching
+        self._operating = operating
 
     async def __call__(self, scope: dict, receive: Callable, send: Callable) -> None:
-        if scope["type"] == "http" and is_agent(scope) and not self._allowed():
-            scope["hide_remote"] = True  # 放行的几个接口自己把远程的内容去掉
-            if refused(scope["method"], scope["path"], self._watching()):
-                body = json.dumps({"detail": MESSAGE}, ensure_ascii=False).encode()
+        if scope["type"] == "http" and is_agent(scope):
+            method, path, problem = scope["method"], scope["path"], ""
+            if not self._allowed():
+                scope["hide_remote"] = True  # 放行的几个接口自己把远程的内容去掉
+                problem = MESSAGE if refused(method, path, self._watching()) else ""
+            elif _OPERATE_PATHS.match(path) or (method == "POST" and _ACT_PATHS.fullmatch(path) and self._operating()):
+                problem = OPERATE_MESSAGE
+            if problem:
+                body = json.dumps({"detail": problem}, ensure_ascii=False).encode()
                 await send({"type": "http.response.start", "status": 403, "headers": [(b"content-type", b"application/json")]})
                 await send({"type": "http.response.body", "body": body})
                 return

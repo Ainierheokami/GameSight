@@ -14,7 +14,8 @@ from gamesight.storage import AppPaths, app_paths, read_json, write_json
 class StaminaManager:
     """持久化与推算各个游戏的体力状态、刷取去向及下次触发计划。"""
 
-    def __init__(self, path: Path | None = None, *, paths: AppPaths | None = None) -> None:
+    def __init__(self, path: Path | None = None, *, paths: AppPaths | None = None, read_only: bool = False) -> None:
+        self._read_only = read_only  # 只借配置算一算，什么都不存
         self.paths = paths or app_paths
         self.path = path or self.paths.config_dir / "stamina.json"
         self._lock = threading.Lock()
@@ -26,6 +27,8 @@ class StaminaManager:
         return dict(games) if isinstance(games, dict) else {}
 
     def _write_raw(self, games: dict[str, dict[str, Any]]) -> None:
+        if self._read_only:
+            return
         write_json(self.path, {"schema_version": 2, "games": games})
 
     def _ensure_loaded(self) -> None:

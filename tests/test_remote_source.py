@@ -47,6 +47,10 @@ class Feed:
         self.error = ""
         self.hang = threading.Event()  # 设上以后取图不回话
         self.drop = 0  # 接下来几次取图直接断开连接
+        self.purpose = "watch"
+        self.paused = ""
+        self.act_problem: dict | None = None  # 动作这样答复
+        self.acts: list[dict] = []
         self.redirect = False
         self.list_delay = 0.0
         self.server: ThreadingHTTPServer | None = None
@@ -104,16 +108,27 @@ class Feed:
             return say(401, {"detail": "令牌不对"})
         if name == "list":
             time.sleep(self.list_delay)
-            live = {"state": self.session, "purpose": "watch"} if self.session else None
+            live = {"state": self.session, "purpose": self.purpose} if self.session else None
             item = {"id": "a1", "name": "测试电脑", "online": True, "screen": "ask", "live": live, "error": self.error}
             return say(200, {"sources": [item]})
         if name == "start":
             if self.start_refusal:
                 return say(409, {"detail": self.start_refusal})
-            self.session = "ready" if self.ready else "asking"
+            self.session, self.purpose = "ready" if self.ready else "asking", "watch"
             return say(202, {"state": self.session})
         if name == "windows":
-            return say(200, {"screens": [{"id": "s1", "primary": True}], "windows": [{"id": "w1", "title": "记事本"}]})
+            return say(200, {"screens": [{"id": "s1", "primary": True}], "windows": [{"id": "w1", "title": "记事本", "app": "notepad.exe"}, {"id": "0x9", "title": "游戏", "app": "Demo.exe"}]})
+        if name == "control":
+            self.session, self.purpose = "asking", "program"
+            return say(202, {"state": "asking"})
+        if name in {"act", "hold"}:
+            if name == "act":
+                self.acts.append(body)
+            if self.session is None or self.purpose != "program":
+                return say(409, {"detail": "现在没有在操作", "step": None, "paused": "", "sent": False})
+            if self.act_problem is not None and body.get("steps", [{}])[0].get("do") not in {"release", "up"}:
+                return say(409, self.act_problem)
+            return say(200, {"ok": True})
         if name == "stop":
             self.session = None
             return say(200, {})
@@ -128,10 +143,11 @@ class Feed:
             return say(404, {"detail": "没有场次"})
         if self.session != "ready":
             return say(409, {"detail": "还没好", "state": self.session})
+        paused = {"X_Paused": self.paused} if self.paused else {}
         if body["after"] >= self.number:
             time.sleep(0.03)
-            return answer(204)
-        return answer(200, self.image, Content_Type="image/jpeg", X_Frame=str(self.number), X_Size="320,180")
+            return answer(204, **paused)
+        return answer(200, self.image, Content_Type="image/jpeg", X_Frame=str(self.number), X_Size="320,180", **paused)
 
 
 def _until(check, seconds: float = 8.0) -> None:

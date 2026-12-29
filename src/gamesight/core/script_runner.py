@@ -961,6 +961,30 @@ class ScriptRunner(RecoverMixin, ScreenNavMixin, RunSupportMixin):
         if self.watching_remote():
             raise view_only.ViewOnlyError(what)
 
+    def remote_input(self) -> Any | None:
+        """对方同意操作时，把键鼠发给他那个窗口的控制器。"""
+        return getattr(self._capture_manager, "remote_input", None) if self.watching_remote() else None
+
+    def _require_remote_input(self, what: str = "") -> Any:
+        controller = self.remote_input()
+        if controller is None:
+            problem = getattr(self._capture_manager, "remote_control", {}).get("problem", "")
+            raise view_only.ViewOnlyError(problem or what)
+        return controller
+
+    def _check_remote_step(self, kind: str, params: dict[str, str], game: Any | None) -> Any | None:
+        """远程来源上能不能做这一步，返回要用的控制器；只看的步骤返回 None。"""
+        controller = self.remote_input()
+        if not view_only.check_step(kind, params, operating=controller is not None):
+            return None
+        chosen = self._capture_manager.remote_control.get("game_id")
+        if getattr(game, "id", None) != chosen:
+            raise view_only.ViewOnlyError(f"对方同意操作的是「{chosen}」，这个脚本不是它的")
+        named = params.get("process_name", "").strip()
+        if named and program_key(named) != program_key(game_process_name(game)):
+            raise view_only.ViewOnlyError(f"对方同意操作的不是 {named}")
+        return controller
+
     # ---- 安静模式 ----
 
     @property
@@ -1007,7 +1031,12 @@ class ScriptRunner(RecoverMixin, ScreenNavMixin, RunSupportMixin):
         ``session.waited`` 大于 0 说明进来前等过，之前认出的位置可能已经变了。
         安静模式关着时什么也不做。
         """
-        self._require_operable(reason)
+        if self.watching_remote():
+            evt = stop_event or self._step_stop or self._stop_event
+            controller = self._require_remote_input(reason)
+            waited = controller.wait_turn(lambda: evt.is_set() or (cancelled is not None and cancelled()))
+            yield InputSession(kind, waited)
+            return
         if not self.quiet_active:
             yield InputSession(kind)
             return
@@ -1178,6 +1207,8 @@ class ScriptRunner(RecoverMixin, ScreenNavMixin, RunSupportMixin):
         strays.belongs, strays.may_move_cursor = belongs, may_move_cursor
 
     def _check_still_ours(self) -> None:
+        if (remote := self.remote_input()) is not None and remote.interrupted:
+            raise InputInterrupted("对方动了键鼠或点了暂停")
         if self.quiet_active and self._quiet_mode.lease.interrupted():
             raise InputInterrupted("操作途中让给了用户")
 
@@ -1502,6 +1533,13 @@ class ScriptRunner(RecoverMixin, ScreenNavMixin, RunSupportMixin):
 
     def _release_held_inputs(self) -> None:
         """Release only keys/buttons pressed by this runner after failure/stop."""
+        if self.watching_remote():  # 本机什么都没按，松开也不往本机发
+            if (remote := self.remote_input()) is not None:
+                remote.release_all()
+            with self._lock:
+                self._held_scan_codes.clear()
+                self._held_mouse_buttons.clear()
+            return
         if self.quiet_active:
             self._quiet_mode.lease.finish()  # 按着的键在这里松开，焦点一并还掉
             with self._lock:
@@ -1536,12 +1574,17 @@ class ScriptRunner(RecoverMixin, ScreenNavMixin, RunSupportMixin):
                 with self.input_session("tap", "长按按键"):
                     controller.key_down(scan_code)
                     started = time.monotonic()
-                    while time.monotonic() - started < left:
-                        self._check_still_ours()
-                        if not self._wait_if_paused(evt):
-                            return False
-                        time.sleep(min(0.05, max(0.001, left - (time.monotonic() - started))))
-                    controller.key_up(scan_code)
+                    try:
+                        while time.monotonic() - started < left:
+                            self._check_still_ours()
+                            if not self._wait_if_paused(evt):
+                                return False
+                            time.sleep(min(0.05, max(0.001, left - (time.monotonic() - started))))
+                    finally:
+                        if self.watching_remote():
+                            controller.key_up(scan_code)
+                    if not self.watching_remote():
+                        controller.key_up(scan_code)
                 return True
             except InputInterrupted:
                 left -= time.monotonic() - started if started is not None else 0.0
@@ -1602,6 +1645,9 @@ class ScriptRunner(RecoverMixin, ScreenNavMixin, RunSupportMixin):
             self._held_mouse_buttons.discard(button)
 
     def _send_up(self, item: tuple[str, int | str], send: Callable[[], None]) -> None:
+        if self.watching_remote():
+            send()  # 松开不等对方停手
+            return
         if self.quiet_active and self._quiet_mode.lease.forget_suspended(item):
             return
         with self.input_session("tap", "松开按键"):
@@ -2464,7 +2510,10 @@ class ScriptRunner(RecoverMixin, ScreenNavMixin, RunSupportMixin):
         raw_reserve = params.get("reserve", "").strip()
 
         paths = getattr(self._profile_registry, "paths", None)
-        manager = StaminaManager(paths=paths)
+        # 对方的体力不写进本机这份配置，也不拿本机推算的数去排他的计划
+        remote = self.watching_remote()
+        manager = StaminaManager(paths=paths, read_only=remote)
+        auto_calibrate = auto_calibrate or remote
         cfg = manager.get(game_id)
         if raw_reserve:
             cfg.reserve_stamina = max(0, int(raw_reserve))
@@ -2653,6 +2702,8 @@ class ScriptRunner(RecoverMixin, ScreenNavMixin, RunSupportMixin):
                 return self._handle_step_failure(on_failure, summary, {"game_id": game_id, "region": cfg.ocr_region})
             return True
 
+        if remote and observed_cur is None:
+            return self._handle_step_failure(on_failure, f"没读到对方的{cfg.stamina_name}，没有开始", {"game_id": game_id})
         plan = build_stamina_clear_plan(
             cfg,
             target,
@@ -2900,6 +2951,8 @@ class ScriptRunner(RecoverMixin, ScreenNavMixin, RunSupportMixin):
         return self._handle_step_failure(on_failure, reason, {"game_id": game_id, "target": target.id})
 
     def _get_controller(self) -> InputController:
+        if self.watching_remote():
+            return self._require_remote_input()
         if self._controller is None:
             controller = SendInputController() if sys.platform == "win32" else None
             if controller is not None and self._programs is not None:
@@ -2973,13 +3026,16 @@ class ScriptRunner(RecoverMixin, ScreenNavMixin, RunSupportMixin):
         if on_failure:
             params["on_failure"] = on_failure
         watching = self.watching_remote()
-        if watching:
-            view_only.check_step(kind, params)
+        remote_controller = self._check_remote_step(kind, params, game or self._step_game) if watching else None
         if self._programs is not None:
             check_step_programs(self._programs, kind, params)
         if game is not None:
             self._step_game = game
-        controller = None if watching else self._get_controller()
+        controller = remote_controller if watching else self._get_controller()
+        if watching and kind in view_only.CONFIRM_KINDS:
+            self._latest_match_frame()  # 看不到会报错；游戏要对方自己先打开
+            log_service.info("SCRIPT", "对方那个窗口的画面在，接着做。")
+            return True
 
         if not watching and kind in _INPUT_STEP_KINDS and game and sys.platform == "win32" and not self.quiet_active:
             process_name = getattr(game, "process_name", "")
@@ -3352,7 +3408,7 @@ class ScriptRunner(RecoverMixin, ScreenNavMixin, RunSupportMixin):
             if sc <= 0:
                 raise ValueError(f"hold_key 无法识别按键名: {raw_code}")
             log_service.info("SCRIPT", f"长按按键: {raw_code} ({secs:.2f} 秒)")
-            if controller and self.quiet_active:
+            if controller and (self.quiet_active or watching):
                 return self._hold_key_quietly(sc, secs, controller, evt)
             if controller:
                 self._track_key_down(sc, controller)

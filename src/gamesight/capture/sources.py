@@ -123,6 +123,8 @@ class CaptureManager:
         capture = self._remote_capture
         if self._selected is not None and self._selected.id == source_id and capture is not None and not capture.closed:
             if view is not None:
+                if capture.control["state"]:
+                    raise ValueError("正在操作这个窗口，先停止操作再换范围。")
                 capture.change(view=view)
             return self._selected
         settings = self._remote_settings.load() if self._remote_settings is not None else None
@@ -135,6 +137,30 @@ class CaptureManager:
         self._close_remote_capture()
         self._remote_capture = RemoteCapture(settings, source_id.removeprefix(SOURCE_PREFIX), self._remote_fps, view)
         return source
+
+    @property
+    def remote_input(self):
+        """能操作对方的窗口时是发键鼠的控制器，不能时是 None。"""
+        capture = self._remote_capture
+        return capture.input if capture is not None else None
+
+    @property
+    def remote_control(self) -> dict[str, str]:
+        capture = self._remote_capture
+        return capture.control if capture is not None else {}
+
+    def operate_remote(self, window: str, title: str, game_id: str) -> None:
+        with self._switch:
+            capture = self._remote_capture
+            if capture is None or capture.closed or not capture.live:
+                raise RuntimeError("要先看得到对方的画面，才能申请操作。")
+            capture.operate(window, title, game_id)
+
+    def stop_operating_remote(self) -> None:
+        """停下操作，这一场也结束；还想看就重新要画面。"""
+        with self._switch:
+            if self._remote_capture is not None and self._remote_capture.control["state"]:
+                self._remote_capture.close("已停止操作")
 
     def selected_json(self) -> dict[str, object] | None:
         source, capture = self._selected, self._remote_capture
@@ -149,7 +175,9 @@ class CaptureManager:
                 live=capture.live,
                 stopped=capture.closed,
                 view=capture.view,
-                note=f"{view_only.MESSAGE}。",
+                control=capture.control,
+                view_only=capture.control["state"] != "ready",
+                note=f"{view_only.MESSAGE}。" if capture.control["state"] != "ready" else "对方同意了，能操作选好的窗口。",
             )
         return result
 

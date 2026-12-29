@@ -268,7 +268,7 @@ const channelsFrom = (processes: GameProcessEntry[], selected: Source | null): C
       src: selected.stopped ? null : "/api/capture/preview",
       running: true,
       captured: true,
-      detail: `${selected.status || "正在连接"} · 只能看`,
+      detail: `${selected.status || "正在连接"} · ${selected.control?.state === "ready" ? "能操作" : "只能看"}`,
     });
   }
   return channels.sort((a, b) => Number(b.running) - Number(a.running));

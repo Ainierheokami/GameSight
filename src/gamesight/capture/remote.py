@@ -1,4 +1,4 @@
-"""把 Foxran 远程协助里对方电脑的画面当成画面来源。只取画面，没有键鼠。
+"""把 Foxran 远程协助里对方电脑的画面当成画面来源，对方同意后还能操作其中一个窗口。
 
 向 Foxran 的本机接口取图，后台线程只留最新一张。要画面（``start``）可能让对方弹窗，
 所以只在有人选来源、换范围时调用一次；场次没了就停下说明原因，不自己再要。
@@ -21,7 +21,9 @@ from urllib.parse import urlsplit
 
 import numpy as np
 
+from gamesight.core import view_only
 from gamesight.core.logging_service import log_service
+from gamesight.input.remote import RemoteInputController
 from gamesight.storage import AppPaths, app_paths, read_json, write_json
 
 DEFAULT_BASE_URL = "http://127.0.0.1:2323"
@@ -42,6 +44,8 @@ _PENDING_SECONDS = 0.5
 # 换成 agent 那场时中间会空一下，看着的时候连着这么久都没有场次才算停了
 _GONE_SECONDS = 2.0
 _STOP_JOIN_SECONDS = 1.5
+# 放久了的连接可能已经被对面关掉。动作不能重发，所以宁可先换一条
+_IDLE_CONNECTION_SECONDS = 2.0
 
 _LIST_FRESH_SECONDS = 3.0
 _LIST_FAILED_SECONDS = 10.0
@@ -63,10 +67,11 @@ _STATE_TEXT = {
 class FeedError(RuntimeError):
     """接口没给画面的原因。``status`` 为 0 是没连上接口。"""
 
-    def __init__(self, message: str, status: int = 0, state: str = "") -> None:
+    def __init__(self, message: str, status: int = 0, state: str = "", paused: str = "") -> None:
         super().__init__(message)
         self.status = status
         self.state = state
+        self.paused = paused  # 动作没做成是因为对方在用或点了暂停
 
 
 def check_base_url(value: str) -> str:
@@ -152,9 +157,12 @@ class FeedClient:
         self._token = settings.token
         self._connection: http.client.HTTPConnection | None = None
         self._aborted = False
+        self._used_at = 0.0
 
     def _open(self, timeout: float) -> http.client.HTTPConnection:
         # http.client 不看系统代理，也不跟随跳转
+        if self._connection is not None and time.monotonic() - self._used_at > _IDLE_CONNECTION_SECONDS:
+            self.close()
         if self._connection is None:
             kind = http.client.HTTPSConnection if self._https else http.client.HTTPConnection
             self._connection = kind(self._host, self._port, timeout=min(timeout, _CONNECT_SECONDS))
@@ -180,12 +188,13 @@ class FeedClient:
                 content = response.read(limit + 1)
             except (OSError, http.client.HTTPException) as error:
                 self.close()
-                # 放久了的连接会被对面关掉，换一条再试；start 不重发，免得多要一次
+                # 放久了的连接会被对面关掉，换一条再试；向对方要画面、要操作和动作不重发，免得做两遍
                 stale = isinstance(error, (ConnectionError, http.client.RemoteDisconnected))
-                if reused and stale and attempt == 0 and name != "start" and not self._aborted:
+                if reused and stale and attempt == 0 and name not in {"start", "control", "act"} and not self._aborted:
                     continue
                 why = "没有回应" if isinstance(error, TimeoutError) else "连不上"
                 raise FeedError(f"Foxran 的画面接口{why}，看看 Foxran 开着没有、地址对不对") from None
+            self._used_at = time.monotonic()
             if len(content) > limit:
                 self.close()
                 raise FeedError("画面接口发来的内容太大，没有收", response.status)
@@ -211,7 +220,8 @@ class FeedClient:
             return FeedError("令牌不对，到 Foxran 的远程协助设置里重新复制", status)
         if status == 403:
             return FeedError(f"Foxran 不收这个请求：{detail or '只收本机直接来的'}", status)
-        return FeedError(detail or f"画面接口返回错误 {status}", status, state)
+        paused = answer["paused"] if isinstance(answer.get("paused"), str) else ""
+        return FeedError(detail or f"画面接口返回错误 {status}", status, state, paused)
 
     def _json(self, name: str, body: dict[str, Any], **options: Any) -> dict[str, Any]:
         _status, _headers, content = self.post(name, body, **options)
@@ -236,20 +246,30 @@ class FeedClient:
         answer = self._json("windows", {"id": assist_id}, timeout=12.0)
         return {key: [item for item in answer.get(key) or [] if isinstance(item, dict)] for key in ("screens", "windows")}
 
-    def frame(self, assist_id: str, after: int) -> tuple[int, bytes] | None:
-        """（编号, JPEG）；画面没变返回 None。"""
+    def control(self, assist_id: str, window: str, title: str) -> None:
+        self.post("control", {"id": assist_id, "window": window, "title": title})
+
+    def act(self, assist_id: str, on: int, steps: list[dict[str, Any]]) -> None:
+        self.post("act", {"id": assist_id, "on": on, "steps": steps, "wait": True}, timeout=12.0)
+
+    def hold(self, assist_id: str) -> None:
+        self.post("hold", {"id": assist_id})
+
+    def frame(self, assist_id: str, after: int) -> tuple[int, bytes, str] | tuple[None, None, str]:
+        """（编号, JPEG, 暂停原因）；画面没变时编号和图是 None。"""
         status, headers, content = self.post(
             "frame",
             {"id": assist_id, "after": after, "wait": _FRAME_WAIT_SECONDS},
             timeout=_FRAME_WAIT_SECONDS + 3.0,
         )
+        paused = headers.get("X-Paused", "")
         if status == 204:
-            return None
+            return None, None, paused
         try:
             number = int(headers.get("X-Frame", ""))
         except ValueError:
             raise FeedError("画面接口返回的内容看不懂，地址可能不是 Foxran", 200) from None
-        return number, content
+        return number, content, paused
 
     def stop(self, assist_id: str) -> None:
         self.post("stop", {"id": assist_id}, timeout=1.0)
@@ -306,8 +326,16 @@ class RemoteCapture:
         self._stopping = threading.Event()
         self._ask = True  # 只有选来源、换范围和帧率时才为真，用一次就清
         self._frame: np.ndarray | None = None
+        self._number = 0
         self._confirmed_at = 0.0
         self._status = _STATE_TEXT["calling"]
+        # 操作对方的一个窗口："" 没有，asking 等对方同意，ready 能操作
+        self._control = ""
+        self._target: dict[str, str] = {}
+        self._control_problem = ""
+        self._paused = ""
+        self._recheck = False
+        self._input: RemoteInputController | None = None
         self._thread = threading.Thread(target=self._run, name="capture-remote", daemon=True)
         self._thread.start()
 
@@ -347,7 +375,7 @@ class RemoteCapture:
                 return
             if view != self._view:
                 self._frame = None  # 换了范围，旧范围的图不能再给
-            self._fps, self._view, self._ask = fps, view, not self.closed
+            self._fps, self._view, self._ask = fps, view, not self.closed and not self._control
 
     def grab(self, timeout: float = 1.0) -> np.ndarray:
         deadline = time.monotonic() + timeout
@@ -362,10 +390,70 @@ class RemoteCapture:
                 raise TimeoutError(f"远程画面{'过旧，没有用' if had else '还没来'}：{status}")
             time.sleep(0.005)
 
-    def close(self) -> None:
+    # ---- 操作对方的窗口 ----
+
+    def operate(self, window: str, title: str, game_id: str) -> None:
+        """问对方同不同意操作这个窗口。马上返回；开不了就抛 FeedError。只在用户点了以后调用一次。"""
+        client = FeedClient(self._settings)
+        try:
+            client.control(self.assist_id, window, title)
+        finally:
+            client.close()
+        with self._lock:
+            self._control, self._target = "asking", {"window": window, "game_id": game_id}
+            self._control_problem, self._recheck = "", True
+            self._view, self._ask, self._frame = {"mode": "window", "window": window}, False, None
+
+    @property
+    def control(self) -> dict[str, str]:
+        with self._lock:
+            state = "" if self._closed.is_set() else self._control
+            return {**self._target, "state": state, "paused": self._paused if state else "", "problem": self._control_problem}
+
+    @property
+    def input(self) -> RemoteInputController | None:
+        """对方同意以后才有。"""
+        with self._lock:
+            if self._control != "ready" or self._closed.is_set():
+                return None
+            if self._input is None:
+                self._input = RemoteInputController(self, FeedClient(self._settings), FeedClient(self._settings))
+            return self._input
+
+    @property
+    def paused(self) -> str:
+        with self._lock:
+            return self._paused
+
+    def note_paused(self, why: str) -> None:
+        with self._lock:
+            self._paused = why
+
+    def recheck(self) -> None:
+        """动作没做成，看看是不是已经不能操作了。"""
+        with self._lock:
+            self._recheck = bool(self._control)
+
+    def require_operating(self) -> None:
+        with self._lock:
+            if self._control == "ready" and not self._closed.is_set():
+                return
+            why = self._status if self._closed.is_set() else self._control_problem or "对方还没同意操作"
+        raise view_only.ViewOnlyError(why)
+
+    def shown(self) -> tuple[int, tuple[int, int]]:
+        """最近一张图的编号和（宽, 高），点的位置按它算。"""
+        with self._lock:
+            if not self._fresh():
+                raise RuntimeError(f"看不到对方现在的画面，没有操作：{self._status}")
+            return self._number, (self._frame.shape[1], self._frame.shape[0])
+
+    def close(self, reason: str = "已经不看了") -> None:
+        if self._input is not None:
+            self._input.close()
         self._stopping.set()
         self._client.abort()
-        self._end("已经不看了", quiet=True)
+        self._end(reason, quiet=True)
         if self._thread is not threading.current_thread():
             self._thread.join(_STOP_JOIN_SECONDS)
 
@@ -436,34 +524,69 @@ class RemoteCapture:
                     failures, gone_at = 0, None
                     with self._lock:
                         self._frame = None  # 对方断线或还没好，手上的图不是现在的
+                        self._recheck = bool(self._control)
                     self._say(_STATE_TEXT.get(error.state, "") or str(error))
                     self._stopping.wait(_PENDING_SECONDS)
                     continue
                 if error.status == 404 and seen_any:
                     gone_at = gone_at or time.monotonic()
+                    with self._lock:
+                        self._recheck = bool(self._control)  # 接上来的可能是另一场
                     if time.monotonic() - gone_at < _GONE_SECONDS:
                         self._stopping.wait(0.2)
                         continue
                 self._end(self._why_gone(error))
                 return
             failures, gone_at = 0, None
-            if answer is not None:
-                after, content = answer
+            if self._recheck and not self._still_operating():
+                self._stopping.wait(_PENDING_SECONDS)
+                continue
+            number, content, paused = answer
+            if number is not None:
                 try:
                     frame = decode_frame(content)
                 except ValueError as error:
+                    after = number
                     self._say(str(error))
                     self._stopping.wait(_PENDING_SECONDS)
                     continue
                 seen_any = True
                 with self._lock:
-                    if not self._ask:  # 刚换了范围，这张还是旧范围的
-                        self._frame = frame
+                    if self._ask or self._recheck:  # 刚换了范围，这张可能还是旧范围的，重新拿
+                        after = 0
+                    else:
+                        self._frame, self._number, after = frame, number, number
+            elif self._frame is None:
+                after = 0  # 手上的图已经不要了，画面没变也要重新拿一张
             with self._lock:
                 self._confirmed_at = time.monotonic()
+                self._paused = paused
                 if not self._closed.is_set() and self._frame is not None:
                     self._status = _STATE_TEXT["ready"]
             self._stopping.wait(max(0.0, 1.0 / fps - (time.monotonic() - began)))
+
+    def _still_operating(self) -> bool:
+        """现在这场是不是我们要来操作的那场。返回假是还没准备好，这张图先不用。"""
+        try:
+            item = next((item for item in self._client.sources() if item["id"] == self.assist_id), {})
+        except FeedError:
+            return False
+        live = item.get("live") if isinstance(item.get("live"), dict) else {}
+        ours = live.get("purpose") == "program"
+        with self._lock:
+            if ours and live.get("state") != "ready":
+                return False
+            self._recheck = False
+            if ours:
+                began, self._control = self._control != "ready", "ready"
+            else:
+                began, self._control = False, ""
+                self._control_problem = _line(item.get("error")) or "对方没有同意，或者已经停止了操作"
+        if began:
+            log_service.info("INPUT", "对方同意了，可以操作选好的窗口。")
+        elif not ours:
+            log_service.warn("INPUT", f"不能再操作对方的窗口：{self._control_problem}")
+        return True
 
     def _why_gone(self, error: FeedError) -> str:
         """场次没了：问一下原因。只查列表，不重新要画面。"""

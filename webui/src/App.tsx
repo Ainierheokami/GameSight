@@ -200,6 +200,8 @@ export type Source = {
   live?: boolean;
   stopped?: boolean;
   view?: { mode: "screen" | "window"; screen?: string; window?: string };
+  /** 操作对方窗口的情况：state 空是没在操作，asking 等同意，ready 能操作 */
+  control?: { state: string; paused: string; problem: string; game_id?: string; window?: string };
 };
 type Osd = {
   process_name: string;

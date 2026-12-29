@@ -75,7 +75,18 @@ export function RemoteSourceList({ selected, reloadKey, onSelected }: { selected
   );
 }
 
-/** 选着远程来源时的状态和范围选择。 */
+const PAUSED: Record<string, string> = { user: "对方在用电脑，先停手", button: "对方点了暂停", secure: "对方的电脑停在管理员确认或锁屏" };
+
+const situation = (selected: Source) => {
+  const control = selected.control;
+  if (selected.stopped || !control?.state) return `${selected.status || "正在连接"}。只能看，不能操作；脚本里要点击、按键的步骤会停下。`;
+  if (control.state === "asking") return `${selected.status || "正在连接"}。已经申请操作，等对方同意。`;
+  return control.paused
+    ? `${PAUSED[control.paused] ?? "对方那边暂停了"}。对方停手后脚本会自己接着做。`
+    : "能操作这个窗口。对方一动鼠标键盘就停手，脚本要由你在这里启动。";
+};
+
+/** 选着远程来源时的状态、范围选择和操作申请。 */
 export function RemoteBar({ selected, onSelected }: { selected: Source; onSelected: (source: Source) => void }) {
   const [options, setOptions] = useState<RemoteWindows | null>(null);
   const [problem, setProblem] = useState("");
@@ -92,6 +103,8 @@ export function RemoteBar({ selected, onSelected }: { selected: Source; onSelect
       setBusy(false);
     }
   };
+  const control = async (path: string, body: object = {}) =>
+    onSelected((await sendJson<{ selected: Source }>(`/api/capture/remote/control${path}`, "POST", body)).selected);
   const view = selected.view;
   const current = view?.mode === "window" ? `window:${view.window}` : view?.screen ? `screen:${view.screen}` : "screen:";
   const known =
@@ -109,11 +122,15 @@ export function RemoteBar({ selected, onSelected }: { selected: Source; onSelect
     <div className="remote-bar">
       <p role="status">
         <span className="remote-tag">远程</span>
-        {selected.status || "正在连接"}。只能看，不能操作；脚本里要点击、按键的步骤会停下。
+        {situation(selected)}
       </p>
       {selected.stopped ? (
         <button type="button" disabled={busy} onClick={() => void act(async () => onSelected(await selectRemote(selected.id)))}>
           重新要画面
+        </button>
+      ) : selected.control?.state ? (
+        <button type="button" className="secondary" disabled={busy} onClick={() => void act(() => control("/stop"))}>
+          停止操作
         </button>
       ) : (
         <>
@@ -142,8 +159,19 @@ export function RemoteBar({ selected, onSelected }: { selected: Source; onSelect
           >
             {options ? "刷新窗口" : "选窗口"}
           </button>
+          {view?.mode === "window" && (
+            <button
+              type="button"
+              disabled={busy || !selected.live}
+              title="让对方同意后，脚本就能操作这个窗口。只能是在「游戏」页添加过的游戏；对方每次都要亲手同意"
+              onClick={() => void act(() => control("", { window: view.window }))}
+            >
+              申请操作
+            </button>
+          )}
         </>
       )}
+      {!problem && !selected.control?.state && selected.control?.problem && <p className="remote-problem">没在操作：{selected.control.problem}</p>}
       {problem && <p className="remote-problem" role="alert">{problem}</p>}
     </div>
   );

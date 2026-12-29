@@ -538,7 +538,8 @@ class RunSupportMixin:
                     raise RuntimeError("这次求助已经结束，没有执行。")
                 self._stop_event.wait(seconds)
             else:
-                self._require_operable(f"协助动作 {action}")
+                if self.watching_remote():
+                    self._require_remote_input(f"协助动作 {action}")
                 entry["detail"] = self._send_assist_input(session, request, game)
                 self._stop_event.wait(_SETTLE_SECONDS)
         except Exception as failure:

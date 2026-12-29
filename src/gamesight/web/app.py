@@ -37,7 +37,7 @@ from gamesight.core.capture import capture_screen
 from gamesight.core.contracts import Rect
 from gamesight.core.logging_service import log_service
 from gamesight.core.overlay import LogOverlay
-from gamesight.core.managed import ManagedPrograms, NotManagedError, game_process_name
+from gamesight.core.managed import ManagedPrograms, NotManagedError, game_process_name, program_key
 from gamesight.core.assist import MAX_TIMEOUT_SECONDS, MIN_TIMEOUT_SECONDS, AssistError
 from gamesight.core.run_reports import INTERRUPTED_REASON, RunOptions, new_run_id, run_reports
 from gamesight.core.script_runner import ScriptRunner, _process_is_elevated, _process_is_running
@@ -204,6 +204,7 @@ app.add_middleware(
     AgentAccessMiddleware,
     allowed=lambda: remote_settings.load().agent_access,
     watching=view_only.active,
+    operating=lambda: bool(capture_manager.remote_control.get("state")),
 )
 app.add_middleware(LocalAccessMiddleware)  # 后加的在外层，先判断
 def _macro_click_snapshot(screen_x: int, screen_y: int) -> tuple[np.ndarray, tuple[int, int]] | None:
@@ -2390,6 +2391,8 @@ def select_capture_source(source_id: str, request: CaptureSelectRequest | None =
     _require_source_free(source_id)
     try:
         capture_manager.select(source_id, view) if view else capture_manager.select(source_id)
+    except ValueError as error:
+        raise HTTPException(409, str(error)) from error
     except KeyError as error:
         raise HTTPException(404, "这个画面来源已经不在了，重新扫描一下") from error
     if view_only.active():
@@ -2397,6 +2400,40 @@ def select_capture_source(source_id: str, request: CaptureSelectRequest | None =
             overlay.detach()  # HUD 不留在本机窗口上
         except Exception as error:
             log_service.debug("HUD", f"分离 HUD 略过: {error}")
+    return {"selected": capture_manager.selected_json()}
+
+
+class RemoteControlRequest(BaseModel):
+    """要操作对方的哪个窗口；编号来自 /api/capture/remote/windows。"""
+
+    window: str = Field(min_length=1, max_length=40)
+
+
+@app.post("/api/capture/remote/control")
+def operate_remote_window(request: RemoteControlRequest) -> dict[str, object]:
+    """申请操作对方的一个游戏窗口。对方每次都要亲手同意；只能是在这里添加过的游戏。"""
+    _require_source_free()
+    window = next((item for item in remote_windows()["windows"] if item.get("id") == request.window), None)
+    if window is None:
+        raise HTTPException(409, "对方那边没有这个窗口了，刷新一下再选")
+    app_name = str(window.get("app") or "")
+    game = next((item for item in profile_registry.games() if program_key(app_name) == program_key(game_process_name(item))), None)
+    if not program_key(app_name) or game is None:
+        raise HTTPException(409, f"「{app_name or window.get('title') or '这个窗口'}」不是在这里添加的游戏，不能操作。先在「游戏」页添加它。")
+    try:
+        capture_manager.operate_remote(request.window, f"GameSight 自动操作「{game.name}」"[:80], game.id)
+    except (FeedError, RuntimeError) as error:
+        raise HTTPException(409, str(error)) from error
+    return {"selected": capture_manager.selected_json()}
+
+
+@app.post("/api/capture/remote/control/stop")
+def stop_operating_remote_window() -> dict[str, object]:
+    """停止操作。脚本还在跑就先停脚本；这一场也结束，还想看再重新要画面。"""
+    if capture_manager.remote_control.get("state"):
+        if script_runner.get_status().is_running:
+            script_runner.stop()
+        capture_manager.stop_operating_remote()
     return {"selected": capture_manager.selected_json()}
 
 
