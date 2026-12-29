@@ -143,7 +143,7 @@ class UserPromptBroker:
         clean_default = (default_option or "").strip()
         clean_timeout = max(10.0, min(float(timeout_seconds), 1800.0))
         stamp = datetime.now().strftime("%Y%m%d-%H%M%S")
-        prompt_id = f"prompt-{stamp}-{uuid.uuid4().hex[:6]}"
+        prompt_id = f"prompt-{stamp}-{uuid.uuid4().hex}"
 
         record = UserPromptRecord(
             prompt_id=prompt_id,

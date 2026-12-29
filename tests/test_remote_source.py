@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from dataclasses import replace
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
 import socket
@@ -23,6 +24,7 @@ from gamesight.core.contracts import Rect
 from gamesight.core.script_runner import ScriptRunner
 from gamesight.input.sendinput import SendInputController
 from gamesight.web import app as web_app
+from gamesight.web.web_user import COOKIE, web_key
 
 TOKEN = "test-token-123"
 SOURCE = "remote:a1"
@@ -341,12 +343,14 @@ def test_other_addresses_are_refused(value) -> None:
         check_base_url(value)
 
 
-BROWSER = {"User-Agent": "Mozilla/5.0"}
+BROWSER = {"User-Agent": "Mozilla/5.0", "Cookie": f"other=1; {COOKIE}={web_key.cookie}"}  # 用口令进来过的浏览器
 
 
 def _web(manager, monkeypatch, headers=BROWSER) -> TestClient:
     monkeypatch.setattr(web_app, "capture_manager", manager)
     monkeypatch.setattr(web_app, "remote_settings", manager._remote_settings)
+    if headers is AGENT:  # 用户关掉了「必须说明是谁在用」，老规矩还在；没关的见 test_web_user.py
+        manager._remote_settings.save(replace(manager._remote_settings.load(), identify=False))
     return TestClient(web_app.app, base_url="http://127.0.0.1:8787", client=("127.0.0.1", 50000), headers=headers)
 
 

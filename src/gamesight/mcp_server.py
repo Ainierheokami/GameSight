@@ -45,7 +45,7 @@ from gamesight.profiles import ScriptProfile
 from gamesight.storage import app_paths, read_json, safe_id, write_json
 from gamesight.platform_windows import enable_per_monitor_dpi_awareness
 from gamesight.core import view_only
-from gamesight.core.callers import HEADER as CALLER_HEADER, LOCAL, META_KEY, Caller, CallerBook, is_remote_source
+from gamesight.core.callers import HEADER as CALLER_HEADER, LOCAL, META_KEY, NOBODY, Caller, CallerBook, is_remote_source
 from gamesight.web.agent_access import MESSAGE as AGENT_REFUSED
 from gamesight.web.app import capture_manager, log_service, profile_registry, remote_settings, script_runner
 
@@ -68,29 +68,36 @@ _REMOTE_TOOLS = frozenset(
         "list_remote_windows", "request_remote_control", "remote_control_status",
     }
 )  # fmt: skip
+# 必须说明是谁时，没说的也能用的：Foxran 的程序自己来查结果时不带票据，只给它文字状态
+_POLL_TOOLS = frozenset({"get_run_result", "get_user_answer"})
 
 
 def _caller() -> Caller | None:
-    """这次是谁在用；没带票据返回 None。每次都按现在的权限，5 秒内不重复问。"""
+    """这次是谁在用；没带票据、又不要求说明时返回 None。每次都按现在的权限，5 秒内不重复问。"""
     ticket = _ticket.get()
-    return None if ticket is None or not _caller_book.ready() else _caller_book.resolve(ticket)
+    if ticket is not None and _caller_book.ready():
+        return _caller_book.resolve(ticket)
+    return NOBODY if _caller_book.required() else None
 
 
 def _only_remote() -> bool:
-    """带了票据，而且不能用这台电脑上的游戏。"""
+    """这台电脑上的游戏不给他用。"""
     caller = _caller()
     return caller is not None and not caller.local
 
 
 def _may_read(source: str) -> bool:
-    """能不能看对着这台电脑的画面和运行细节。没说是谁的，只能看本机的。"""
+    """能不能看对着这台电脑的画面和运行细节。不要求说明是谁时，没说的只能看本机的。"""
     caller = _caller()
     return source == LOCAL if caller is None else caller.may_watch(source)
 
 
 def _check_tool(name: str) -> None:
-    if name not in _REMOTE_TOOLS and _only_remote():
-        raise PermissionError(_caller().why_not(LOCAL))
+    caller = _caller()
+    if caller is NOBODY and name not in _POLL_TOOLS:
+        raise PermissionError(NOBODY.problem)
+    if caller is not None and caller is not NOBODY and not caller.local and name not in _REMOTE_TOOLS:
+        raise PermissionError(caller.why_not(LOCAL))
 
 
 class _TrackedMCP(FastMCP):
@@ -100,8 +107,7 @@ class _TrackedMCP(FastMCP):
         with _calls:
             token = _ticket.set(self._given_ticket())
             try:
-                if _ticket.get() is not None:
-                    await anyio.to_thread.run_sync(_check_tool, name)
+                await anyio.to_thread.run_sync(_check_tool, name)
                 return await super().call_tool(name, arguments)
             finally:
                 _ticket.reset(token)
@@ -407,13 +413,14 @@ def _web_log_cursor() -> int:
 def _notify_stealth_bar_activity(action: str) -> None:
     if os.environ.get("GAMESIGHT_MCP_SERVER") != "1":
         return
+    caller = _caller_headers()  # 另一个线程里取不到
 
     def _ping() -> None:
         try:
             req = Request(
                 f"{_WEB_API_BASE}/api/stealth-bar/activity",
                 data=json.dumps({"source": f"mcp:{action}", "ttl_seconds": 6.0}).encode("utf-8"),
-                headers={"Content-Type": "application/json", "Connection": "close"},
+                headers={**caller, "Content-Type": "application/json", "Connection": "close"},
                 method="POST",
             )
             with _LOCAL_WEB_OPENER.open(req, timeout=0.35):
@@ -2101,7 +2108,7 @@ def capture_snapshot(
     return {
         "selected": status["selected"],
         **info,
-        "screenshot_url": f"{mcp_artifacts.artifact_base_url()}/artifacts/{snapshot_id}/{file_name}",
+        "screenshot_url": f"{mcp_artifacts.artifact_base_url()}{mcp_artifacts.artifact_path(snapshot_id)}/{file_name}",
         "image_path": str(Path(saved["directory"]) / file_name),
         "view_jpeg": view_bytes,
     }
@@ -3016,12 +3023,12 @@ def _keep_result(run_id: str, meta: dict[str, object], built: dict[str, object])
     return built
 
 
-_TEXT_ONLY_NOTE = "这次运行的画面、认出的字和报错细节只给能看那台电脑的人，这里只有文字状态。"
+_TEXT_ONLY_NOTE = "这次运行的画面、认出的字和报错细节只给能看那台电脑的人，这里只有文字状态。要细节就在他的对话里再调一次 get_run_result。"
 
 
 def _text_only(run_id: str) -> dict[str, object]:
     """看不了那台电脑的人（包括没说是谁的程序代查）只拿到文字状态。"""
-    if _preferred_backend() == "web":
+    if _is_mcp_console_entrypoint() and _web_status() is not None:
         try:
             found: dict[str, Any] | None = _web_json("GET", f"/api/runs/{quote(run_id, safe='')}/outcome")
         except RuntimeError as error:
@@ -3445,13 +3452,13 @@ def _build_terminal_result(
             raise _NotKept
         saved = mcp_artifacts.save_run_artifacts(run_id, result=payload, log_lines=lines, screenshot_data_uri=snapshot)
         files = saved["files"]
-        base_url = mcp_artifacts.artifact_base_url()
+        base_url = mcp_artifacts.artifact_base_url() + mcp_artifacts.artifact_path(run_id)
         payload.update(
             {
-                "result_url": f"{base_url}/artifacts/{run_id}/{files['result']}",
-                "log_url": f"{base_url}/artifacts/{run_id}/{files['report']}",
+                "result_url": f"{base_url}/{files['result']}",
+                "log_url": f"{base_url}/{files['report']}",
                 "screenshot_url": (
-                    f"{base_url}/artifacts/{run_id}/{files['screenshot']}" if "screenshot" in files else None
+                    f"{base_url}/{files['screenshot']}" if "screenshot" in files else None
                 ),
                 "artifact_dir": saved["directory"],
             }

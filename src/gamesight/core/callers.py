@@ -38,6 +38,12 @@ class Caller:
     devices: dict[str, Device] = field(default_factory=dict)  # 来源 -> 能做什么
     ticket: str = field(default="", repr=False)
     problem: str = ""  # 没认出来的原因；认出来了就是空的
+    who: str = ""  # 这个人固定的编号。名字会重，也会改；旧版 Foxran 不给
+
+    @property
+    def person(self) -> tuple[str, str]:
+        """认是不是同一个人用的：有编号按编号，没有才按名字。"""
+        return ("who", self.who) if self.who else ("name", self.name)
 
     def may_watch(self, source: str) -> bool:
         if source == LOCAL:
@@ -58,6 +64,13 @@ class Caller:
         if device is None:
             return "你没有这台远程电脑的权限，要它的主人在 Foxran 里分享给你。"
         return f"你在「{device.name}」上没有这个权限。{device.why}"
+
+
+# 没带票据，而设置里写着必须说明是谁
+NOBODY = Caller(
+    problem="没说明是谁在用，GameSight 不给用。网页要从启动窗口里带口令的链接进；"
+    "别的 MCP 客户端要用，让用户到 GameSight 的「设置 → 远程画面」里关掉「必须说明是谁在用」。"
+)
 
 
 @dataclass(frozen=True, slots=True)
@@ -86,7 +99,7 @@ def _read(answer: dict[str, Any], ticket: str) -> Caller:
             devices[SOURCE_PREFIX + item["id"]] = Device(
                 _line(item.get("name"), 60) or item["id"], item.get("watch") is True, item.get("operate") is True, _line(item.get("why"), 200)
             )
-    return Caller(_line(answer.get("name"), 40) or "没有名字的人", answer.get("local") is True, devices, ticket)
+    return Caller(_line(answer.get("name"), 40) or "没有名字的人", answer.get("local") is True, devices, ticket, who=_line(answer.get("who"), 200))
 
 
 class CallerBook:
@@ -100,6 +113,10 @@ class CallerBook:
     def ready(self) -> bool:
         """填过令牌才核对得了；没填的带着票据来也按没带算。"""
         return bool(self._store.load().token)
+
+    def required(self) -> bool:
+        """没说明是谁在用的，连这台电脑也不给用。"""
+        return self._store.load().must_identify
 
     def resolve(self, ticket: object) -> Caller:
         if not isinstance(ticket, str) or not _TICKET.fullmatch(ticket):

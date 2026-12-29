@@ -11,6 +11,7 @@ from gamesight.profiles import GameProfile, ProfileRegistry
 from gamesight.storage import AppPaths
 from gamesight.web import app as web_app
 from gamesight.web.app import app
+from gamesight.web.web_user import web_key
 
 client = TestClient(app, base_url="http://127.0.0.1:8787")
 
@@ -300,7 +301,9 @@ def test_open_browser_when_ready_waits_for_health_check(monkeypatch) -> None:
     deadline = time.monotonic() + 2.0
     while not opened and time.monotonic() < deadline:
         time.sleep(0.05)
-    assert opened == ["http://127.0.0.1:8787"]
+    entry, _, code = opened[0].partition("?key=")
+    assert entry == "http://127.0.0.1:8787/api/enter" and code != web_key.key
+    assert web_key.opens(code) and not web_key.opens(code)  # 只能用一次
     assert attempts["count"] == 3
 
 

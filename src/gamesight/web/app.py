@@ -16,7 +16,7 @@ import numpy as np
 import uvicorn
 from fastapi import Depends, FastAPI, File, Form, HTTPException, Request, UploadFile
 from pydantic import BaseModel, Field
-from fastapi.responses import FileResponse, Response
+from fastapi.responses import FileResponse, RedirectResponse, Response
 from fastapi.staticfiles import StaticFiles
 
 from threading import Thread
@@ -35,6 +35,7 @@ from gamesight.capture.remote import FeedClient, FeedError, RemoteSettings, Remo
 from gamesight.core import view_only
 from gamesight.core.callers import CallerBook, acting, is_remote_source
 from gamesight.web.desk import Desk
+from gamesight.web.web_user import web_key
 from gamesight.core.capture import capture_screen
 from gamesight.core.contracts import Rect
 from gamesight.core.logging_service import log_service
@@ -221,6 +222,8 @@ app.add_middleware(
     desk=device_desk,
     selected=lambda: capture_manager.selected,
     checkable=lambda: caller_book.ready(),
+    required=lambda: remote_settings.load().must_identify,
+    is_user=web_key.carried,
 )
 app.add_middleware(LocalAccessMiddleware)  # 后加的在外层，先判断
 def _macro_click_snapshot(screen_x: int, screen_y: int) -> tuple[np.ndarray, tuple[int, int]] | None:
@@ -444,6 +447,35 @@ def health() -> dict[str, str]:
     """Return a small, dependency-free service readiness response."""
 
     return {"status": "ready", "version": __version__, "build": RUNNING_BUILD}
+
+
+class WebSessionRequest(BaseModel):
+    key: str = Field(max_length=1000, repr=False)
+
+
+@app.get("/api/enter", include_in_schema=False)
+def enter(key: str = "") -> Response:
+    """带口令的链接：换成 cookie，再跳到首页，口令不留在地址栏里。"""
+    response = RedirectResponse("/", 303, {"Cache-Control": "no-store", "Referrer-Policy": "no-referrer"})
+    if web_key.opens(key):
+        web_key.give(response)
+    return response
+
+
+@app.get("/api/web-session")
+def web_session(request: Request, response: Response) -> dict[str, bool]:
+    """这个浏览器进来过没有，不进来能不能用。进来过的顺便把 cookie 续上。"""
+    if signed_in := web_key.carried(request.scope):
+        web_key.give(response)
+    return {"signed_in": signed_in, "required": remote_settings.load().must_identify}
+
+
+@app.post("/api/web-session")
+def open_web_session(request: WebSessionRequest, response: Response) -> dict[str, bool]:
+    if not web_key.opens(request.key):
+        raise HTTPException(403, "口令不对，或者链接已经用过了")
+    web_key.give(response)
+    return {"signed_in": True}
 
 
 @app.get("/api/storage")
@@ -1886,6 +1918,7 @@ class RemoteSettingsRequest(BaseModel):
     base_url: str | None = Field(default=None, max_length=300)
     token: str | None = Field(default=None, max_length=1000, repr=False)
     agent_access: bool | None = None
+    identify: bool | None = None
 
     def merged(self) -> RemoteSettings:
         return replace(remote_settings.load(), **self.model_dump(exclude_none=True))
@@ -2862,13 +2895,17 @@ def restart_service(request: RestartServiceRequest | None = None) -> dict[str, o
 
 
 def _open_browser_when_ready(url: str = "http://127.0.0.1:8787", *, timeout_seconds: float = 30.0) -> None:
-    """后台等待本地服务健康检查就绪后再打开浏览器，避免一启动就弹出无法访问页面。"""
+    """后台等待本地服务健康检查就绪后再打开浏览器，避免一启动就弹出无法访问页面。
+
+    打开的地址带一次性的码，用户不用输口令。口令刚生成时（第一次用、刚从旧版更新上来），由启动器重启的也打开一次。
+    """
     import os
     import time
     from urllib.request import ProxyHandler, Request, build_opener
     import webbrowser
 
-    if os.environ.get("GAMESIGHT_OPEN_BROWSER", "").strip().lower() not in {"1", "true", "yes"}:
+    asked = os.environ.get("GAMESIGHT_OPEN_BROWSER", "").strip().lower()
+    if asked not in {"1", "true", "yes"} and not (asked and web_key.fresh):
         return
 
     health_url = f"{url.rstrip('/')}/api/health"
@@ -2880,13 +2917,20 @@ def _open_browser_when_ready(url: str = "http://127.0.0.1:8787", *, timeout_seco
             try:
                 with opener.open(Request(health_url, headers={"Connection": "close"}), timeout=1.0) as resp:
                     if getattr(resp, "status", 0) == 200:
-                        webbrowser.open(url)
+                        webbrowser.open(f"{url.rstrip('/')}/api/enter?key={web_key.once()}")
                         return
             except Exception:
                 pass
             time.sleep(0.15)
 
     Thread(target=_wait_and_open, name="gamesight-open-browser", daemon=True).start()
+
+
+def _show_entry(url: str = "http://127.0.0.1:8787") -> None:
+    """在启动窗口里写上带口令的链接。输出被转存到文件时不写，免得口令进日志。"""
+    key = web_key.key
+    if sys.stdout is not None and sys.stdout.isatty():
+        print(f"换别的浏览器打开时，第一次用这个链接（带口令，别发给别人）：\n  {url}/api/enter?key={key}\n", flush=True)
 
 
 def run() -> None:
@@ -2898,6 +2942,7 @@ def run() -> None:
 
     enable_windows_ansi_support()
     keep_console_running()
+    _show_entry()
     _open_browser_when_ready()
 
     config = uvicorn.Config(

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+from dataclasses import replace
 import json
 import threading
 import time
@@ -166,6 +167,7 @@ def _ask(tool: str, arguments: dict | None = None, ticket: object = None):
 
 def test_ticket_travels_in_the_request_and_is_not_mixed_up(manager, people, monkeypatch) -> None:  # noqa: F811
     """同一个会话里同时来几个调用，线程池里也各是各的。"""
+    manager._remote_settings.save(replace(manager._remote_settings.load(), identify=False))  # 其中一个不带票据
     monkeypatch.setattr(mcp_server, "_caller_book", CallerBook(manager._remote_settings))
     together = threading.Barrier(4, timeout=10)
 
@@ -250,6 +252,7 @@ def test_someone_without_rights_gets_nothing_through_mcp(mcp_and_web, feed) -> N
         assert not wrong and "click" in runnable and "workspace" not in json.loads(runnable)
         assert json.loads(_ask("list_capture_sources", ticket=ticket)[0])["sources"] == ([] if ticket != ZHANG else json.loads(_ask("list_capture_sources", ticket=ZHANG)[0])["sources"])
     assert web.manager.selected.id == LOCAL.id and feed.count("start") == 0
+    web.manager.save_remote_settings(_settings(feed, identify=False))
     text, _image, wrong = _ask("request_remote_control", {"source_id": SOURCE, "window": "0x9", "game_id": "demo"})
     assert wrong and "没有允许 agent" in text  # 没带票据的照旧不能申请
 
@@ -352,7 +355,8 @@ def test_type_text_and_local_actions_stay_refused_for_the_owner(web, feed) -> No
     assert feed.acts == []
 
 
-def test_local_games_need_the_local_right(web) -> None:
+def test_local_games_need_the_local_right(web, feed) -> None:  # noqa: F811
+    web.manager.save_remote_settings(_settings(feed, identify=False))
     web.manager.select(LOCAL.id)
     boss, zhang = _as(BOSS), _as(ZHANG)
     assert zhang.get("/api/capture/status").json()["selected"] is None
@@ -397,6 +401,22 @@ def test_the_same_person_may_move_between_own_devices(web, people) -> None:
     assert _choose(_as("same-name"), OTHER).status_code == 409  # 只是名字一样，用不了正被占着的那台
 
 
+def test_people_are_told_apart_by_number_not_by_name(web, people) -> None:
+    people[ZHANG].update(who="p1", assists=[_device(), _device(assist="a2")])
+    people["renamed"] = {**people[ZHANG], "name": "张三丰"}
+    people["same-name"] = {**people[ZHANG], "who": "p2"}
+    people["no-number"] = {key: value for key, value in people[ZHANG].items() if key != "who"}
+    _choose(_as(ZHANG))
+    assert _choose(_as("same-name"), OTHER).status_code == 409 == _choose(_as("no-number"), OTHER).status_code
+    assert _choose(_as("renamed"), OTHER).status_code == 200  # 改了名还是他
+    web.manager.grab(3)
+    _running(web, _as("renamed"))
+    _as("same-name").get("/api/execution/status")
+    assert web.desk._run.ticket == "renamed"
+    _as(ZHANG).get("/api/execution/status")
+    assert web.desk._run.ticket == ZHANG
+
+
 def test_a_failed_choice_does_not_hold_the_place(web, people) -> None:
     people[ZHANG]["assists"].append(_device(assist="gone"))
     assert _choose(_as(ZHANG), "remote:gone").status_code == 404
@@ -430,7 +450,7 @@ def test_nobody_takes_over_while_a_script_runs(web, feed, people) -> None:  # no
 
 
 def test_agent_without_a_ticket_cannot_push_someone_out(web, feed) -> None:  # noqa: F811
-    web.manager.save_remote_settings(_settings(feed, agent_access=True))
+    web.manager.save_remote_settings(_settings(feed, agent_access=True, identify=False))
     _choose(_as(ZHANG))
     stranger = _as(None)
     for path in ("/api/capture/source/window:7", "/api/capture/auto-bind", f"/api/capture/source/{OTHER}", "/api/scripts/look/run"):

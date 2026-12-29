@@ -5,10 +5,20 @@
 
 from __future__ import annotations
 
+from pathlib import Path
+import tempfile
+
 import pytest
 
 from gamesight import mcp_artifacts, mcp_server
 from gamesight.core.logging_service import log_service
+from gamesight.web.app import remote_settings
+from gamesight.web.web_user import web_key
+
+# 口令和令牌设置也用临时的：开发机上填过令牌的话，没带身份的测试请求会全被挡住
+_LOCAL = tempfile.TemporaryDirectory(prefix="gamesight-tests-")
+web_key.path = Path(_LOCAL.name) / "web_key.json"
+remote_settings.path = Path(_LOCAL.name) / "remote_source.json"
 
 
 @pytest.fixture(autouse=True, scope="session")

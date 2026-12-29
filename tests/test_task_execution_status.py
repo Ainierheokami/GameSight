@@ -95,6 +95,7 @@ def test_mcp_observe_task_failure_not_stale(monkeypatch, tmp_path: Path) -> None
             "files": {"result": "result.json", "report": "report.log"},
         },
         artifact_base_url=lambda: "http://127.0.0.1:8888",
+        artifact_path=mcp_artifacts.artifact_path,
     )
     monkeypatch.setattr(mcp_server, "mcp_artifacts", fake_artifacts)
 

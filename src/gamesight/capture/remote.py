@@ -6,7 +6,7 @@
 
 from __future__ import annotations
 
-from dataclasses import asdict, dataclass, replace
+from dataclasses import asdict, dataclass, field, replace
 import http.client
 import io
 import ipaddress
@@ -24,7 +24,7 @@ import numpy as np
 from gamesight.core import view_only
 from gamesight.core.logging_service import log_service
 from gamesight.input.remote import RemoteInputController
-from gamesight.storage import AppPaths, app_paths, read_json, write_json
+from gamesight.storage import AppPaths, app_paths, write_json
 
 DEFAULT_BASE_URL = "http://127.0.0.1:2323"
 SOURCE_PREFIX = "remote:"
@@ -112,12 +112,20 @@ class RemoteSettings:
     token: str = ""
     # 允许不说明身份的 agent（MCP）看远程画面。Foxran 会说明是谁在用，按那个人的权限来，不看这一项
     agent_access: bool = False
+    # 填了令牌以后，没说明是谁在用的一律不给用这台电脑。关掉是给直接接 GameSight 的其他 MCP 客户端用的
+    identify: bool = True
+    # 文件在，但读不出来：不知道原来填没填令牌，按填过算
+    broken: bool = field(default=False, compare=False)
+
+    @property
+    def must_identify(self) -> bool:
+        return self.identify and (bool(self.token) or self.broken)
 
     def __repr__(self) -> str:  # 不让令牌跟着报错和日志出去
         return f"RemoteSettings(enabled={self.enabled}, base_url={self.base_url!r}, token={'已设置' if self.token else '未设置'})"
 
     def json(self) -> dict[str, Any]:
-        return {"enabled": self.enabled, "base_url": self.base_url, "token_set": bool(self.token), "agent_access": self.agent_access}
+        return {"enabled": self.enabled, "base_url": self.base_url, "token_set": bool(self.token), "agent_access": self.agent_access, "identify": self.identify}
 
 
 class RemoteSettingsStore:
@@ -128,21 +136,28 @@ class RemoteSettingsStore:
 
     def load(self) -> RemoteSettings:
         """每次都读文件：WebUI 和 MCP 是两个进程，一边改了另一边要马上照办。"""
-        raw = read_json(self.path, {})
-        raw = raw if isinstance(raw, dict) else {}
+        try:
+            raw = json.loads(self.path.read_text(encoding="utf-8"))
+        except FileNotFoundError:
+            return RemoteSettings()
+        except (OSError, ValueError):
+            return RemoteSettings(broken=True)
+        if not isinstance(raw, dict):
+            return RemoteSettings(broken=True)
         try:
             return RemoteSettings(
                 raw.get("enabled") is True,
                 check_base_url(str(raw.get("base_url") or DEFAULT_BASE_URL)),
                 check_token(str(raw.get("token") or "")),
                 raw.get("agent_access") is True,
+                raw.get("identify") is not False,
             )
         except ValueError:
-            return RemoteSettings()  # 文件被改坏了，当没启用
+            return RemoteSettings(broken=True)  # 文件被改坏了，当没启用
 
     def save(self, settings: RemoteSettings) -> RemoteSettings:
-        checked = replace(settings, base_url=check_base_url(settings.base_url), token=check_token(settings.token))
-        write_json(self.path, asdict(checked))
+        checked = replace(settings, base_url=check_base_url(settings.base_url), token=check_token(settings.token), broken=False)
+        write_json(self.path, {name: value for name, value in asdict(checked).items() if name != "broken"})
         return checked
 
 

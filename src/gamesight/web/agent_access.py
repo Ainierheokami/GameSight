@@ -1,7 +1,9 @@
 """agent（MCP）能碰什么，都在 WebUI 这边判断：MCP 是另一个进程，画面和键鼠在这里。
 
 带身份票据的，按那个人的权限来：远程电脑看 Foxran 里的分享，本机的游戏看他能不能用这台电脑。
-不带票据的、还没填令牌核对不了的，按老规矩：默认看不到远程画面，更不能操作。来的不是浏览器就当成 agent，旧版 MCP 也一样挡住。
+带着网页 cookie 的是用户自己，见 web_user.py；浏览器标识谁都能写，不看它。
+两样都没有的：填过令牌就只给看有没有在跑；没填令牌、或者用户关了「必须说明是谁在用」，本机的照旧能用，
+远程画面默认看不到，更不能操作。
 """
 
 from __future__ import annotations
@@ -13,7 +15,7 @@ from typing import Any
 
 import anyio
 
-from gamesight.core.callers import HEADER, LOCAL, Acting, Caller, acting, is_remote_source
+from gamesight.core.callers import HEADER, LOCAL, NOBODY, Acting, Caller, acting, is_remote_source
 from gamesight.web.desk import WEB_USER, Desk, InUse
 
 MESSAGE = "没有允许 agent 看远程画面。要用的话，让用户到 GameSight 的「设置 → 远程画面」里打开。"
@@ -38,6 +40,7 @@ OPERATE_MESSAGE = "远程窗口只能由用户在 GameSight 网页上操作；ag
 
 # 不带画面的只读，谁都行；里面和远程、运行有关的内容由接口自己按权限去掉
 _OPEN = re.compile(r"GET /api/(health|execution/status|capture/(status|sources)|runs/(?!stats$)[^/]+(/outcome)?)|POST /api/stealth-bar/activity")
+SETTINGS_MESSAGE = "远程画面的设置只能由用户在网页上改。"
 _USER_ONLY = re.compile(r"/api/settings/remote-source(/.*)?")
 _CHOOSE = re.compile(r"POST /api/capture/source/(.+)")
 # 对着现在那台电脑做的事：看，或者操作
@@ -54,9 +57,11 @@ _QUIET_POSTS = re.compile(r"/api/(agent/prompts|logs|stealth-bar)(/.*)?")  # 用
 _WEB_USES = re.compile(r"/api/(capture/(source|auto-bind|remote)|execution|macro|((scripts|tasks|steps)/.*run)|games/[^/]+/(launch|goto|terminate|stamina/run-now))")
 
 
-def is_agent(scope: dict) -> bool:
-    agent = next((value for key, value in scope["headers"] if key == b"user-agent"), b"")
-    return not agent.startswith(b"Mozilla/")
+# 用口令换 cookie 的，谁都能来；口令不对什么也换不到
+_ENTRY = re.compile(r"GET /api/enter|(GET|POST) /api/web-session")
+# 必须说明是谁时，没说的只剩这些。Foxran 的程序自己来查结果时不带票据，所以留着只有文字状态的；
+# 提问要拿着编号才能查，编号猜不到
+_NOBODY = re.compile(r"GET /api/(health|system/info|execution/status|runs/[^/]+/outcome|agent/prompts/prompt-[\w-]+)")
 
 
 def refused(method: str, path: str, watching: bool) -> bool:
@@ -94,7 +99,9 @@ class AgentAccessMiddleware:
         resolve: Callable[[str], Caller],
         desk: Desk,
         selected: Callable[[], Any],
-        checkable: Callable[[], bool] = lambda: True,
+        checkable: Callable[[], bool],
+        required: Callable[[], bool],
+        is_user: Callable[[dict], bool],
     ) -> None:
         self._app = app
         self._allowed = allowed
@@ -104,16 +111,22 @@ class AgentAccessMiddleware:
         self._desk = desk
         self._selected = selected
         self._checkable = checkable
+        self._required = required
+        self._is_user = is_user
 
     async def __call__(self, scope: dict, receive: Callable, send: Callable) -> None:
-        if scope["type"] != "http":
+        if scope["type"] == "websocket" and not self._is_user(scope) and await anyio.to_thread.run_sync(self._required):
+            await send({"type": "websocket.close", "code": 1008})
+        elif scope["type"] != "http" or _ENTRY.fullmatch(f"{scope['method']} {scope['path']}"):
             await self._app(scope, receive, send)
         elif (ticket := _ticket(scope)) is not None and await anyio.to_thread.run_sync(self._checkable):
             await self._for_caller(ticket, scope, receive, send)
-        elif is_agent(scope):
-            await self._for_stranger(scope, receive, send)
-        else:
+        elif self._is_user(scope):
             await self._for_user(scope, receive, send)
+        elif await anyio.to_thread.run_sync(self._required):
+            await self._for_nobody(scope, receive, send)
+        else:
+            await self._for_stranger(scope, receive, send)
 
     # ---- 网页上的用户：不拦，只记着他在用 ----
 
@@ -136,7 +149,16 @@ class AgentAccessMiddleware:
         await self._app(scope, receive, watch)
         return status < 400
 
-    # ---- 没有票据的 agent ----
+    # ---- 必须说明是谁，却没说的 ----
+
+    async def _for_nobody(self, scope: dict, receive: Callable, send: Callable) -> None:
+        if scope["path"].startswith("/api/") and not _NOBODY.fullmatch(f"{scope['method']} {scope['path']}"):
+            await _say(send, 403, NOBODY.problem)
+            return
+        scope["caller"] = NOBODY  # 运行状态只剩文字
+        await self._app(scope, receive, send)
+
+    # ---- 不用说明是谁时，没有票据的 agent ----
 
     async def _for_stranger(self, scope: dict, receive: Callable, send: Callable) -> None:
         method, path, problem, status = scope["method"], scope["path"], "", 403
@@ -144,6 +166,8 @@ class AgentAccessMiddleware:
         if not self._allowed():
             scope["hide_remote"] = True  # 放行的几个接口自己把远程的内容去掉
             problem = MESSAGE if refused(method, path, self._watching()) else ""
+        elif _USER_ONLY.fullmatch(path):
+            problem = SETTINGS_MESSAGE  # 能改地址和令牌，就等于能给自己发权限
         elif _OPERATE_PATHS.match(path) or (method == "POST" and _ACT_PATHS.fullmatch(path) and self._operating()):
             problem = OPERATE_MESSAGE
         acts = method == "POST" and path != "/api/execution/stop" and not _QUIET_POSTS.fullmatch(path)
@@ -209,7 +233,7 @@ class AgentAccessMiddleware:
         if _OPEN.fullmatch(request) or not path.startswith("/api/"):
             return self._desk.source(), None
         if _USER_ONLY.fullmatch(path):
-            raise _Refused(403, "远程画面的设置只能由用户在网页上改。")
+            raise _Refused(403, SETTINGS_MESSAGE)
         if choose := _CHOOSE.fullmatch(request):
             source = choose[1] if is_remote_source(choose[1]) else LOCAL
             self._require(caller.may_watch(source), caller, source)

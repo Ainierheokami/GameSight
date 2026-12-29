@@ -1,11 +1,12 @@
 import { useEffect, useState } from "react";
 import type { Source } from "./App";
+import { EntryForm } from "./Entry";
 import { HttpError, loadFailure, request, sendJson, type Loaded } from "./http";
 import { isRemote } from "./remoteStatus";
 import "./RemoteSource.css";
 
 type RemoteView = { mode: "screen" | "window"; screen?: string; window?: string };
-type RemoteSettings = { enabled: boolean; base_url: string; token_set: boolean; agent_access: boolean };
+type RemoteSettings = { enabled: boolean; base_url: string; token_set: boolean; agent_access: boolean; identify: boolean };
 type RemoteWindows = {
   screens: { id: string; primary?: boolean; rect?: number[] }[];
   windows: { id: string; title?: string; app?: string; minimized?: boolean }[];
@@ -181,6 +182,8 @@ export function RemoteSettingsCard({ onSaved }: { onSaved: () => void }) {
   const [saved, setSaved] = useState<Loaded<RemoteSettings>>({ state: "loading" });
   const [enabled, setEnabled] = useState(false);
   const [agentAccess, setAgentAccess] = useState(false);
+  const [identify, setIdentify] = useState(true);
+  const [locked, setLocked] = useState(false);
   const [baseUrl, setBaseUrl] = useState("");
   const [token, setToken] = useState("");
   const [busy, setBusy] = useState(false);
@@ -193,12 +196,16 @@ export function RemoteSettingsCard({ onSaved }: { onSaved: () => void }) {
       .then(({ remote }) => {
         if (!active) return;
         setSaved({ state: "ready", data: remote });
+        setLocked(false);
         setEnabled(remote.enabled);
+        setIdentify(remote.identify);
         setAgentAccess(remote.agent_access);
         setBaseUrl(remote.base_url);
       })
       .catch((error: unknown) => {
-        if (active) setSaved(loadFailure(error));
+        if (!active) return;
+        setLocked(error instanceof HttpError && error.status === 403);
+        setSaved(loadFailure(error));
       });
     return () => {
       active = false;
@@ -206,7 +213,7 @@ export function RemoteSettingsCard({ onSaved }: { onSaved: () => void }) {
   }, [attempt]);
 
   // 令牌没重新填就不带，后端接着用存好的
-  const draft = { enabled, base_url: baseUrl, agent_access: agentAccess, ...(token.trim() ? { token: token.trim() } : {}) };
+  const draft = { enabled, base_url: baseUrl, agent_access: agentAccess, identify, ...(token.trim() ? { token: token.trim() } : {}) };
 
   const act = async (work: () => Promise<{ ok: boolean; text: string }>) => {
     setBusy(true);
@@ -225,6 +232,7 @@ export function RemoteSettingsCard({ onSaved }: { onSaved: () => void }) {
       const { remote } = await sendJson<{ remote: RemoteSettings }>("/api/settings/remote-source", "PUT", body);
       setSaved({ state: "ready", data: remote });
       setEnabled(remote.enabled);
+      setIdentify(remote.identify);
       setAgentAccess(remote.agent_access);
       setBaseUrl(remote.base_url);
       setToken("");
@@ -247,7 +255,13 @@ export function RemoteSettingsCard({ onSaved }: { onSaved: () => void }) {
       </p>
       {saved.state === "loading" && <p role="status">正在读取设置…</p>}
       {saved.state === "outdated" && <p className="remote-problem">后端还没有这个设置。更新 GameSight 并重启服务后就能用。</p>}
-      {saved.state === "failed" && (
+      {saved.state === "failed" && locked && (
+        <>
+          <p>这里能改谁有权限，只给用口令进来过的浏览器看。</p>
+          <EntryForm onEntered={() => setAttempt(attempt + 1)} />
+        </>
+      )}
+      {saved.state === "failed" && !locked && (
         <p className="remote-problem" role="alert">
           设置没读到：{saved.message}{" "}
           <button type="button" className="link" onClick={() => setAttempt(attempt + 1)}>重试</button>
@@ -278,14 +292,23 @@ export function RemoteSettingsCard({ onSaved }: { onSaved: () => void }) {
               placeholder={saved.data.token_set ? "已设置，不改就留空" : "从 Foxran 的远程协助设置里复制"}
               onChange={(event) => setToken(event.target.value)}
             />
-            <small>只存在这台电脑上。取画面和核对是谁在用都靠它，没填就认不出人，聊天里谁都能让 agent 用这台电脑上的游戏。</small>
+            <small>只存在这台电脑上。取画面和核对是谁在用都靠它，没填就认不出人，谁能连上 GameSight，谁就能用这台电脑上的游戏。</small>
           </label>
           <label className="remote-check">
-            <input type="checkbox" checked={agentAccess} onChange={(event) => setAgentAccess(event.target.checked)} />
+            <input type="checkbox" checked={identify} onChange={(event) => setIdentify(event.target.checked)} />
+            <span>
+              必须说明是谁在用
+              <small>
+                填了令牌才起作用。给直接接 GameSight 的其他 MCP 客户端用时才关：关掉后谁能连上，谁就能用这台电脑上的游戏。
+              </small>
+            </span>
+          </label>
+          <label className="remote-check">
+            <input type="checkbox" checked={agentAccess} disabled={identify} onChange={(event) => setAgentAccess(event.target.checked)} />
             <span>
               允许没说明是谁在用的 agent 看远程画面
               <small>
-                默认关，一般不用开。只管别的 MCP 客户端和旧版 Foxran：打开后，谁能让它们用 GameSight，谁就能看到对方的画面，但还是不能操作。
+                默认关，要先关掉上面那项。打开后，谁能让它们用 GameSight，谁就能看到对方的画面，但还是不能操作。
               </small>
             </span>
           </label>

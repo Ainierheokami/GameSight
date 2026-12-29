@@ -113,7 +113,7 @@ class CaptureManager:
         """存设置；地址、令牌变了或关掉时，正在看的远程画面也停。"""
         before = self._remote_settings.load()
         saved = self._remote_settings.save(settings)
-        if replace(saved, agent_access=before.agent_access) != before:
+        if replace(saved, agent_access=before.agent_access, identify=before.identify) != before:
             self._remote_directory.forget()
             if view_only.is_remote(self._selected):
                 self.clear()

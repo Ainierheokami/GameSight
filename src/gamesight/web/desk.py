@@ -29,7 +29,7 @@ class InUse(RuntimeError):
 class _Holder:
     source: str
     name: str
-    ticketed: bool
+    person: tuple[str, str] | None  # 没有票据的是 None
     at: float
     settled: bool = True  # 刚占上、来源还没换过去时是假
     ticket: str = field(default="", repr=False)
@@ -42,6 +42,7 @@ class _Run:
     run_id: str
     source: str
     name: str
+    person: tuple[str, str]
     operating: bool
     ticket: str = field(default="", repr=False)
 
@@ -83,7 +84,7 @@ class Desk:
         if running is not None:
             if holder is not None and holder.source == running:
                 return holder
-            return _Holder(running, "正在跑的脚本", False, time.monotonic())
+            return _Holder(running, "正在跑的脚本", None, time.monotonic())
         if holder is None or time.monotonic() - holder.at >= IDLE_SECONDS:
             return None
         if holder.settled and is_remote_source(holder.source):
@@ -103,15 +104,15 @@ class Desk:
         with self._lock:
             active, before = self._active(), self._holder
             if active is not None and active.source != source:
-                same = active.ticketed and active.name == caller.name and caller.may_watch(active.source)
+                same = active.person == caller.person and caller.may_watch(active.source)
                 if not same:
                     raise InUse(f"{active.name}正在用 GameSight，等用完再来（停下或 5 分钟没动静就会放开）。")
                 if self._running() is not None:
                     raise InUse("你在另一台电脑上的脚本还在跑，等它结束或先 stop_run。")
-            if before is not None and active is before and not before.ticketed and before.source == source:
+            if before is not None and active is before and before.person is None and before.source == source:
                 before.at = time.monotonic()  # 用户自己开着的，一起用，不算换了人
                 return lambda _ok: None
-            mine = self._holder = _Holder(source, caller.name, True, time.monotonic(), False, caller.ticket)
+            mine = self._holder = _Holder(source, caller.name, caller.person, time.monotonic(), False, caller.ticket)
             if source == LOCAL and is_remote_source(self.source()):
                 self._manager().clear()  # 没人在用的远程画面，放开
 
@@ -130,33 +131,33 @@ class Desk:
         """没有票据的人（网页上的用户、别的 agent）刚做了件事。"""
         with self._lock:
             active, now = self._active(), self.source()
-            if active is None or not active.ticketed or active.source != now:
-                self._holder = _Holder(now, name, False, time.monotonic())
+            if active is None or active.person is None or active.source != now:
+                self._holder = _Holder(now, name, None, time.monotonic())
 
     def still_watching(self) -> None:
         """用户自己选的画面，网页还开着看，不算没动静。"""
         with self._lock:
-            if self._holder is not None and not self._holder.ticketed and self._holder.source == self.source():
+            if self._holder is not None and self._holder.person is None and self._holder.source == self.source():
                 self._holder.at = time.monotonic()
 
     def held_for_someone(self) -> str:
         """有身份的人正在用远程电脑时是他的名字；没有身份的 agent 这时不能动。"""
         with self._lock:
             active = self._active()
-            return active.name if active is not None and active.ticketed and is_remote_source(active.source) else ""
+            return active.name if active is not None and active.person is not None and is_remote_source(active.source) else ""
 
     # ---- 权限没了就停 ----
 
     def run_starting(self, run_id: str, source: str, caller: Caller) -> None:
         operating = self._manager().remote_control.get("state") == "ready"
         with self._lock:
-            self._run = _Run(run_id, source, caller.name, operating, caller.ticket)
+            self._run = _Run(run_id, source, caller.name, caller.person, operating, caller.ticket)
 
     def seen(self, caller: Caller) -> None:
         """同一个人又来了，用他新的票据接着核对；旧的 10 分钟就过期。"""
         with self._lock:
             run = self._run
-            if run is not None and caller.name == run.name and caller.may_operate(run.source):
+            if run is not None and caller.person == run.person and caller.may_operate(run.source):
                 run.ticket = caller.ticket
 
     def _lost(self, run: _Run) -> str:
@@ -186,7 +187,7 @@ class Desk:
                 self._runner().stop(f"{run.name}不能再用这台电脑了：{why}")
         with self._lock:
             holder, manager = self._holder, self._manager()
-            if holder is None or not holder.ticketed or not holder.settled or self._active() is not None:
+            if holder is None or holder.person is None or not holder.settled or self._active() is not None:
                 return
             mine = is_remote_source(holder.source) and self.source() == holder.source
             if mine and manager.remote_ended and time.monotonic() - holder.at < _REASON_SECONDS:

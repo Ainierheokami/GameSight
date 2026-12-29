@@ -258,6 +258,7 @@ def test_partial_run_is_not_reported_as_success(monkeypatch, tmp_path) -> None:
     monkeypatch.setattr(mcp_server, "mcp_artifacts", SimpleNamespace(
         save_run_artifacts=lambda run_id, **kwargs: {"directory": str(tmp_path / run_id), "files": {"result": "r", "report": "l"}},
         artifact_base_url=lambda: "http://127.0.0.1:9",
+        artifact_path=mcp_artifacts.artifact_path,
     ))
     run_id = _seed_run(monkeypatch, target="daily", kind="task")
     runner.status = ExecutionStatus(
@@ -594,6 +595,7 @@ def test_get_run_result_terminal_async_continuation(monkeypatch, tmp_path, statu
     fake_artifacts = SimpleNamespace(
         save_run_artifacts=lambda run_id, **kwargs: {"directory": str(tmp_path / run_id), "files": {}},
         artifact_base_url=lambda: "http://127.0.0.1:9",
+        artifact_path=mcp_artifacts.artifact_path,
     )
     monkeypatch.setattr(mcp_server, "mcp_artifacts", fake_artifacts)
     run_id = _seed_run(monkeypatch)
@@ -711,6 +713,7 @@ def test_get_run_result_failed_builds_local_artifacts(monkeypatch, tmp_path) -> 
         fake_artifacts = SimpleNamespace(
             save_run_artifacts=lambda run_id, **kwargs: mcp_artifacts.save_run_artifacts(run_id, base_dir=tmp_path, **kwargs),
             artifact_base_url=server.start,
+            artifact_path=mcp_artifacts.artifact_path,
         )
         monkeypatch.setattr(mcp_server, "mcp_artifacts", fake_artifacts)
 
@@ -732,7 +735,7 @@ def test_get_run_result_failed_builds_local_artifacts(monkeypatch, tmp_path) -> 
 
         assert result["success"] is False
         assert result["error_message"] == "找不到模板图片"
-        assert result["screenshot_url"].startswith(f"{server.base_url}/artifacts/{started['run_id']}/screenshot.jpg")
+        assert result["screenshot_url"].startswith(f"{server.base_url}{mcp_artifacts.artifact_path(started['run_id'])}/screenshot.jpg")
         assert result["log_url"].endswith("/report.log")
 
         run_dir = tmp_path / started["run_id"]
@@ -761,21 +764,24 @@ def test_artifact_server_serves_whitelist_and_rejects_traversal(tmp_path) -> Non
     try:
         assert base.startswith("http://127.0.0.1:")
 
-        with urllib.request.urlopen(f"{base}/artifacts/demo-run/result.json") as response:
+        with urllib.request.urlopen(f"{base}{mcp_artifacts.artifact_path('demo-run')}/result.json") as response:
             assert response.status == 200
             assert response.headers["Content-Type"].startswith("application/json")
             assert json.loads(response.read()) == {"ok": True}
 
-        with urllib.request.urlopen(f"{base}/artifacts/demo-run/report.log") as response:
+        with urllib.request.urlopen(f"{base}{mcp_artifacts.artifact_path('demo-run')}/report.log") as response:
             assert response.status == 200
             assert response.read() == b"hello"
 
         for bad_path in (
-            "/artifacts/demo-run/secret.txt",
-            "/artifacts/../storage.json",
+            f"{mcp_artifacts.artifact_path('demo-run')}/secret.txt",
+            f"{mcp_artifacts.artifact_path('demo-run')}/../storage.json",
+            "/artifacts/demo-run/result.json",  # 没有随机的那段
+            f"/artifacts/{'0' * 32}/demo-run/result.json",
+            f"{mcp_artifacts.artifact_path('other').replace('other', 'demo-run')}/result.json",
             "/artifacts/demo%2e%2e/result.json",
-            f"/artifacts/{'a' * 200}/result.json",
-            "/artifacts/does-not-exist/result.json",
+            f"{mcp_artifacts.artifact_path('a' * 200)}/result.json",
+            f"{mcp_artifacts.artifact_path('does-not-exist')}/result.json",
         ):
             try:
                 urllib.request.urlopen(f"{base}{bad_path}")

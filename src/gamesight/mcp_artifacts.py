@@ -3,13 +3,17 @@
 Artifacts (result summary, execution log, screenshot) are written under
 ``var/runs/<run_id>/``. The HTTP server binds ``127.0.0.1`` on an ephemeral
 port only, so results are reachable from the local machine exclusively and can
-never be exposed to other network interfaces.
+never be exposed to other network interfaces. Each link carries a random part, so
+other local programs cannot guess it; links stop working when the process exits.
 """
 from __future__ import annotations
 
 import base64
+import hashlib
+import hmac
 import json
 import re
+import secrets
 import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -81,23 +85,31 @@ def save_run_artifacts(
     return {"run_id": run_id, "directory": str(directory), "files": files}
 
 
+_LINK_SECRET = secrets.token_bytes(32)
+
+
+def artifact_path(run_id: str) -> str:
+    """这次运行的结果在链接里的位置。随机的那段每次运行都不一样，知道一条也推不出别的。"""
+    return f"/artifacts/{hmac.new(_LINK_SECRET, run_id.encode(), hashlib.sha256).hexdigest()[:32]}/{run_id}"
+
+
 def _make_handler(root: Path) -> type[BaseHTTPRequestHandler]:
     class ArtifactHandler(BaseHTTPRequestHandler):
         def do_GET(self) -> None:
-            parts = self.path.split("?", 1)[0].strip("/").split("/")
+            folder, _, name = self.path.split("?", 1)[0].rpartition("/")
+            run_id = folder.rpartition("/")[2]
             valid = (
-                len(parts) == 3
-                and parts[0] == "artifacts"
-                and _RUN_ID_PATTERN.fullmatch(parts[1]) is not None
-                and parts[2] in _CONTENT_TYPES
+                name in _CONTENT_TYPES
+                and _RUN_ID_PATTERN.fullmatch(run_id) is not None
+                and hmac.compare_digest(folder.encode(), artifact_path(run_id).encode())
             )
-            target = root / parts[1] / parts[2] if valid else None
+            target = root / run_id / name if valid else None
             if target is None or not target.resolve().is_relative_to(root.resolve()) or not target.is_file():
                 self.send_error(404)
                 return
             body = target.read_bytes()
             self.send_response(200)
-            self.send_header("Content-Type", _CONTENT_TYPES[parts[2]])
+            self.send_header("Content-Type", _CONTENT_TYPES[name])
             self.send_header("Content-Length", str(len(body)))
             self.send_header("Cache-Control", "no-store")
             self.end_headers()
