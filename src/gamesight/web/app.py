@@ -2938,10 +2938,11 @@ def run() -> None:
 
     _patch_windows_proactor()
     enable_per_monitor_dpi_awareness()
-    from gamesight import enable_windows_ansi_support, keep_console_running
+    from gamesight import enable_windows_ansi_support
+    from gamesight.web.console import keep_running_while_selecting
 
     enable_windows_ansi_support()
-    keep_console_running()
+    keep_running_while_selecting()
     _show_entry()
     _open_browser_when_ready()
 
