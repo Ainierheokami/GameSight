@@ -547,6 +547,7 @@ _KNOWN_STEP_KINDS = {
     "if_not_text",
     "ensure_screen",
     "walk_to_glow",
+    "walk_to_marker",
     "if_stamina_batch",
     "stamina_batch_done",
     "report",
@@ -592,7 +593,7 @@ _STEP_REFERENCE: dict[str, object] = {
         "默认等 180 秒，没人处理就按步骤自己的失败策略继续。if_text 这类条件不成立、on_failure=skip、体力不够、"
         "游戏卡死、步骤参数写错都不会求助。",
         "nested": "子脚本、loop、while、if 分支里的步骤失败，由真正失败的那一步求助。retry 只重做那一步，continue 当它做完了、"
-        "接着做它后面的步骤，循环次数和外层都不会重来。retry_until、ensure_screen、walk_to_glow、run_combat、auto_chess 是整体："
+        "接着做它后面的步骤，循环次数和外层都不会重来。retry_until、ensure_screen、walk_to_glow、walk_to_marker、run_combat、auto_chess 是整体："
         "它们内部的尝试不求助，整步失败才求助，retry 会把整步重新来一遍。skip_script 结束的是任务里的那个脚本（包括它调用的子脚本），"
         "abort 中断整个运行。",
     },
@@ -638,6 +639,12 @@ _STEP_REFERENCE: dict[str, object] = {
             "params": "text=\"领取奖励\"（走到后会出现的文字）, region=\"...\", hue=12-27（光的 OpenCV 色相范围）, "
             "glow_region=\"0 0 1 0.36\", timeout_seconds=75, on_failure=abort",
             "use": "3D 场景里转视角找一团在动的彩色光（如清场后的领奖裂隙），对准后走过去，直到出现 text。",
+        },
+        "walk_to_marker": {
+            "params": "path=\"asset://<图标素材>\", text=\"领取\"（走到后会出现的文字）, region=\"...\", confidence=0.75, "
+            "full_turn=4300（转一整圈的鼠标位移，随游戏的灵敏度变）, timeout_seconds=75, on_failure=abort",
+            "use": "游戏给目标标了图标（宝箱、任务点，在视野外时贴着画面中间一圈）时用：自己转视角对准、看着距离走过去，直到出现 text。"
+            "不要一步步用 input_move_rel 试。素材只裁图标里面，别带背景。",
         },
         "if_stamina_batch / stamina_batch_done": {
             "params": "min_units=1, then_script, else_script",
@@ -848,7 +855,7 @@ def _validate_step_list(
                 for part in [p.strip() for p in raw_item.split("|") if p.strip()]:
                     if _resolve_template_path(part, game=game, profile_registry=profile_registry) is None:
                         warnings.append({"index": index, "step": step, "message": f"Template asset not found: {part}"})
-        if kind in {"find_text", "if_text", "if_not_text", "walk_to_glow"} and not params.get("text", "").strip():
+        if kind in {"find_text", "if_text", "if_not_text", "walk_to_glow", "walk_to_marker"} and not params.get("text", "").strip():
             errors.append({"index": index, "step": step, "message": f"{kind} requires text"})
         if kind in {"find_text", "find_any", "retry_until", "if_text", "if_not_text", "wait_ocr", "report"}:
             from gamesight.vision.ocr import parse_region

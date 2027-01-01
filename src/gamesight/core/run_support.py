@@ -27,7 +27,7 @@ from gamesight.core.run_reports import RunOptions, RunRecorder, new_run_id, run_
 # 条件不成立是它们的正常结果，不算失败
 _BRANCH_KINDS = {"if_text", "if_not_text", "if_template", "if_not_template", "while_template", "while_not_template"}
 # 内部自己反复试、自己收拾的步骤：里面的小动作失败不单独求助，整步失败才求助
-_WHOLE_KINDS = {"ensure_screen", "walk_to_glow", "run_combat", "auto_chess"}
+_WHOLE_KINDS = {"ensure_screen", "walk_to_glow", "walk_to_marker", "run_combat", "auto_chess"}
 # 上一次运行刚被停止时，等它真正退出的时间
 _PREVIOUS_RUN_EXIT_SECONDS = 15.0
 _SETTLE_SECONDS = 0.8

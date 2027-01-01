@@ -306,6 +306,7 @@ def _get_step_hint(step_expr: str) -> str:
         "if_text": "🔀 文字条件分支",
         "if_not_text": "🔀 文字非条件分支",
         "walk_to_glow": "🧭 找到光团并走过去",
+        "walk_to_marker": "🧭 跟着目标图标走过去",
         "ensure_screen": "🧭 认清画面并退回",
         "auto_chess": "♟️ 自动打自走棋",
         "if_stamina_batch": "🔀 按体力安排分支",
@@ -2463,6 +2464,98 @@ class ScriptRunner(RecoverMixin, ScreenNavMixin, RunSupportMixin):
     def _has_script(self, script_id: str) -> bool:
         return bool(self._profile_registry and any(s.id == script_id for s in self._profile_registry.scripts()))
 
+    def _execute_walk_to_marker(
+        self,
+        params: dict[str, str],
+        *,
+        game: Any | None,
+        stop_event: Event,
+        depth: int,
+        max_depth: int,
+    ) -> bool:
+        """转动视角对准游戏自己标出来的目标图标，走过去，直到出现 text。图标下面写着「15米」时照它定走多久。"""
+        from gamesight.vision.marker import bearing
+        from gamesight.vision.ocr import parse_region, text_reader
+        from gamesight.vision.template import TemplateMatcher
+
+        wanted, look = self._read_text_step(params, game)
+        raw_path = params.get("path", "").strip()
+        candidates = self._resolve_template_candidates(raw_path, game)
+        if not candidates:
+            raise ValueError(f"walk_to_marker 找不到图标素材: {raw_path or '（没写 path）'}")
+        confidence = float(params.get("confidence", "0.75"))
+        full_turn = max(200, int(params.get("full_turn", "4300")))  # 转满一圈大约需要的鼠标位移
+        timeout = max(5.0, float(params.get("timeout_seconds", "75")))
+        deadline = self._active_clock() + timeout
+        matcher = TemplateMatcher()
+
+        def act(expr: str) -> None:
+            if not self.execute_step(expr, game=game, stop_event=stop_event, depth=depth + 1, max_depth=max_depth):
+                raise InterruptedError
+
+        def rotate(share: float) -> None:
+            act(f"input_move_rel(dx={round(share * full_turn)}, dy=0, steps=20, interval_seconds=0.01)")
+            act("sleep(seconds=1.0)")  # 镜头有缓动，远程画面还要晚一点到
+
+        def distance(frame: Any, x: float, y: float) -> float | None:
+            height, width = frame.shape[:2]
+            left, top = min(0.88, max(0.0, x - 0.06)), min(0.93, y + 0.01)
+            area = parse_region(f"{left:.3f} {top:.3f} 0.12 0.06", (width, height))
+            hit, _lines = text_reader.find(frame, r"\d+\s*(米|m)", match="regex", region=area)
+            found = re.search(r"\d+", hit.text) if hit is not None else None
+            return float(found[0]) if found else None
+
+        share, lost = 1.0, 0  # 转过头了就减半，不会在目标两边来回甩
+        side = 1.0
+        speed, before, walked = 16.0, None, 0.0  # 每秒走多少米：先按最快的算，走一步就知道了
+        try:
+            while self._active_clock() < deadline:
+                frame, _, _ = self._latest_match_frame()
+                if look(frame)[0] is not None:
+                    log_service.info("SCRIPT", f"✅ 已走到目标旁，出现「{wanted}」")
+                    return True
+                hits = [matcher.locate_best(frame, item, threshold=confidence) for item in candidates]
+                best = max(hits, key=lambda item: item.score)
+                if not best.matched or best.box is None:
+                    lost += 1
+                    if lost > 1:  # 闪光、特效会挡住一下，先多看一眼
+                        rotate(side * 0.15)
+                    else:
+                        act("sleep(seconds=0.6)")
+                    continue
+                lost = 0
+                height, width = frame.shape[:2]
+                x, y = (best.box.x + best.box.width / 2) / width, (best.box.y + best.box.height / 2) / height
+                in_view, turn = bearing(x, y)
+                if not in_view:
+                    now = 1.0 if turn > 0 else -1.0
+                    if now != side:
+                        side, share = now, max(0.3, share / 2)
+                    log_service.info("SCRIPT", f"目标在{'右' if turn > 0 else '左'}边画面外，转过去")
+                    before = None
+                    rotate(turn * share)
+                    continue
+                side, share = (1.0 if turn > 0 else -1.0), 1.0
+                if abs(x - 0.5) > 0.03:
+                    rotate(turn)
+                    continue
+                left = distance(frame, x, y)
+                if left is not None and before is not None and walked and before - left > 0.5:
+                    speed = min(30.0, max(2.0, (before - left) / walked))
+                walked = 0.2 if left is None else min(1.0, max(0.1, (left - 2) / speed))
+                before = left
+                log_service.info("SCRIPT", f"对准目标{'' if left is None else f'，还有 {left:.0f} 米'}，往前 {walked:.1f} 秒")
+                act(f'hold_key(scan_code="W", seconds={walked:.2f})')
+                act("sleep(seconds=0.8)")
+        except InterruptedError:
+            return False
+        return self._handle_step_failure(
+            params.get("on_failure", "abort"),
+            f"{timeout:.0f} 秒内没走到目标图标旁（一直没出现「{wanted}」）",
+            {"text": wanted, "error_screenshot": self._capture_error_snapshot()},
+            timed_out=True,
+        )
+
     def _execute_walk_to_glow(
         self,
         params: dict[str, str],
@@ -3918,6 +4011,9 @@ class ScriptRunner(RecoverMixin, ScreenNavMixin, RunSupportMixin):
 
         elif kind == "ensure_screen":
             return self._execute_ensure_screen(params, game=game, stop_event=evt, depth=depth, max_depth=max_depth)
+
+        elif kind == "walk_to_marker":
+            return self._execute_walk_to_marker(params, game=game, stop_event=evt, depth=depth, max_depth=max_depth)
 
         elif kind == "walk_to_glow":
             return self._execute_walk_to_glow(params, game=game, stop_event=evt, depth=depth, max_depth=max_depth)

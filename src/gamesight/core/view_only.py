@@ -57,6 +57,7 @@ _OPERATE_KINDS = frozenset(
         "drag",
         "retry_until",
         "walk_to_glow",
+        "walk_to_marker",
         "run_combat",
         "auto_chess",
         "smart_clear_stamina",
