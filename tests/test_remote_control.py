@@ -54,6 +54,29 @@ def test_nothing_is_sent_before_consent(manager, feed) -> None:  # noqa: F811
     assert feed.acts == [] and feed.count("control") == 1
 
 
+def test_a_step_without_a_game_is_for_the_agreed_one(operating, runner, feed, monkeypatch) -> None:  # noqa: F811
+    """单步试的时候常常不写是哪个游戏，对方同意操作的就那一个。"""
+    monkeypatch.setattr(runner, "_game_by_id", lambda game_id: GAME if game_id == "demo" else None)
+    assert runner.run_single_step("press_scan_codes(scan_code=17)")
+    assert _steps(feed)
+
+
+def test_asking_how_it_goes_waits_for_a_change(monkeypatch) -> None:
+    from gamesight import mcp_server
+
+    def seen(**control):
+        return {"id": "remote:a", "kind": "remote", "status": "正在看", "control": {"state": "ready", **control}}
+
+    monkeypatch.setattr(mcp_server, "_require_web_for_remote", lambda: None)
+    monkeypatch.setattr(mcp_server.time, "sleep", lambda _s: None)
+    turns = [seen(paused="user"), seen(paused="user"), seen(paused="")]
+    monkeypatch.setattr(mcp_server, "_remote_status", lambda: turns.pop(0))
+    assert mcp_server.remote_control_status()["state"] == "ready" and not turns
+    turns = [seen(paused="button")]
+    state = mcp_server.remote_control_status(wait_seconds=0)
+    assert state["state"] == "paused" and "点继续" in state["next"]
+
+
 def test_click_and_keys_go_to_the_remote_window(runner, feed) -> None:  # noqa: F811
     assert runner.run_single_step("click(x=30, y=40)", game=GAME)
     assert runner.run_single_step("press_scan_codes(scan_code=57416)", game=GAME)

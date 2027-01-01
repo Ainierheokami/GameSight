@@ -4109,6 +4109,8 @@ class ScriptRunner(RecoverMixin, ScreenNavMixin, RunSupportMixin):
         source: str | None = None,
     ) -> bool:
         """``source``：说好对着哪台电脑做（同 RunOptions.source），现在不是它就不做。"""
+        if game is None and self.remote_input() is not None:  # 没写是哪个游戏：对方同意操作的就那一个
+            game = self._game_by_id(str(self._capture_manager.remote_control.get("game_id") or ""))
         resolved_game = _resolve_game_for_script(ScriptProfile("", "", ""), game, self._profile_registry) if game is None else game
         evt = Event()
         use_snap_back = self._snap_back if snap_back is None else bool(snap_back)

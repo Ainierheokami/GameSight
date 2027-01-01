@@ -1845,6 +1845,13 @@ def _require_web_for_remote() -> None:
         raise RuntimeError("GameSight WebUI 没开，用不了远程电脑，让用户先打开它。")
 
 
+_PAUSED = {
+    "user": "对方正在动鼠标键盘，他停手几秒后自动恢复，不用重新申请。再查一次会等他停手（wait_seconds=50 等得久些）；等了两次还这样，再请他先别碰。",
+    "button": "对方点了暂停，要他自己点继续。",
+    "secure": "对方的电脑停在管理员确认框或锁屏上，要他自己处理完。",
+}
+
+
 def _control_state(selected: dict[str, Any] | None) -> dict[str, object]:
     """申请操作到哪一步了。"""
     if selected is None:
@@ -1854,10 +1861,10 @@ def _control_state(selected: dict[str, Any] | None) -> dict[str, object]:
     if selected.get("stopped"):
         return {**base, "state": "ended", "reason": selected.get("status"), "next": "已经停了。对方没同意就别马上再申请，先问问他。"}
     if control.get("state") == "asking":
-        return {**base, "state": "waiting", "next": "等对方在自己电脑上点同意，过几秒用 remote_control_status 再看。"}
+        return {**base, "state": "waiting", "next": "等对方在自己电脑上点同意，用 remote_control_status 看，它会等对方点。"}
     if control.get("state") == "ready":
         paused = control.get("paused")
-        return {**base, "state": "paused" if paused else "ready", "next": "对方在用电脑，他停手后会接着做。" if paused else "可以 start_run 跑这个游戏的脚本了。"}
+        return {**base, "state": "paused" if paused else "ready", "next": _PAUSED.get(str(paused), _PAUSED["user"]) if paused else "可以 start_run 跑这个游戏的脚本了。"}
     if control.get("problem"):
         return {**base, "state": "ended", "reason": control["problem"], "next": "没在操作。对方没同意就别马上再申请，先问问他。"}
     return {**base, "state": "watching", "next": "只在看，没有申请操作。"}
@@ -1943,8 +1950,13 @@ def request_remote_control(game_id: str, window: str = "", source_id: str = "") 
     return _control_state(selected if isinstance(selected, dict) else None)
 
 
-def remote_control_status(stop: bool = False) -> dict[str, object]:
-    """申请到哪一步了；``stop`` 就停下操作，画面也不看了。"""
+_REMOTE_WAIT_SECONDS = 20.0
+
+
+def remote_control_status(stop: bool = False, wait_seconds: float = _REMOTE_WAIT_SECONDS) -> dict[str, object]:
+    """申请到哪一步了；``stop`` 就停下操作，画面也不看了。
+
+    对方还没点同意、或者正在用电脑时，最多等 ``wait_seconds``，一有变化就返回：调用的一方自己不会等，只会反复查。"""
     _require_web_for_remote()
     selected = _remote_status()
     if stop and selected is not None:
@@ -1952,7 +1964,13 @@ def remote_control_status(stop: bool = False) -> dict[str, object]:
         _web_json("POST", "/api/capture/remote/control/stop" if operating else "/api/capture/stop", {}, timeout=10.0)
         _audit("stop_remote_control", source_id=selected.get("id"))
         return {"source_id": selected.get("id"), "state": "ended", "reason": "已经停了", "next": "不用再查。"}
-    return _control_state(selected)
+    until = time.monotonic() + max(0.0, min(float(wait_seconds), 50.0))
+    while True:
+        state = _control_state(selected)
+        if state["state"] not in ("waiting", "paused") or time.monotonic() >= until:
+            return state
+        time.sleep(0.5)
+        selected = _remote_status()
 
 
 def auto_bind_capture(
@@ -4125,10 +4143,10 @@ async def _mcp_request_remote_control(
 
 @mcp.tool(
     name="remote_control_status",
-    description="看 request_remote_control 申请的那个游戏窗口到哪一步了，不是看远程协助连没连上：waiting 等对方同意，ready 能操作，paused 对方在用电脑，ended 停了。stop=true 就停下，用完了要停。",
+    description="看 request_remote_control 申请的那个游戏窗口到哪一步了，不是看远程协助连没连上：waiting 等对方同意，ready 能操作，paused 对方在用电脑，ended 停了。waiting、paused 时会等最多 wait_seconds 秒（默认 20，最多 50），一有变化就返回，不用反复查。stop=true 就停下，用完了要停。",
 )
-async def _mcp_remote_control_status(stop: bool = False) -> dict[str, object]:
-    return await anyio.to_thread.run_sync(lambda: remote_control_status(stop))
+async def _mcp_remote_control_status(stop: bool = False, wait_seconds: float = _REMOTE_WAIT_SECONDS) -> dict[str, object]:
+    return await anyio.to_thread.run_sync(lambda: remote_control_status(stop, wait_seconds))
 
 
 @mcp.tool(
