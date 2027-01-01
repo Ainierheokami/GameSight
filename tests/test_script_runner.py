@@ -1,6 +1,7 @@
 from types import SimpleNamespace
 from pathlib import Path
 
+import time
 import numpy as np
 
 import pytest
@@ -277,6 +278,35 @@ def test_retry_until_is_idempotent_and_retries_until_target_appears(monkeypatch)
     )
     assert runner.execute_step('retry_until(scan_code=F1, until_text="星际和平指南", max_attempts=3, interval_seconds=0.2)') is True
     assert controller.calls.count(("key_down", 59)) == 2
+
+
+def test_retry_until_looks_again_when_reading_is_slow(monkeypatch) -> None:
+    """界面过一会儿才弹出来、认字又慢：不能凭刚按下去那一帧就再按一次，把它关掉。"""
+    from gamesight.vision import ocr
+
+    class Menu(FakeController):
+        pressed: list[float] = []
+
+        def key_down(self, code):
+            super().key_down(code)
+            self.pressed = [*self.pressed, time.monotonic()]
+
+    menu = Menu()
+
+    class CaptureFrames:
+        def latest_frame_with_source(self):
+            shown = len(menu.pressed) % 2 == 1 and time.monotonic() - menu.pressed[-1] > 0.35
+            return np.full((100, 120, 3), 255 if shown else 0, dtype=np.uint8), None
+
+    def read(_self, image, *_args, **_kwargs):
+        time.sleep(0.4)
+        return [ocr.TextLine("索拉指南", 0.99, Rect(10, 10, 50, 20))] if image.max() else []
+
+    monkeypatch.setattr(ocr.TextReader, "read", read)
+    runner = ScriptRunner(capture_manager=CaptureFrames())
+    runner._controller = menu
+    assert runner.execute_step('retry_until(scan_code=Esc, until_text="索拉指南", max_attempts=4, interval_seconds=0.5)') is True
+    assert len(menu.pressed) == 1
 
 
 def test_run_script_tracks_skipped_steps_count() -> None:

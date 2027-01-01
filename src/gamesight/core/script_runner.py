@@ -2373,12 +2373,15 @@ class ScriptRunner(RecoverMixin, ScreenNavMixin, RunSupportMixin):
             while True:
                 if evt.is_set():
                     return False
+                # 认字可能比等待时间还长：到时间以后拍的那一帧也没有，才算这次没成。
+                # 不然看的全是按下去那一刻的画面，再按一次 Esc 会把刚打开的界面关掉
+                last_look = time.monotonic() >= wait_end
                 check_frame, _, _ = self._latest_match_frame()
                 done, last_seen = is_done(check_frame)
                 if done:
                     log_service.info("SCRIPT", f"✅ retry_until 在第 {attempt} 次尝试后达成目标状态。")
                     return True
-                if time.monotonic() >= wait_end:
+                if last_look:
                     break
                 time.sleep(0.2)
 
