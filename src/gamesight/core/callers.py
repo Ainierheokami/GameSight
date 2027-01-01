@@ -39,6 +39,7 @@ class Caller:
     ticket: str = field(default="", repr=False)
     problem: str = ""  # 没认出来的原因；认出来了就是空的
     who: str = ""  # 这个人固定的编号。名字会重，也会改；旧版 Foxran 不给
+    trusted: bool = False  # 本来能用这台电脑，只是这一次限在远程。旧版 Foxran 不给
 
     @property
     def person(self) -> tuple[str, str]:
@@ -53,6 +54,13 @@ class Caller:
 
     def may_operate(self, source: str) -> bool:
         return self.may_watch(source) and (source == LOCAL or self.devices[source].operate)
+
+    def may_edit(self, game: Any) -> bool:
+        """能不能改这个游戏的脚本和素材。用不了这台电脑的，只能改不会在这台电脑上跑的，而且要是自己登记的。"""
+        if self.local:
+            return True
+        mine = self.trusted or bool(self.who) and self.who == getattr(game, "added_by", "")
+        return not self.problem and bool(getattr(game, "remote_only", False)) and mine
 
     def why_not(self, source: str) -> str:
         """不能用这台设备时给人看的说明。"""
@@ -99,7 +107,8 @@ def _read(answer: dict[str, Any], ticket: str) -> Caller:
             devices[SOURCE_PREFIX + item["id"]] = Device(
                 _line(item.get("name"), 60) or item["id"], item.get("watch") is True, item.get("operate") is True, _line(item.get("why"), 200)
             )
-    return Caller(_line(answer.get("name"), 40) or "没有名字的人", answer.get("local") is True, devices, ticket, who=_line(answer.get("who"), 200))
+    return Caller(_line(answer.get("name"), 40) or "没有名字的人", answer.get("local") is True, devices, ticket, who=_line(answer.get("who"), 200),
+                  trusted=answer.get("trusted") is True)
 
 
 class CallerBook:

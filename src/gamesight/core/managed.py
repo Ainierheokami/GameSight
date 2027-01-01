@@ -1,7 +1,7 @@
 """GameSight 只碰 WebUI 里添加过的游戏。
 
 脚本步骤、MCP 工具和网页接口要操作窗口、结束进程、启动程序、发送键鼠时都在这里核对，
-不各写一套。没添加过的程序一律拒绝，不管请求是谁发来的。
+不各写一套。没添加过的程序一律拒绝，不管请求是谁发来的。从远程电脑上登记的游戏只在那边跑，这台电脑上的同名程序不算。
 """
 
 from __future__ import annotations
@@ -33,6 +33,10 @@ def game_process_name(game: Any) -> str:
     """档案里的进程名；没填就用启动程序的文件名。"""
 
     return str(getattr(game, "process_name", "") or "").strip() or Path(str(getattr(game, "launch_path", "") or "")).name
+
+
+def remote_only(game: Any) -> bool:
+    return bool(getattr(game, "remote_only", False))
 
 
 def _same_path(left: str, right: str) -> bool:
@@ -70,15 +74,17 @@ def _root_window(hwnd: int, kind: int) -> int:
 class ManagedPrograms:
     """按当前的游戏档案回答“这个程序归不归 GameSight 管”。"""
 
-    def __init__(self, games: Callable[[], Iterable[Any]]) -> None:
+    def __init__(self, games: Callable[[], Iterable[Any]], remote_too: bool = False) -> None:
+        """remote_too：只给查脚本写得对不对、对着远程窗口跑的时候用。"""
         self._games = games
+        self._remote_too = remote_too
         self._cached: tuple[float, list[Any]] | None = None
 
     def games(self, *, fresh: bool = False) -> list[Any]:
         # 连续按键时每一下都会来问，别每次都读一遍档案文件
         now = time.monotonic()
         if fresh or self._cached is None or now - self._cached[0] > 1.0:
-            self._cached = (now, list(self._games()))
+            self._cached = (now, [game for game in self._games() if self._remote_too or not remote_only(game)])
         return self._cached[1]
 
     def owner(self, process_name: str) -> Any | None:

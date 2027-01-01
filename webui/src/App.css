@@ -5025,3 +5025,18 @@ body.is-marquee-active * {
   padding: 0;
   border: 0;
 }
+
+.editor label.remote-only-row {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+}
+
+.editor label.remote-only-row input {
+  width: auto;
+  margin-top: 3px;
+}
+
+.editor label.remote-only-row small {
+  display: block;
+}

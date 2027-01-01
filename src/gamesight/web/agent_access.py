@@ -32,7 +32,7 @@ _HARMLESS = re.compile(
 
 
 # 允许没有票据的 agent 看，也不等于能让它操作对方的游戏
-_OPERATE_PATHS = re.compile(r"/api/capture/remote/control")
+_OPERATE_PATHS = re.compile(r"/api/capture/remote/(control|games)")
 _ACT_PATHS = re.compile(r"/api/(scripts|steps|tasks)/(.*/)?run|/api/execution/assist/[^/]+/(act|finish)|/api/execution/resume")
 OPERATE_MESSAGE = "远程窗口只能由用户在 GameSight 网页上操作；agent 没说明是谁在用，不能申请，也不能在上面跑脚本。"
 
@@ -47,7 +47,7 @@ _CHOOSE = re.compile(r"POST /api/capture/source/(.+)")
 _LOOK = re.compile(r"GET /api/(capture/(frame|preview|remote/windows)|execution/assist/[^/]+/screenshot)|POST /api/capture/stop")
 _ACT = re.compile(
     r"POST /api/((scripts|tasks)/[^/]+/run|scripts/step/run|steps/run|execution/(stop|pause|resume|toggle-pause)"
-    r"|execution/assist/[^/]+/(act|finish)|capture/remote/control(/stop)?)"
+    r"|execution/assist/[^/]+/(act|finish)|capture/remote/(control(/stop)?|games))"
 )
 # 用本机画面但不改来源的；和 _LOOK 一样，途中换了来源就不把结果给出去
 _LOCAL_PICTURE = re.compile(r"(GET|POST) /api/(live/|vision/|games/.*(identify|inspect-frame|calibrate)$)")

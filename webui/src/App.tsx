@@ -45,6 +45,7 @@ type Game = {
   launcher_process?: string;
   stamina_sync_script?: string;
   stamina_exit_script?: string;
+  remote_only?: boolean;
 };
 type ScriptParam = {
   name: string;
@@ -151,6 +152,7 @@ export type GameProcessEntry = {
   process_name: string;
   virtual_display_pref: boolean;
   running: boolean;
+  remote_only?: boolean;
   /** 填的程序路径在不在；没填是 null，旧后端没有这一项 */
   installed?: boolean | null;
   pids: number[];
@@ -4350,7 +4352,7 @@ export default function App() {
                   key={item.id}
                 >
                   <b>{item.name}</b>
-                  <small>{item.process_name || "未绑定进程"}</small>
+                  <small>{item.process_name || "未绑定进程"}{item.remote_only ? " · 只在远程" : ""}</small>
                 </button>
               ))}
             </section>
@@ -4426,6 +4428,8 @@ export default function App() {
                       <button
                         type="button"
                         className="secondary"
+                        disabled={game.remote_only}
+                        title={game.remote_only ? "只在远程电脑上用的游戏，这台电脑上不启动" : undefined}
                         onClick={() => void launch()}
                       >
                         启动进程
@@ -4488,6 +4492,12 @@ export default function App() {
                   />
                 </label>
               </div>
+              {games.some((item) => item.id === game.id && item.remote_only) && (
+                <label className="remote-only-row">
+                  <input type="checkbox" checked={Boolean(game.remote_only)} onChange={(e) => setGame({ ...game, remote_only: e.target.checked })} />
+                  <span>只在远程电脑上用<small>从远程协助的电脑上登记的。取消后，它的脚本也能操作这台电脑上的同名程序，先看一遍脚本再取消。</small></span>
+                </label>
+              )}
               <p className="note">游戏素材由工作区统一管理，脚本只保存 asset:// 逻辑引用，不再填写磁盘路径。</p>
               <h3>启动项（可选）</h3>
               <label>
@@ -7766,7 +7776,7 @@ export default function App() {
                             {entry.captured && <span className="managed-badge cap">📡 捕获中</span>}
                           </>
                         ) : (
-                          <span>暂无活动进程，可随时点击启动。</span>
+                          <span>{entry.remote_only ? "只在远程电脑上用，这台电脑上不启动。" : "暂无活动进程，可随时点击启动。"}</span>
                         )}
                       </div>
                       <div className="managed-game-actions">
@@ -7774,7 +7784,7 @@ export default function App() {
                           <button
                             type="button"
                             className="secondary"
-                            disabled={busy}
+                            disabled={busy || entry.remote_only}
                             onClick={() => void launchGameById(entry.game_id, entry.name)}
                           >
                             {busy ? "启动中..." : "🚀 启动游戏"}

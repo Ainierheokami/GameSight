@@ -21,7 +21,7 @@ from gamesight.core.run_params import declared_params, fill_params, launch_phase
 from gamesight.core.logging_service import log_service
 from gamesight.core.overlay import LogOverlay
 from gamesight.input.contracts import InputController
-from gamesight.core.managed import ManagedPrograms, NotManagedError, game_process_name, program_key
+from gamesight.core.managed import ManagedPrograms, NotManagedError, game_process_name, program_key, remote_only
 from gamesight.core.run_reports import RunOptions
 from gamesight.core.run_support import RunSupportMixin
 from gamesight.core.screen_nav import ScreenNavMixin
@@ -980,6 +980,19 @@ class ScriptRunner(RecoverMixin, ScreenNavMixin, RunSupportMixin):
     def _require_operable(self, what: str = "") -> None:
         if self.watching_remote():
             raise view_only.ViewOnlyError(what)
+
+    def _here_problem(self, game: Any | None) -> str:
+        """从远程电脑上登记的游戏，不对着这台电脑跑；能跑返回空。"""
+        if not remote_only(game) or self.watching_remote():
+            return ""
+        return f"「{game.name}」只能在远程电脑上跑，先用 request_remote_control 申请操作对方的窗口。"
+
+    def _sub_script(self, script_id: str) -> ScriptProfile | None:
+        """脚本里调用的另一个脚本。它的步骤按外层的游戏做，所以它自己是哪个游戏的要在这里看。"""
+        script = next((item for item in self._profile_registry.scripts() if item.id == script_id), None)
+        if script is not None and (problem := self._here_problem(self._game_by_id(script.game_id))):
+            raise NotManagedError(problem)
+        return script
 
     def remote_input(self) -> Any | None:
         """对方同意操作时，把键鼠发给他那个窗口的控制器。"""
@@ -2562,7 +2575,7 @@ class ScriptRunner(RecoverMixin, ScreenNavMixin, RunSupportMixin):
         def _run_named_script(script_id: str) -> bool:
             if not self._profile_registry:
                 raise RuntimeError("未配置 profile_registry，无法调用绑定脚本")
-            sub = next((s for s in self._profile_registry.scripts() if s.id == script_id), None)
+            sub = self._sub_script(script_id)
             if not sub:
                 raise FileNotFoundError(f"未找到体力去向绑定的脚本: {script_id}")
             log_service.info("SCRIPT", f"⚡ 执行体力去向绑定脚本「{sub.name}」({sub.id})")
@@ -3045,6 +3058,8 @@ class ScriptRunner(RecoverMixin, ScreenNavMixin, RunSupportMixin):
     ) -> bool:
         if depth > max_depth:
             raise RecursionError(f"脚本嵌套执行超过最大深度限制 ({max_depth})，可能存在循环引用。")
+        if problem := self._here_problem(game or self._step_game):
+            raise NotManagedError(problem)
         evt = stop_event or self._stop_event
         if evt.is_set():
             return False
@@ -3058,7 +3073,8 @@ class ScriptRunner(RecoverMixin, ScreenNavMixin, RunSupportMixin):
             kind = view_only.on_remote(kind, params)
         remote_controller = self._check_remote_step(kind, params, game or self._step_game) if watching else None
         if self._programs is not None:
-            check_step_programs(self._programs, kind, params)
+            programs = ManagedPrograms(self._profile_registry.games, remote_too=True) if watching else self._programs
+            check_step_programs(programs, kind, params)
         if game is not None:
             self._step_game = game
         controller = remote_controller if watching else self._get_controller()
@@ -3745,7 +3761,7 @@ class ScriptRunner(RecoverMixin, ScreenNavMixin, RunSupportMixin):
             if chosen_script_id:
                 if not self._profile_registry:
                     raise RuntimeError("未配置 profile_registry，无法执行分支脚本")
-                chosen_script = next((s for s in self._profile_registry.scripts() if s.id == chosen_script_id), None)
+                chosen_script = self._sub_script(chosen_script_id)
                 if not chosen_script:
                     raise FileNotFoundError(f"未找到分支脚本: {chosen_script_id}")
                 log_service.info("SCRIPT", f"🔀 执行 {'Then' if condition_met else 'Else'} 分支脚本「{chosen_script.name}」")
@@ -3767,7 +3783,7 @@ class ScriptRunner(RecoverMixin, ScreenNavMixin, RunSupportMixin):
                 raise ValueError("run_script 动作缺少必需参数 script_id")
             if not self._profile_registry:
                 raise RuntimeError("未配置 profile_registry，无法嵌套执行子脚本")
-            target_script = next((s for s in self._profile_registry.scripts() if s.id == target_id), None)
+            target_script = self._sub_script(target_id)
             if not target_script:
                 raise FileNotFoundError(f"未找到目标子脚本: {target_id}")
             log_service.info("SCRIPT", f"====== [嵌套执行] 开始调用子脚本「{target_script.name}」({len(target_script.steps)} 步, 深度: {depth+1}) ======")
@@ -3889,7 +3905,7 @@ class ScriptRunner(RecoverMixin, ScreenNavMixin, RunSupportMixin):
                 raise ValueError("loop 动作缺少必需参数 script_id")
             if not self._profile_registry:
                 raise RuntimeError("未配置 profile_registry，无法循环执行子脚本")
-            target_script = next((s for s in self._profile_registry.scripts() if s.id == target_id), None)
+            target_script = self._sub_script(target_id)
             if not target_script:
                 raise FileNotFoundError(f"未找到目标子脚本: {target_id}")
             log_service.info("SCRIPT", f"🔁 开始循环执行「{target_script.name}」(共 {count} 次, 每次间隔 {interval:.1f}s)")
@@ -3966,7 +3982,7 @@ class ScriptRunner(RecoverMixin, ScreenNavMixin, RunSupportMixin):
             if chosen_script_id:
                 if not self._profile_registry:
                     raise RuntimeError("未配置 profile_registry，无法执行分支脚本")
-                chosen_script = next((s for s in self._profile_registry.scripts() if s.id == chosen_script_id), None)
+                chosen_script = self._sub_script(chosen_script_id)
                 if not chosen_script:
                     raise FileNotFoundError(f"未找到分支脚本: {chosen_script_id}")
                 branch_name = "Then 分支" if condition_met else "Else 分支"
@@ -3998,7 +4014,7 @@ class ScriptRunner(RecoverMixin, ScreenNavMixin, RunSupportMixin):
                 raise ValueError(f"{kind} 动作缺少必需参数 script_id")
             if not self._profile_registry:
                 raise RuntimeError("未配置 profile_registry，无法执行循环脚本")
-            target_script = next((s for s in self._profile_registry.scripts() if s.id == target_id), None)
+            target_script = self._sub_script(target_id)
             if not target_script:
                 raise FileNotFoundError(f"未找到循环脚本: {target_id}")
 
@@ -4208,7 +4224,7 @@ class ScriptRunner(RecoverMixin, ScreenNavMixin, RunSupportMixin):
         work_hwnd: int | None = None
         work_pos: tuple[int, int] | None = None
         return_focus = False
-        quiet_problem = self._begin_quiet(self._quiet_choice()) if parent_task is None else ""
+        quiet_problem = self._here_problem(resolved_game) or self._here_problem(self._game_by_id(script.game_id)) or self._begin_quiet(self._quiet_choice()) if parent_task is None else ""
         use_snap_back = use_snap_back and not self.quiet_active and not self.watching_remote()
         if parent_task is None:
             evt.clear()
@@ -4478,7 +4494,9 @@ class ScriptRunner(RecoverMixin, ScreenNavMixin, RunSupportMixin):
         evt.clear()
         self._pause_event.set()
         use_snap_back = self._snap_back if snap_back is None else bool(snap_back)
-        quiet_problem = self._begin_quiet(self._quiet_choice())
+        members = [task, *(scripts_map[item] for item in task_script_ids(task, from_script) if item in scripts_map)]
+        here_problem = next((problem for item in members if (problem := self._here_problem(self._game_by_id(item.game_id)))), "")
+        quiet_problem = here_problem or self._begin_quiet(self._quiet_choice())
         use_snap_back = use_snap_back and not self.quiet_active and not self.watching_remote()
         items = list(task.scripts)
         ids = [str(item.get("script_id")) if isinstance(item, dict) else str(item) for item in items]

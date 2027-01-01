@@ -72,9 +72,15 @@ class GameProfile:
     stamina_sync_script: str = ""
     # 清体力打到一半中断时跑的脚本（写进 game.json），用来退出副本
     stamina_exit_script: str = ""
+    # 从正在远程协助的电脑上登记的：只能对着远程窗口跑，这台电脑上的同名程序不归 GameSight 管（写进 game.json）
+    remote_only: bool = False
+    # 谁登记的，用 Foxran 给的那个人的编号；不能用这台电脑的人只能改自己登记的（本机本字段存 installations.json）
+    added_by: str = ""
 
     def json(self) -> dict[str, object]:
-        return asdict(self)
+        document = asdict(self)
+        del document["added_by"]
+        return document
 
 
 @dataclass(frozen=True, slots=True)
@@ -203,6 +209,8 @@ class ProfileRegistry:
                     str(item.get("launcher_process", "") or ""),
                     str(item.get("stamina_sync_script", "") or ""),
                     str(item.get("stamina_exit_script", "") or ""),
+                    item.get("remote_only") is True,
+                    str(local.get("added_by", "") or ""),
                 )
             )
         return result
@@ -280,6 +288,7 @@ class ProfileRegistry:
             "launch_wait_seconds": profile.launch_wait_seconds,
             "window_size": profile.window_size,
             "virtual_display": bool(profile.virtual_display),
+            **({"added_by": profile.added_by} if profile.added_by else {}),
         }
         write_json(self.paths.installations_file, {"schema_version": SCHEMA_VERSION, "installations": list(items.values())})
 
@@ -402,6 +411,8 @@ class ProfileRegistry:
             Path((profile.launcher_process or "").strip()).name.lower(),
             (profile.stamina_sync_script or "").strip(),
             (profile.stamina_exit_script or "").strip(),
+            bool(profile.remote_only),
+            profile.added_by,
         )
         if not self._legacy_mode:
             write_json(
@@ -417,6 +428,7 @@ class ProfileRegistry:
                     "launcher_process": normalized.launcher_process,
                     "stamina_sync_script": normalized.stamina_sync_script,
                     "stamina_exit_script": normalized.stamina_exit_script,
+                    **({"remote_only": True} if normalized.remote_only else {}),
                     "archived": False,
                 },
             )
@@ -438,6 +450,8 @@ class ProfileRegistry:
                 normalized.launcher_process,
                 normalized.stamina_sync_script,
                 normalized.stamina_exit_script,
+                normalized.remote_only,
+                normalized.added_by,
             )
         games = {item.id: item for item in self.games()}
         games[normalized.id] = normalized

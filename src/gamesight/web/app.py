@@ -507,6 +507,7 @@ class GameProfileRequest(BaseModel):
     launcher_process: str | None = None
     stamina_sync_script: str | None = None
     stamina_exit_script: str | None = None
+    remote_only: bool | None = None
 
 
 class ScriptProfileRequest(BaseModel):
@@ -713,6 +714,9 @@ def save_game(request: GameProfileRequest) -> dict[str, object]:
         for key in ("launch_script", "launcher_process", "stamina_sync_script", "stamina_exit_script"):
             if data[key] is None:
                 data[key] = getattr(saved, key) if saved else ""
+        if data["remote_only"] is None:
+            data["remote_only"] = bool(saved and saved.remote_only)
+        data["added_by"] = saved.added_by if saved else ""
         profile = profile_registry.upsert_game(GameProfile(**data))
     except ValueError as error:
         raise HTTPException(422, str(error)) from error
@@ -764,6 +768,11 @@ def list_game_processes() -> dict[str, object]:
     entries: list[dict[str, object]] = []
     for g in games_list:
         target_proc = _effective_game_process_name(g)
+        if g.remote_only:  # 这台电脑上的同名程序不归它管
+            entries.append({"game_id": g.id, "name": g.name, "process_name": target_proc, "remote_only": True, "virtual_display_pref": False,
+                            "running": False, "installed": None, "pids": [], "memory_mb": 0.0, "windows": [], "captured": False,
+                            "on_virtual_display": False, "virtual_device": ""})
+            continue
         key = target_proc.lower().removesuffix(".exe") if target_proc else ""
         matched_procs = procs_by_name.get(key, []) if key else []
         matched_wins = windows_by_name.get(key, []) if key else []
@@ -812,6 +821,14 @@ def _game_profile(game_id: str) -> GameProfile:
     game = next((item for item in profile_registry.games() if item.id == game_id), None)
     if game is None:
         raise HTTPException(404, "Game profile not found")
+    return game
+
+
+def _game_here(game_id: str) -> GameProfile:
+    """要动这台电脑上的游戏时用它。"""
+    game = _game_profile(game_id)
+    if game.remote_only:
+        raise HTTPException(409, f"「{game.name}」是从远程电脑上登记的，只能对着远程窗口跑。这台电脑上也要用，先在「游戏」页取消「只在远程电脑上用」。")
     return game
 
 
@@ -1258,7 +1275,7 @@ def _hold_window_size(game: GameProfile, hwnd: int | None) -> dict[str, object] 
 
 @app.post("/api/games/{game_id}/launch", dependencies=LOCAL_ONLY)
 def launch_game(game_id: str) -> dict[str, object]:
-    game = _game_profile(game_id)
+    game = _game_here(game_id)
     _require_quiet_display()
     if game.launch_script:
         if script_runner.get_status().is_running:
@@ -1327,7 +1344,7 @@ class TerminateGameRequest(BaseModel):
 @app.post("/api/games/{game_id}/terminate", dependencies=LOCAL_ONLY)
 def terminate_game(game_id: str, request: TerminateGameRequest | None = None) -> dict[str, object]:
     """Terminate a configured game's processes and reclaim any orphaned virtual display."""
-    game = _game_profile(game_id)
+    game = _game_here(game_id)
     target_proc = _effective_game_process_name(game)
     if not target_proc:
         raise HTTPException(422, f"游戏「{game.name}」未配置可识别的进程名。")
@@ -1499,7 +1516,7 @@ class GotoScreenRequest(RunStartOptions):
 @app.post("/api/games/{game_id}/goto", dependencies=LOCAL_ONLY)
 def goto_screen(game_id: str, request: GotoScreenRequest) -> dict[str, object]:
     """让游戏回到某个画面。和跑脚本走同一套：记运行报告，安静模式、让出键鼠、停止都照旧。"""
-    game = _game_profile(game_id)
+    game = _game_here(game_id)
     rules = {rule.id: rule for rule in destinations(load_rules(Path(profile_registry.paths.workspace_dir), game.id))}
     rule = rules.get(request.screen.strip())
     if rule is None:
@@ -2508,6 +2525,41 @@ def _game_of_program(app_name: str) -> GameProfile | None:
     """这个程序是不是在这里添加过的游戏。"""
     key = program_key(app_name)
     return next((item for item in profile_registry.games() if key and key == program_key(game_process_name(item))), None)
+
+
+class RemoteGameRequest(BaseModel):
+    """把对方电脑上的一个窗口登记成游戏；编号来自 /api/capture/remote/windows。"""
+
+    window: str = Field(min_length=1, max_length=40)
+    name: str = Field(default="", max_length=60)
+    source_id: str = Field(default="", max_length=200)
+
+
+@app.post("/api/capture/remote/games")
+def add_remote_game(request: RemoteGameRequest) -> dict[str, object]:
+    """对方电脑上开着、这里还没有的游戏，登记下来好给它写脚本。
+
+    进程名取自那个真开着的窗口，不由调用方写；登记的只能在远程跑，操作前对方照样要亲手同意。"""
+    who = acting.get()
+    chosen = getattr(capture_manager.selected, "id", "")
+    if any(item and item != chosen for item in (request.source_id, who.source if who is not None else "")):
+        raise HTTPException(409, "现在选着的不是这台电脑，先选它再登记。")
+    window = next((item for item in remote_windows()["windows"] if item.get("id") == request.window), None)
+    if window is None:
+        raise HTTPException(409, "对方那边没有这个窗口了，刷新一下再选")
+    app_name = str(window.get("app") or "").strip()
+    if not program_key(app_name):
+        raise HTTPException(409, "读不到这个窗口是哪个程序，登记不了")
+    if (known := _game_of_program(app_name)) is not None:
+        return {"game": known.json(), "added": False}
+    name = " ".join((request.name or str(window.get("title") or "")).split())[:60]
+    try:
+        game = profile_registry.upsert_game(GameProfile(
+            "", name or app_name, process_name=app_name, remote_only=True, added_by=who.caller.who if who is not None else ""))
+    except ValueError as error:
+        raise HTTPException(422, str(error)) from error
+    log_service.info("CONFIG", f"登记了远程电脑上的游戏「{game.name}」（{game.process_name}），只在远程跑")
+    return {"game": game.json(), "added": True}
 
 
 class RemoteControlRequest(BaseModel):

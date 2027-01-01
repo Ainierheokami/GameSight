@@ -140,6 +140,8 @@ def test_only_execution_tools_are_registered() -> None:
         "list_remote_windows",
         "request_remote_control",
         "remote_control_status",
+        "add_remote_game",
+        "create_task",
         "get_capture_status",
         "auto_bind_capture",
         "capture_snapshot",
@@ -335,6 +337,7 @@ def test_list_runnables_reports_scripts_tasks_and_games(monkeypatch) -> None:
             "reference_resolution": None,
             "window_size_lock": None,
             "ocr_lang": "auto",
+            "editable": True,
         }
     ]
     assert result["workspace"] == "<workspace>"

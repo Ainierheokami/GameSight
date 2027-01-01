@@ -30,7 +30,7 @@ from pydantic import Field
 from gamesight.core.run_params import declared_params, launch_phase, normalize_params, placeholders, resolve_params, task_script_ids
 from gamesight import __version__, mcp_artifacts, mcp_follow
 from gamesight.core.assist import MAX_ACTIONS, AssistError
-from gamesight.core.managed import ManagedPrograms, NotManagedError, game_process_name
+from gamesight.core.managed import ManagedPrograms, NotManagedError, game_process_name, remote_only
 from gamesight.core.run_reports import RunOptions, brief_report, new_run_id, run_reports
 from gamesight.core.script_runner import (
     _process_is_running,
@@ -65,7 +65,10 @@ _REMOTE_TOOLS = frozenset(
         "list_capture_sources", "get_capture_status", "auto_bind_capture", "capture_snapshot", "read_screen_text",
         "test_template", "detect_ui_objects", "pick_ui_object", "probe_step",
         "start_run", "stop_run", "get_run_result", "assist_act", "assist_finish",
-        "list_remote_windows", "request_remote_control", "remote_control_status",
+        "list_remote_windows", "request_remote_control", "remote_control_status", "add_remote_game",
+        # 下面这些改东西的，里面再按游戏判断：只能改自己从远程电脑上登记的
+        "create_script", "update_script", "list_script_revisions", "rollback_script", "create_task", "update_task",
+        "list_assets", "get_asset_image", "capture_crop_asset", "crop_asset", "update_game_guide",
     }
 )  # fmt: skip
 # 必须说明是谁时，没说的也能用的：Foxran 的程序自己来查结果时不带票据，只给它文字状态
@@ -90,6 +93,19 @@ def _may_read(source: str) -> bool:
     """能不能看对着这台电脑的画面和运行细节。不要求说明是谁时，没说的只能看本机的。"""
     caller = _caller()
     return source == LOCAL if caller is None else caller.may_watch(source)
+
+
+def _may_edit(game: object) -> bool:
+    caller = _caller()
+    return caller is None or caller.may_edit(game)
+
+
+def _require_edit(game: object) -> None:
+    """改脚本、素材和知识卡之前。不能用这台电脑的人，改不了会在这台电脑上跑的。"""
+    if not _may_edit(game):
+        problem = _caller().problem
+        name = getattr(game, "name", "") or "通用的"
+        raise PermissionError(problem or f"「{name}」不能改：你只能改自己用 add_remote_game 从远程电脑上登记的游戏，现成的脚本可以直接跑。")
 
 
 def _check_tool(name: str) -> None:
@@ -135,6 +151,7 @@ mcp = _TrackedMCP(
         "再用 assist_finish 让它重试或往下走，然后接着轮询到结束。付费、抽卡、分解丢弃、账号设置的界面一律不点，交给用户。\n"
         "帮别人玩他自己电脑上的游戏：request_remote_control(game_id) 申请操作，等他在自己电脑上点同意 → 再 start_run。"
         "他的游戏没开就用远程协助的工具在他电脑上打开，launch_game 只会开这台服务器上的。"
+        "要的游戏 GameSight 里还没有，就用 add_remote_game 把他那边开着的窗口登记成游戏，再申请操作、截图、probe_step 试、create_script 写脚本，不用让他去网页上加。"
         "这三个 remote 工具只为跑游戏脚本用，电脑要已经连上远程协助；发起协助、看普通窗口、替他点鼠标打字不归这里。\n"
         "scripts[] 里若有 skipped_steps，说明内部有动作没命中被跳过，要核查是否真做成。\n"
         "试错与写脚本的黄金循环（不要建一堆 tmp 临时脚本试点击！）：\n"
@@ -747,6 +764,10 @@ def _agent_backup_dir(script_id: str) -> Path:
     return profile_registry.paths.workspace_dir / ".archive" / "agent" / "scripts" / safe_id(script_id, "script")
 
 
+def _require_script_edit(script: ScriptProfile) -> None:
+    _require_edit(_game_for_id(script.game_id))
+
+
 def _save_script_backup(script: ScriptProfile, *, reason: str) -> str:
     document = {"schema_version": 2, **script.json()}
     revision = _script_revision(document)
@@ -786,7 +807,7 @@ def _validate_step_list(
             errors.append({"index": index, "step": step, "message": f"Unsupported step kind: {kind}"})
             continue
         try:
-            check_step_programs(_programs(), kind, params)
+            check_step_programs(ManagedPrograms(lambda: [game], remote_too=True) if remote_only(game) else _programs(), kind, params)
         except NotManagedError as error:
             errors.append({"index": index, "step": step, "message": str(error)})
             continue
@@ -938,6 +959,7 @@ def update_script(
     """Update the ordered steps (and optionally name/description) after validating and backing up the script."""
 
     script = _find_script(script_id)
+    _require_script_edit(script)
     current = inspect_script(script.id)
     current_revision = str(current["revision"])
     if expected_revision.strip() and expected_revision.strip() != current_revision:
@@ -981,6 +1003,7 @@ def create_script(
     game = _game_for_id(game_id)
     if game is None:
         raise ValueError(f"Unknown game id: {game_id}")
+    _require_edit(game)
     if not name.strip():
         raise ValueError("name is required")
     clean_id = script_id.strip()
@@ -1017,6 +1040,28 @@ def _find_task(task_id: str):
     return task
 
 
+def create_task(game_id: str, name: str, script_ids: list[str], description: str = "") -> dict[str, object]:
+    """Create a task that runs existing scripts of one game in order."""
+
+    from gamesight.profiles import TaskProfile
+
+    game = _game_for_id(game_id)
+    if game is None:
+        raise ValueError(f"Unknown game id: {game_id}")
+    _require_edit(game)
+    clean = [str(item).strip() for item in script_ids if str(item).strip()]
+    if not clean:
+        raise ValueError("script_ids cannot be empty")
+    usable = {item.id for item in profile_registry.scripts() if item.game_id == game.id or item.scope == "global"}
+    if missing := [item for item in clean if item not in usable]:
+        raise ValueError(f"这个游戏没有这些脚本: {', '.join(missing)}")
+    created = profile_registry.upsert_task(
+        TaskProfile("", game.id, name, description, scripts=tuple({"script_id": item, "enabled": True} for item in clean))
+    )
+    _audit("create_task", task_id=created.id, game_id=game.id)
+    return {"task": created.json(), "created": True}
+
+
 def update_task(
     task_id: str,
     script_ids: list[str],
@@ -1032,6 +1077,7 @@ def update_task(
     from gamesight.profiles import TaskProfile
 
     task = _find_task(task_id)
+    _require_edit(_game_for_id(task.game_id))
     known = {item.id for item in profile_registry.scripts()}
     clean = [str(item).strip() for item in script_ids if str(item).strip()]
     if not clean:
@@ -1072,6 +1118,7 @@ def rollback_script(script_id: str, backup_id: str) -> dict[str, object]:
     """Restore a previously saved agent backup for one script."""
 
     script = _find_script(script_id)
+    _require_script_edit(script)
     clean_backup_id = Path(backup_id.strip()).name
     if clean_backup_id != backup_id.strip() or not clean_backup_id.endswith(".json"):
         raise ValueError("Invalid backup_id")
@@ -1250,6 +1297,7 @@ def list_assets(game_id: str, *, category: str = "") -> dict[str, object]:
         raise ValueError(f"Unknown game id: {game_id}")
     from gamesight.storage import asset_records
 
+    _require_edit(game)
     records = asset_records(profile_registry.paths, game.id, category=category)
     base_url = f"{_WEB_API_BASE}/api/games/{quote(game.id, safe='')}/assets"
     assets = []
@@ -1291,7 +1339,8 @@ def _asset_metadata(game_id: str, asset_ref: str, path: Path) -> dict[str, objec
 def get_asset_image(game_id: str, asset_ref: str) -> tuple[dict[str, object], Path]:
     """Return image metadata and a local path for MCP image content."""
 
-    _game, path = _resolve_asset(game_id, asset_ref)
+    game, path = _resolve_asset(game_id, asset_ref)
+    _require_edit(game)
     return _asset_metadata(game_id, asset_ref, path), path
 
 
@@ -1314,6 +1363,7 @@ def crop_asset(
     """Crop an existing template image and register the result as a new asset."""
 
     game, source = _resolve_asset(game_id, asset_ref)
+    _require_edit(game)
     if width <= 0 or height <= 0 or x < 0 or y < 0:
         raise ValueError("Crop coordinates and dimensions must be positive")
     from PIL import Image as PILImage
@@ -1376,6 +1426,20 @@ def crop_asset(
     }
 
 
+_REMOTE_CROP_SHARE = 0.3  # 从对方的游戏窗口上最多裁这么宽、这么高：够放图标和按钮，存不下整个画面
+
+
+def _check_remote_crop(game_id: str, frame, width: int, height: int) -> None:
+    """对方的画面平常只在内存里看。他同意操作的那个游戏窗口，可以裁小块界面图案当素材。"""
+    selected = _remote_status() if _capture_backend() == "web" else None
+    control = (selected or {}).get("control")
+    if not isinstance(control, dict) or control.get("state") != "ready" or control.get("game_id") != game_id:
+        raise RuntimeError("远程画面只在内存里看，不存成文件，不能从上面裁模板。先用 request_remote_control 申请操作这个游戏的窗口，对方同意后才能裁。")
+    frame_h, frame_w = frame.shape[:2]
+    if width > frame_w * _REMOTE_CROP_SHARE or height > frame_h * _REMOTE_CROP_SHARE:
+        raise ValueError(f"从对方的画面上只能裁小块图案，宽高都不能超过画面的 {_REMOTE_CROP_SHARE:.0%}。有字的按钮用 find_text，不用裁。")
+
+
 def _crop_frame_to_asset(
     frame,
     game_id: str,
@@ -1396,13 +1460,14 @@ def _crop_frame_to_asset(
 ) -> dict[str, object]:
     """在指定全分辨率帧上执行裁剪、对齐诊断、资产登记与双图可视化生成。"""
 
-    if _remote_selected():
-        raise RuntimeError("远程画面只在内存里看，不存成文件，不能从上面裁模板。")
     if width <= 0 or height <= 0 or x < 0 or y < 0:
         raise ValueError("Crop coordinates and dimensions must be positive")
+    if _remote_selected():
+        _check_remote_crop(game_id.strip(), frame, width, height)
     game = _game_for_id(game_id)
     if game is None:
         raise ValueError(f"Unknown game id: {game_id}")
+    _require_edit(game)
     import cv2
     from gamesight.storage import register_asset
     from gamesight.vision.template import (
@@ -1827,7 +1892,33 @@ def list_remote_windows(source_id: str = "") -> dict[str, object]:
     return {
         "source_id": source_id,
         "windows": [{key: item[key] for key in keep if key in item} for item in windows if isinstance(item, dict)],
-        "next": "只能申请操作带 game_id 的窗口。没有要的游戏，就先用远程协助的工具在他电脑上打开，或者请他自己打开。",
+        "next": "只能申请操作带 game_id 的窗口。窗口开着但没有 game_id，是 GameSight 里还没有这个游戏，用 add_remote_game(window) 登记。"
+                "窗口没开，就先用远程协助的工具在他电脑上打开，或者请他自己打开。",
+    }
+
+
+def add_remote_game(window: str, name: str = "", source_id: str = "") -> dict[str, object]:
+    """把对方电脑上开着的一个窗口登记成游戏，只在远程跑。"""
+    _require_web_for_remote()
+    if not window.strip():
+        raise ValueError("window 要填，从 list_remote_windows 拿")
+    source_id = _the_remote(source_id)
+    selected = _remote_status(source_id)
+    if selected is None or selected.get("stopped"):
+        raise RuntimeError("还没在看这台电脑，先用 list_remote_windows 看它开着哪些窗口。")
+    payload = {"source_id": source_id, "window": window.strip(), "name": name.strip()}
+    answer = _web_json("POST", "/api/capture/remote/games", payload, timeout=20.0)
+    game = answer.get("game") if isinstance(answer.get("game"), dict) else {}
+    game_id, added = str(game.get("id") or ""), answer.get("added") is True
+    _audit("add_remote_game", game_id=game_id, added=added)
+    return {
+        "game_id": game_id,
+        "name": game.get("name"),
+        "process_name": game.get("process_name"),
+        "added": added,
+        "editable": _may_edit(_game_for_id(game_id)),
+        "next": ("" if added else "GameSight 里已经有这个游戏了，直接用。")
+        + f"接着 request_remote_control(game_id={game_id})，对方同意后截图看界面、probe_step 试单步，再 create_script 写脚本。",
     }
 
 
@@ -2370,7 +2461,11 @@ def pick_ui_object(
         frame = sess["frame"]
         if clean_action != "inspect" and (sess.get("selected") or {}).get("kind") == view_only.REMOTE_KIND:
             # 画面来源后来换回本机也不行：这些位置是别人屏幕上的
-            raise view_only.ViewOnlyError("这个编号是在远程画面上认出来的")
+            if clean_action == "click" or _remote_status(str(sess["selected"].get("id") or "?")) is None:
+                raise view_only.ViewOnlyError("这个编号是在远程画面上认出来的")
+            shape, frame = frame.shape, _current_frame()[1]  # 认编号时可能是整个屏幕，只裁现在这个窗口的
+            if frame.shape != shape:
+                raise RuntimeError("画面大小和认编号时不一样了，重新 detect_ui_objects。")
     elif int(x) >= 0 and int(y) >= 0:
         _status, frame = _current_frame()
         target_obj = select_object_at_point(frame, int(x), int(y))
@@ -2535,6 +2630,7 @@ def update_game_guide(game_id: str, content: str) -> dict[str, object]:
     if len(text) > _GUIDE_MAX_CHARS:
         raise ValueError(f"Guide content exceeds {_GUIDE_MAX_CHARS} characters")
     guide_path = _game_guide_path(game_id)
+    _require_edit(_game_for_id(game_id))
     guide_path.parent.mkdir(parents=True, exist_ok=True)
     tmp_path = guide_path.with_suffix(".md.tmp")
     tmp_path.write_text(text + ("\n" if text else ""), encoding="utf-8")
@@ -2715,6 +2811,8 @@ def list_runnables() -> dict[str, object]:
             "reference_resolution": getattr(item, "reference_resolution", "") or None,
             "window_size_lock": getattr(item, "window_size", "") or None,
             "ocr_lang": getattr(item, "ocr_lang", "") or "auto",
+            **({"remote_only": True} if remote_only(item) else {}),
+            "editable": _may_edit(item),
             **_screens_entry(item.id),
         }
         for item in profile_registry.games()
@@ -2728,6 +2826,7 @@ def list_runnables() -> dict[str, object]:
             "runs_on 是现在开始跑会动哪台电脑，下面列的只是有哪些脚本，不代表那台电脑上装了、开着这些游戏。"
             "要在用户自己的电脑上跑，先在那台上打开游戏，再 request_remote_control(game_id)，同意后 start_run。"
             "这台服务器上的游戏没开时用 launch_game(game_id) 启动。"
+            "games[] 里 remote_only 的只能在远程电脑上跑；editable 是能不能改它的脚本和素材。"
             "带 params 的可以在 start_run 时传值，只对那一次运行有效，不用改脚本或长期设置。"
         ),
         "games": games,
@@ -3617,7 +3716,7 @@ async def _mcp_update_script(
 
 @mcp.tool(
     name="create_script",
-    description="为某个游戏新建一个脚本（校验通过才创建，默认启用）。script_id 可不填自动生成。新建后可用 update_task 加进任务。",
+    description="为某个游戏新建一个脚本（校验通过才创建，默认启用）。script_id 可不填自动生成。新建后可用 create_task / update_task 排进任务。",
 )
 async def _mcp_create_script(
     game_id: str,
@@ -3628,6 +3727,14 @@ async def _mcp_create_script(
     params: list[dict[str, Any]] | None = None,
 ) -> dict[str, object]:
     return await anyio.to_thread.run_sync(lambda: create_script(game_id, name, steps, description, script_id, params))
+
+
+@mcp.tool(
+    name="create_task",
+    description="为某个游戏新建一个任务：按顺序跑它的几个脚本（script_ids 要已经存在）。拼成「每日」这类一整套时用，以后用 update_task 改。",
+)
+async def _mcp_create_task(game_id: str, name: str, script_ids: list[str], description: str = "") -> dict[str, object]:
+    return await anyio.to_thread.run_sync(lambda: create_task(game_id, name, script_ids, description))
 
 
 @mcp.tool(
@@ -3990,6 +4097,18 @@ async def _mcp_auto_bind_capture(
 )
 async def _mcp_list_remote_windows(source_id: str = "") -> dict[str, object]:
     return await anyio.to_thread.run_sync(lambda: list_remote_windows(source_id))
+
+
+@mcp.tool(
+    name="add_remote_game",
+    description="用户电脑上开着、GameSight 里还没有的游戏（list_remote_windows 里 game_id 是空的），把那个窗口登记成游戏，之后就能申请操作、给它写脚本。只在远程电脑上跑，不影响这台服务器；别拿来登记不是游戏的窗口。",
+)
+async def _mcp_add_remote_game(
+    window: Annotated[str, Field(description="list_remote_windows 里那个窗口的 id")],
+    name: Annotated[str, Field(description="游戏名，比如 鸣潮；不写就用窗口标题")] = "",
+    source_id: Annotated[str, Field(description="连着不止一台远程电脑时才写")] = "",
+) -> dict[str, object]:
+    return await anyio.to_thread.run_sync(lambda: add_remote_game(window, name, source_id))
 
 
 @mcp.tool(
