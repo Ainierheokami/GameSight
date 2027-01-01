@@ -2957,7 +2957,9 @@ def _why_not_restart() -> str:
         return "有脚本或任务在跑"
     if macro_runtime.status().state != "idle":
         return "正在录制或回放操作"
-    if capture_manager.remote_control.get("state") or device_desk.held_for_someone():
+    operating = capture_manager.remote_control.get("state")
+    # 同意过、但好几分钟没人动的不算在用，不然操作权一直挂着，就永远重启不了
+    if operating == "asking" or device_desk.held_for_someone() or (operating and device_desk.user()):
         return "有人在用远程电脑"
     if user_prompt_broker.pending_snapshots():
         return "有问题在等用户回答"

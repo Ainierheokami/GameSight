@@ -47,3 +47,13 @@ def test_it_never_interrupts(restarts, monkeypatch, busy) -> None:
     else:
         monkeypatch.setattr(system_ops, "SERVER_STARTED_AT", time.time())
     assert _as(None).post(PATH).status_code == 409 and not restarts
+
+
+def test_consent_left_over_from_earlier_does_not_block(monkeypatch) -> None:
+    """对方同意过操作，但早就没人在动了。"""
+    monkeypatch.setattr(web_app, "capture_manager", SimpleNamespace(remote_control={"state": "ready"}))
+    monkeypatch.setattr(web_app.device_desk, "held_for_someone", lambda: "")
+    monkeypatch.setattr(system_ops, "SERVER_STARTED_AT", time.time() - 3600)
+    for name, blocked in (("", False), ("张三", True)):
+        monkeypatch.setattr(web_app.device_desk, "user", lambda name=name: name)
+        assert ("远程电脑" in web_app._why_not_restart()) is blocked
