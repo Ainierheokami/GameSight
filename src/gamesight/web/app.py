@@ -9,6 +9,7 @@ import json
 import os
 from pathlib import Path
 import subprocess
+import time
 import sys
 from urllib.parse import quote
 
@@ -2940,6 +2941,36 @@ def restart_service(request: RestartServiceRequest | None = None) -> dict[str, o
     force = bool(request.force) if request else False
     if script_runner.get_status().is_running and not force:
         raise HTTPException(409, "当前有脚本或任务正在运行，请先停止或确认强制重启")
+    try:
+        return system_ops.schedule_service_restart()
+    except RuntimeError as error:
+        raise HTTPException(500, str(error)) from error
+
+
+_RESTART_GAP_SECONDS = 60.0  # 刚起来的不再重启，免得被反复叫停
+
+
+def _why_not_restart() -> str:
+    """现在重启会打断什么；空的就是能重启。"""
+    status = script_runner.get_status()
+    if status.is_running or script_runner.running_source() is not None:
+        return "有脚本或任务在跑"
+    if macro_runtime.status().state != "idle":
+        return "正在录制或回放操作"
+    if capture_manager.remote_control.get("state") or device_desk.held_for_someone():
+        return "有人在用远程电脑"
+    if user_prompt_broker.pending_snapshots():
+        return "有问题在等用户回答"
+    if time.time() - system_ops.SERVER_STARTED_AT < _RESTART_GAP_SECONDS:
+        return "刚启动不到一分钟"
+    return ""
+
+
+@app.post("/api/system/restart-when-idle", status_code=202)
+def restart_when_idle() -> dict[str, object]:
+    """给这台电脑上更新代码的程序用：只重启，不能强制，也不收参数。别的网页和容器在 access.py 就拦下了。"""
+    if why := _why_not_restart():
+        raise HTTPException(409, f"现在不能重启：{why}。")
     try:
         return system_ops.schedule_service_restart()
     except RuntimeError as error:

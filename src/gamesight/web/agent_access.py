@@ -57,8 +57,9 @@ _QUIET_POSTS = re.compile(r"/api/(agent/prompts|logs|stealth-bar)(/.*)?")  # 用
 _WEB_USES = re.compile(r"/api/(capture/(source|auto-bind|remote)|execution|macro|((scripts|tasks|steps)/.*run)|games/[^/]+/(launch|goto|terminate|stamina/run-now))")
 
 
-# 用口令换 cookie 的，谁都能来；口令不对什么也换不到
-_ENTRY = re.compile(r"GET /api/enter|(GET|POST) /api/web-session")
+# 用口令换 cookie 的，谁都能来；口令不对什么也换不到。
+# 空闲时重启也不用说明是谁：更新代码的程序要用，它不带参数，有人在用时接口自己会拒绝
+_ENTRY = re.compile(r"GET /api/enter|(GET|POST) /api/web-session|POST /api/system/restart-when-idle")
 # 必须说明是谁时，没说的只剩这些。Foxran 的程序自己来查结果时不带票据，所以留着只有文字状态的；
 # 提问要拿着编号才能查，编号猜不到
 _NOBODY = re.compile(r"GET /api/(health|system/info|execution/status|runs/[^/]+/outcome|agent/prompts/prompt-[\w-]+)")
