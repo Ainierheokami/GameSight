@@ -32,6 +32,7 @@ from gamesight import __version__, mcp_artifacts, mcp_follow
 from gamesight.core.assist import MAX_ACTIONS, AssistError
 from gamesight.core.managed import ManagedPrograms, NotManagedError, game_process_name, remote_only
 from gamesight.core.run_reports import RunOptions, brief_report, new_run_id, run_reports
+from gamesight.input import combo
 from gamesight.core.script_runner import (
     _process_is_running,
     check_step_programs,
@@ -39,6 +40,7 @@ from gamesight.core.script_runner import (
     _capture_error_snapshot,
     _parse_step_expression,
     _process_is_elevated,
+    _resolve_scancode,
     _resolve_template_path,
 )
 from gamesight.profiles import ScriptProfile
@@ -536,6 +538,7 @@ _KNOWN_STEP_KINDS = {
     "input_key_down",
     "input_key_up",
     "hold_key",
+    "combo",
     "find_template",
     "find_text",
     "find_any",
@@ -676,6 +679,12 @@ _STEP_REFERENCE: dict[str, object] = {
         "sleep": {"params": "seconds=1.0", "use": "等待"},
         "press_scan_codes": {"params": "scan_code=Esc（键名或扫描码）", "use": "按一下键"},
         "input_key_down / input_key_up": {"params": "scan_code=Alt", "use": "按住 / 松开键，配对使用"},
+        "combo": {
+            "params": "keys=\"左键*4@0.3 E 0.2 R 左键:1.5\"",
+            "use": "照着节奏连按一串键，战斗、连招都用它：空格隔开；E 按一下，E:0.5 按住 0.5 秒，左键*4@0.3 每 0.3 秒一下共四下，"
+            "0.4 是等 0.4 秒（要带小数点，单写 1、2、3 是切人的键）；左键、右键、中键是鼠标。远程时整段发给对方照时间做，"
+            "比一步一步的按键准得多：那样每一下都要等网络来回，普攻会变成重击。一次最多 180 秒",
+        },
         "hold_key": {"params": "scan_code=W, seconds=1.0", "use": "按住某键保持 seconds 秒后自动松开（中断或暂停时也会安全释放，适合跑图移动）"},
         "press_chord": {"params": "keys=\"ctrl+shift+a\"", "use": "组合键"},
         "type_text": {"params": "text=\"...\"", "use": "输入文字"},
@@ -893,6 +902,11 @@ def _validate_step_list(
             raw_code = params.get("scan_code", params.get("key", "")).strip()
             if not raw_code:
                 errors.append({"index": index, "step": step, "message": "hold_key requires scan_code"})
+        if kind == "combo" and "{" not in params.get("keys", ""):
+            try:
+                combo.parse(params.get("keys", ""), _resolve_scancode)
+            except ValueError as error:
+                errors.append({"index": index, "step": step, "message": str(error)})
         if kind == "launch_process":
             child_id = params.get("then_script", "").strip()
             if child_id and not any(item.id == child_id for item in profile_registry.scripts()):

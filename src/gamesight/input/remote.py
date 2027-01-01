@@ -12,6 +12,7 @@ import time
 from typing import Any
 
 from gamesight.core.logging_service import log_service
+from gamesight.input.combo import Beat
 from gamesight.input.quiet import InputCancelled, InputInterrupted, InputWaitTimeout
 
 _HOLD_SECONDS = 1.0
@@ -19,6 +20,9 @@ _HOLD_SECONDS = 1.0
 _HOLD_LIMIT_SECONDS = 120.0
 _MAX_PAUSE_SECONDS = 600.0
 _TURN_MS = 1000
+# 连招一次发这么长：再长，点停止或对方要用电脑时就停得慢
+_PLAY_SECONDS = 4.0
+_PLAY_STEPS = 150
 _TURN_PIXELS = 10000
 _PAUSED_TEXT = {"user": "对方正在用电脑", "button": "对方点了暂停", "secure": "对方的电脑停在管理员确认或锁屏"}
 
@@ -103,6 +107,33 @@ class RemoteInputController:
 
     def mouse_up(self, button: str) -> None:
         self._release(("button", button))
+
+    def play(self, beats: list[Beat], stopped: Callable[[], bool] = lambda: False) -> bool:
+        """一串按键连同间隔一起发过去，由对方那边照时间做。
+
+        一下一下发的话，每一下都要等网络来回，点一下会变成按住半秒。每一段里按下的都在同一段里松开。"""
+        part: list[dict[str, Any]] = []
+        length = 0.0
+        for kind, item, seconds in beats:
+            wait = {"do": "wait", "ms": round(seconds * 1000)}
+            if kind == "wait":
+                steps = [wait]
+            elif kind == "key":
+                scan = self._scan(int(item))
+                steps = [{"do": "press", "scan": scan}, wait, {"do": "release", "scan": scan}]
+            else:
+                steps = [{"do": "down", "button": item}, wait, {"do": "up", "button": item}]
+            if part and (length + seconds > _PLAY_SECONDS or len(part) + len(steps) > _PLAY_STEPS):
+                if stopped():
+                    return False
+                self._send(part)
+                part, length = [], 0.0
+            part, length = part + steps, length + seconds
+        if stopped():
+            return False
+        if part:
+            self._send(part)
+        return True
 
     def move_to(self, x: int, y: int) -> None:
         number, point = self._point(x, y)

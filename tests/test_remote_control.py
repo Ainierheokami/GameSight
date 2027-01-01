@@ -82,10 +82,39 @@ def test_click_and_keys_go_to_the_remote_window(runner, feed) -> None:  # noqa: 
     assert runner.run_single_step("press_scan_codes(scan_code=57416)", game=GAME)
     assert runner.run_single_step("press_scan_codes(scan_code=17)", game=GAME)
     assert _steps(feed) == [
-        {"do": "move", "x": 30, "y": 40, "ms": 0}, {"do": "down", "button": "left"}, {"do": "up", "button": "left"},
-        {"do": "press", "scan": 0xE048}, {"do": "release", "scan": 0xE048}, {"do": "press", "scan": 17}, {"do": "release", "scan": 17},
+        {"do": "move", "x": 30, "y": 40, "ms": 0}, {"do": "wait", "ms": 60}, {"do": "down", "button": "left"}, {"do": "wait", "ms": 80}, {"do": "up", "button": "left"},
+        {"do": "press", "scan": 0xE048}, {"do": "wait", "ms": 50}, {"do": "release", "scan": 0xE048},
+        {"do": "press", "scan": 17}, {"do": "wait", "ms": 50}, {"do": "release", "scan": 17},
     ]
+    assert len(feed.acts) == 4, "按下和松开一起发"
     assert feed.acts[0]["on"] == 1 and feed.acts[1]["on"] == 0
+
+
+def test_a_combo_goes_over_in_one_piece(runner, feed) -> None:  # noqa: F811
+    """2027-01-01：一下一下发，11 秒的连招打了 70 秒，普攻全成了重击。"""
+    assert runner.run_single_step('combo(keys="1 左键*2@0.3 0.4 右键:1.5")', game=GAME)
+    assert len(feed.acts) == 1
+    assert _steps(feed) == [
+        {"do": "press", "scan": 2}, {"do": "wait", "ms": 50}, {"do": "release", "scan": 2},
+        *[{"do": "down", "button": "left"}, {"do": "wait", "ms": 50}, {"do": "up", "button": "left"}, {"do": "wait", "ms": 250}] * 2,
+        {"do": "wait", "ms": 400}, {"do": "down", "button": "right"}, {"do": "wait", "ms": 1500}, {"do": "up", "button": "right"},
+    ]
+
+
+def test_a_long_combo_is_cut_between_keys(runner, feed) -> None:  # noqa: F811
+    assert runner.run_single_step('combo(keys="左键*40@0.3 9.5")', game=GAME)
+    for act in feed.acts:
+        steps = act["steps"]
+        assert sum(step.get("ms", 0) for step in steps) <= 4500
+        assert [step["do"] for step in steps].count("down") == [step["do"] for step in steps].count("up")
+    assert len(feed.acts) >= 4 and sum(step["do"] == "down" for step in _steps(feed)) == 40
+
+
+@pytest.mark.parametrize("keys", ["", "左键*", "没有这个键", "E:9", "E:0"])
+def test_a_bad_combo_says_so(runner, feed, keys) -> None:  # noqa: F811
+    with pytest.raises(ValueError):
+        runner.run_single_step(f'combo(keys="{keys}")', game=GAME)
+    assert feed.acts == []
 
 
 def test_scroll_and_turn(runner, feed) -> None:  # noqa: F811
@@ -144,7 +173,7 @@ def test_waits_while_the_person_uses_the_computer(runner, operating, feed) -> No
     assert feed.acts == [] and not done
     feed.paused = ""
     worker.join(5)
-    assert done == [True] and [step["do"] for step in _steps(feed)] == ["press", "release"]
+    assert done == [True] and [step["do"] for step in _steps(feed)] == ["press", "wait", "release"]
 
 
 def test_pause_during_a_press_is_not_blindly_repeated(operating, feed) -> None:  # noqa: F811

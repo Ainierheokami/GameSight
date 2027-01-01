@@ -20,6 +20,7 @@ from gamesight.core.recover_run import RecoverGame, RecoverMixin
 from gamesight.core.run_params import declared_params, fill_params, launch_phase, resolve_params, task_script_ids
 from gamesight.core.logging_service import log_service
 from gamesight.core.overlay import LogOverlay
+from gamesight.input import combo
 from gamesight.input.contracts import InputController
 from gamesight.core.managed import ManagedPrograms, NotManagedError, game_process_name, program_key, remote_only
 from gamesight.core.run_reports import RunOptions
@@ -81,6 +82,7 @@ _INPUT_STEP_KINDS = {
     "input_key_down",
     "input_key_up",
     "hold_key",
+    "combo",
     "find_template",
     "find_text",
     "find_any",
@@ -295,6 +297,7 @@ def _get_step_hint(step_expr: str) -> str:
         "input_scroll": "🔄 鼠标滚轮滚动",
         "drag": "✊ 按住拖动",
         "hold_key": "⏳ 长按按键移动",
+        "combo": "🥊 连招",
         "find_template": "🖼️ 图像素材匹配",
         "wait_ocr": "🔤 OCR 文字等待",
         "find_text": "🔤 找文字",
@@ -1628,6 +1631,39 @@ class ScriptRunner(RecoverMixin, ScreenNavMixin, RunSupportMixin):
                 left -= time.monotonic() - started if started is not None else 0.0
                 if left <= 0.05:
                     return True
+
+    def _play_combo(self, beats: list[combo.Beat], controller: Any, evt: Event, *, remote: bool) -> bool:
+        """照着时间按完一串键；远程的整段发给对方，由对方那边计时。"""
+
+        def go_on() -> bool:
+            return self._wait_if_paused(evt) and not evt.is_set()
+
+        def rest(seconds: float) -> bool:
+            until = time.monotonic() + seconds
+            while (left := until - time.monotonic()) > 0:
+                if not go_on():
+                    return False
+                time.sleep(min(0.05, left))
+            return True
+
+        with self.input_session("burst", "连招"):
+            if remote:
+                return controller.play(beats, lambda: not go_on())
+            for kind, item, seconds in beats:
+                if not go_on():
+                    return False
+                if kind == "wait":
+                    if not rest(seconds):
+                        return False
+                    continue
+                down, up = (self._track_key_down, self._track_key_up) if kind == "key" else (self._track_mouse_down, self._track_mouse_up)
+                down(item, controller)
+                try:
+                    if not rest(seconds):
+                        return False
+                finally:
+                    up(item, controller)
+        return True
 
     def _track_key_down(self, scan_code: int, controller: InputController) -> None:
         with self._lock:
@@ -3383,6 +3419,8 @@ class ScriptRunner(RecoverMixin, ScreenNavMixin, RunSupportMixin):
             if sc > 0 and controller:
                 log_service.info("SCRIPT", f"敲击按键: {raw_code} (扫描码: {sc})")
                 with self.input_session("tap", "按键"):
+                    if watching:  # 按下、松开一起发，不然要等网络来回，点一下会变成按住
+                        return controller.play([("key", sc, 0.05)])
                     controller.key_down(sc)
                     time.sleep(0.03)
                     controller.key_up(sc)
@@ -3418,6 +3456,8 @@ class ScriptRunner(RecoverMixin, ScreenNavMixin, RunSupportMixin):
                     if session.waited > _STALE_SCREEN_SECONDS:
                         sx, sy = self._resolve_screen_point(x, y, game)  # 窗口可能挪过
                     controller.move_to(sx, sy)
+                    if watching:
+                        return controller.play([("wait", 0, 0.06), ("button", btn, 0.08)])
                     time.sleep(0.06)
                     controller.mouse_down(btn)
                     time.sleep(0.08)
@@ -3472,6 +3512,11 @@ class ScriptRunner(RecoverMixin, ScreenNavMixin, RunSupportMixin):
                 finally:
                     self._track_key_up(sc, controller)
             return True
+
+        elif kind == "combo":
+            beats = combo.parse(params.get("keys", ""), _resolve_scancode)
+            log_service.info("SCRIPT", f"连招（{combo.seconds(beats):.1f} 秒）: {params.get('keys', '')}")
+            return self._play_combo(beats, controller, evt, remote=watching) if controller else True
 
         elif kind == "input_mouse_down":
             btn = params.get("button", "left")

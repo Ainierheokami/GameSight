@@ -53,6 +53,7 @@ _OPERATE_KINDS = frozenset(
         "input_key_down",
         "input_key_up",
         "hold_key",
+        "combo",
         "drag",
         "retry_until",
         "walk_to_glow",

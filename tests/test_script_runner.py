@@ -347,6 +347,15 @@ def test_input_move_rel_and_hold_key_primitives() -> None:
     assert down_idx < up_idx
 
 
+def test_combo_presses_in_order_on_this_computer() -> None:
+    controller = FakeController()
+    runner = ScriptRunner()
+    runner._controller = controller
+    assert runner.execute_step('combo(keys="W:0.02 左键*2@0.05 E")') is True
+    pressed = [call for call in controller.calls if call[0] in ("key_down", "key_up", "mouse_down", "mouse_up")]
+    assert pressed == [("key_down", 17), ("key_up", 17), *[("mouse_down", "left"), ("mouse_up", "left")] * 2, ("key_down", 18), ("key_up", 18)]
+
+
 def test_snap_back_restores_work_focus_and_f12_triggers_escape(monkeypatch) -> None:
     from gamesight import windowing
     from gamesight.core.execution_hotkeys import ExecutionHotkeyManager
