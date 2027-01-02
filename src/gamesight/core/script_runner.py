@@ -31,6 +31,7 @@ from gamesight.input.quiet import InputCancelled, InputInterrupted, InputSession
 from gamesight.input.sendinput import OWN_INPUT_TAG, SendInputController
 from gamesight.profiles import ScriptProfile, TaskProfile
 from gamesight.window_match import window_matches
+from gamesight.windowing import window_hung
 
 # Windows Scan Code map for common keys
 _KEY_NAME_TO_SCANCODE: dict[str, int] = {
@@ -766,16 +767,6 @@ def _process_is_running(process_name: str) -> bool:
     )
 
 
-def _is_window_hung(hwnd: int | None) -> bool:
-    """窗口所属线程已经好几秒没处理消息（Windows 的「未响应」）。"""
-    if sys.platform != "win32" or not hwnd:
-        return False
-    try:
-        return bool(ctypes.windll.user32.IsHungAppWindow(int(hwnd)))
-    except Exception:
-        return False
-
-
 def _wait_until_activated(hwnd: int, timeout: float = 1.5) -> None:
     """切前台是异步的：等目标窗口真正激活并处理完消息，否则紧接着的第一下按键会丢。"""
     user32 = ctypes.windll.user32
@@ -783,8 +774,8 @@ def _wait_until_activated(hwnd: int, timeout: float = 1.5) -> None:
     while user32.GetForegroundWindow() != hwnd and time.monotonic() < deadline:
         time.sleep(0.02)
     result = ctypes.c_size_t()
-    # WM_NULL + SMTO_ABORTIFHUNG：等它处理完激活消息，卡住就不等
-    user32.SendMessageTimeoutW(hwnd, 0, 0, 0, 0x0002, 1000, ctypes.byref(result))
+    # WM_NULL：等它处理完激活消息，卡住最多等 1 秒
+    user32.SendMessageTimeoutW(hwnd, 0, 0, 0, 0, 1000, ctypes.byref(result))
     time.sleep(_ACTIVATION_SETTLE_SECONDS)
 
 
@@ -802,7 +793,7 @@ def _bring_to_foreground(hwnd: int) -> bool:
         if user32.GetForegroundWindow() == hwnd:
             return True
         # 对未响应的窗口发同步窗口消息会把自己也卡住，直到它恢复或被关掉
-        if _is_window_hung(hwnd):
+        if window_hung(hwnd):
             log_service.warn("SCRIPT", f"窗口 [{hwnd}] 暂时没有响应，先不切到前台。")
             return False
 
@@ -824,7 +815,7 @@ def _bring_to_foreground(hwnd: int) -> bool:
         if (
             foreground_thread_id
             and foreground_thread_id != current_thread_id
-            and not _is_window_hung(foreground_hwnd)
+            and not user32.IsHungAppWindow(int(foreground_hwnd))  # 共用输入队列有风险，只看系统的标记
         ):
             attached_foreground = bool(user32.AttachThreadInput(foreground_thread_id, current_thread_id, True))
 
@@ -1312,7 +1303,7 @@ class ScriptRunner(RecoverMixin, ScreenNavMixin, RunSupportMixin):
         self._require_operable("移动本机窗口")
         if not hwnd or sys.platform != "win32":
             return None
-        if _is_window_hung(hwnd):
+        if window_hung(hwnd):
             log_service.warn("CAPTURE", f"窗口 [{hwnd}] 暂时没有响应，先不移动它。")
             return None
         from gamesight.vdd import parsec_vdd_manager
@@ -1734,7 +1725,7 @@ class ScriptRunner(RecoverMixin, ScreenNavMixin, RunSupportMixin):
     def _raise_if_window_stuck(self, hwnd: int | None) -> None:
         """画面来源窗口连续未响应太久就报错，不对着一张定住的画面空等到超时。"""
         now = time.monotonic()
-        if not _is_window_hung(hwnd):
+        if not window_hung(hwnd):
             self._hung_window = None
             return
         hung = self._hung_window
@@ -1891,7 +1882,7 @@ class ScriptRunner(RecoverMixin, ScreenNavMixin, RunSupportMixin):
         """游戏档案设了「锁定窗口大小」时，把窗口客户区调回那个尺寸。"""
         from gamesight.windowing import hold_game_window
 
-        if self.watching_remote() or _is_window_hung(hwnd):
+        if self.watching_remote() or window_hung(hwnd):
             return
         result = hold_game_window(game, hwnd)
         if not result or (not result.get("changed") and result.get("ok")):

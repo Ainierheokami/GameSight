@@ -596,6 +596,9 @@ class _FocusUser32:
     def IsHungAppWindow(self, hwnd) -> bool:
         return hwnd in self.hung
 
+    def SendMessageTimeoutW(self, hwnd, *_args) -> int:
+        return int(hwnd not in self.hung)
+
     def IsIconic(self, _hwnd) -> bool:
         return False
 
@@ -641,7 +644,7 @@ def test_matching_fails_once_the_window_stays_hung(monkeypatch) -> None:
     clock = [100.0]
     hung = [True]
     runner = ScriptRunner()
-    monkeypatch.setattr(script_runner, "_is_window_hung", lambda _hwnd: hung[0])
+    monkeypatch.setattr(script_runner, "window_hung", lambda _hwnd: hung[0])
     monkeypatch.setattr(script_runner.time, "monotonic", lambda: clock[0])
 
     def look_after(seconds: float) -> None:

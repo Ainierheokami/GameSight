@@ -11,7 +11,7 @@ import sys
 from typing import Protocol
 
 from gamesight.core.logging_service import log_service
-from gamesight.windowing import MonitorInfo
+from gamesight.windowing import MonitorInfo, window_hung
 
 Rect = tuple[int, int, int, int]  # x, y, 宽, 高
 # 任务栏、桌面、系统弹层：每块屏都有一份，或本来就挪不动
@@ -178,7 +178,7 @@ class WindowsDesktop:
 
     def move(self, hwnd: int, rect: Rect) -> bool:
         user32 = ctypes.windll.user32
-        if user32.IsHungAppWindow(wintypes.HWND(hwnd)):
+        if window_hung(hwnd):
             return False
         # NOZORDER | NOACTIVATE | ASYNCWINDOWPOS；最大化的窗口这样挪过去还是最大化
         return bool(user32.SetWindowPos(wintypes.HWND(hwnd), None, *rect, 0x0004 | 0x0010 | 0x4000))

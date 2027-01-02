@@ -105,6 +105,23 @@ def list_monitors() -> list[MonitorInfo]:
     return monitors
 
 
+def window_hung(hwnd: int | None, user32: object = None) -> bool:
+    """窗口真的卡住了：系统标成「未响应」，而且发消息过去也不回。
+
+    只看系统的标记会误报：有的游戏在后台时不常取输入消息，几秒就被标上，其实消息随到随回。
+    """
+    if not hwnd or (user32 is None and sys.platform != "win32"):
+        return False
+    try:
+        user32 = user32 or ctypes.windll.user32
+        if not user32.IsHungAppWindow(int(hwnd)):
+            return False
+        result = ctypes.c_size_t()
+        return not user32.SendMessageTimeoutW(int(hwnd), 0, 0, 0, 0, 500, ctypes.byref(result))  # WM_NULL
+    except Exception:
+        return False
+
+
 def release_cursor_clip() -> bool:
     """立即解除游戏施加的 ClipCursor 锁鼠区域，允许光标离开目标窗口。"""
     if sys.platform != "win32":

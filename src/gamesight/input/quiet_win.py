@@ -13,6 +13,7 @@ from typing import Any
 from gamesight.core.logging_service import log_service
 from gamesight.input.quiet import HookEvent
 from gamesight.input.sendinput import OWN_INPUT_TAG, _Input, _InputUnion, _MouseInput
+from gamesight.windowing import window_hung
 
 _WH_KEYBOARD_LL, _WH_MOUSE_LL = 13, 14
 _WM_MOUSEMOVE, _WM_QUIT = 0x0200, 0x0012
@@ -180,7 +181,7 @@ class WindowsQuietDesktop:
         return bool(hwnd) and bool(self._user32.IsWindow(hwnd))
 
     def is_hung(self, hwnd: int) -> bool:
-        return bool(self._user32.IsHungAppWindow(hwnd))
+        return window_hung(hwnd, self._user32)
 
     def screen_area(self, hwnd: int) -> tuple[int, int, int, int] | None:
         info = _MonitorInfo(cbSize=ctypes.sizeof(_MonitorInfo))
@@ -223,6 +224,7 @@ class WindowsQuietDesktop:
             if attempt == 0:
                 user32.BringWindowToTop(hwnd)
         front = self.foreground()
+        # 共用输入队列对不常取消息的窗口也有风险，这里只看系统的标记
         if may_attach and front and not user32.IsHungAppWindow(front):
             theirs = user32.GetWindowThreadProcessId(front, None)
             mine = self._kernel32.GetCurrentThreadId()
@@ -249,7 +251,7 @@ class WindowsQuietDesktop:
     def drain(self, hwnd: int) -> None:
         """等目标窗口处理完激活消息，否则紧接着的第一下按键会丢；卡住就不等。"""
         result = ctypes.c_size_t()
-        self._user32.SendMessageTimeoutW(hwnd, 0, 0, 0, 0x0002, 1000, ctypes.byref(result))
+        self._user32.SendMessageTimeoutW(hwnd, 0, 0, 0, 0, 1000, ctypes.byref(result))
 
     # ---- 鼠标 ----
 

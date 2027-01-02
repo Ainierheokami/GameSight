@@ -25,7 +25,7 @@ from gamesight.core.logging_service import log_service
 from gamesight.storage import app_paths
 from gamesight.stray_windows import StrayWindows
 from gamesight.vdd_device import DeviceReset
-from gamesight.windowing import MonitorInfo, list_monitors, parse_size, release_cursor_clip
+from gamesight.windowing import MonitorInfo, list_monitors, parse_size, release_cursor_clip, window_hung
 
 # 官方签名的 Parsec Virtual Display Driver 0.45 独立安装程序
 PARSEC_VDD_DRIVER_URL = "https://builds.parsec.app/vdd/parsec-vdd-0.45.0.0.exe"
@@ -134,14 +134,14 @@ def _window_rect(hwnd: int) -> tuple[int, int, int, int] | None:
 def _place_window(hwnd: int, x: int, y: int, width: int, height: int) -> bool:
     """不抢焦点地放好窗口；窗口未响应时先不动（同步调用会一起卡住）。"""
     user32 = ctypes.windll.user32
-    if user32.IsHungAppWindow(int(hwnd)):
+    if window_hung(hwnd):
         return False
     return bool(user32.SetWindowPos(int(hwnd), 0, x, y, width, height, 0x0004 | 0x0010))  # NOZORDER | NOACTIVATE
 
 
 def _is_hung_foreground(hwnd: int) -> bool:
     user32 = ctypes.windll.user32
-    return int(user32.GetForegroundWindow() or 0) == int(hwnd) and bool(user32.IsHungAppWindow(int(hwnd)))
+    return int(user32.GetForegroundWindow() or 0) == int(hwnd) and window_hung(hwnd)
 
 
 def _monitor_at(monitors: list[MonitorInfo], rect: tuple[int, int, int, int]) -> MonitorInfo | None:
