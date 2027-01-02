@@ -309,6 +309,7 @@ type CombatProfile = {
     until_indicator_id: string;
     target_indicator_id: string;
     absent_confirmations: number;
+    absent_seconds?: number;
     min_loops: number;
     max_loops: number;
     max_duration_seconds: number;
@@ -5437,6 +5438,22 @@ export default function App() {
                                 <option key={ind.id} value={ind.id}>{ind.label || ind.id}</option>
                               ))}
                             </select>
+                          </label>
+                          <label title="放大招的过场会把界面文字藏起来几秒，要连续消失这么久才算打完">
+                            目标消失多久算打完(秒)
+                            <input
+                              type="number"
+                              min={0}
+                              max={30}
+                              step={0.5}
+                              value={combatProfile.completion.absent_seconds ?? 0}
+                              onChange={(e) =>
+                                setCombatProfile({
+                                  ...combatProfile,
+                                  completion: { ...combatProfile.completion, absent_seconds: Number(e.target.value) || 0 },
+                                })
+                              }
+                            />
                           </label>
                           <label>
                             最少循环轮数

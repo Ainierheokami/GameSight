@@ -143,6 +143,7 @@ class CombatCompletionSpec:
     until_indicator_id: str = ""
     target_indicator_id: str = ""
     absent_confirmations: int = 2
+    absent_seconds: float = 0.0  # 还要连续消失这么久才算打完：放大招的过场会把界面文字藏起来几秒
     min_loops: int = 1
     max_loops: int = 12
     max_duration_seconds: float = 90.0
@@ -154,6 +155,7 @@ class CombatCompletionSpec:
             until_indicator_id=str(raw.get("until_indicator_id", "")).strip(),
             target_indicator_id=str(raw.get("target_indicator_id", "")).strip(),
             absent_confirmations=max(1, int(raw.get("absent_confirmations", 2))),
+            absent_seconds=max(0.0, min(30.0, float(raw.get("absent_seconds") or 0.0))),
             min_loops=max(0, int(raw.get("min_loops", 1))),
             max_loops=max(1, int(raw.get("max_loops", 12))),
             max_duration_seconds=max(5.0, float(raw.get("max_duration_seconds", 90.0))),

@@ -673,7 +673,7 @@ class WutheringCombatAdapter(CombatAdapter):
                     steps=['cast_slot(3, "skill")', 'cast_slot(3, "ultimate")', "switch_slot(1)"],
                 )
             ],
-            completion=CombatCompletionSpec(target_indicator_id="target_alive", max_loops=20, max_duration_seconds=180.0),
+            completion=CombatCompletionSpec(target_indicator_id="target_alive", absent_confirmations=3, absent_seconds=8.0, max_loops=20, max_duration_seconds=180.0),
         )
 
 

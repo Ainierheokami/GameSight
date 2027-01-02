@@ -129,6 +129,7 @@ class CombatEngine:
         self.control_check = control_check or (lambda: None)
         self.ocr_lang = ocr_lang
         self.ocr_provider = ocr_provider
+        self._absent_since: float | None = None
 
     def _safe_sleep(self, seconds: float) -> None:
         deadline = self.clock() + max(0.0, float(seconds))
@@ -187,10 +188,13 @@ class CombatEngine:
             r_target = readings.get(comp.target_indicator_id)
             if r_target is not None:
                 if r_target.active:
-                    absent_streak = 0
+                    absent_streak, self._absent_since = 0, None
                 else:
+                    now = self.clock()
+                    if absent_streak == 0 or self._absent_since is None:
+                        self._absent_since = now
                     absent_streak += 1
-                    if absent_streak >= comp.absent_confirmations:
+                    if absent_streak >= comp.absent_confirmations and now - self._absent_since >= comp.absent_seconds:
                         return True, f"目标消失连续确认 {absent_streak} 次 ({comp.target_indicator_id})", absent_streak
         return False, "", absent_streak
 

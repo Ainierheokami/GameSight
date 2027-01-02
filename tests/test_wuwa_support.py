@@ -88,6 +88,27 @@ def test_fight_heals_when_red_and_stops_when_cleared(paths) -> None:
     assert result.trigger_counts == {"heal_low_hp": 1} and "目标消失" in result.stop_reason and result.loops_completed < 5
 
 
+def test_a_cutscene_hiding_the_text_is_not_the_end(paths) -> None:
+    """放大招的过场把文字藏起来几秒，不能当成打完了；真清完了才停。"""
+    registry = CombatProfileRegistry(paths=paths)
+    registry.ensure_default("game_07", "鸣潮")
+    profile = registry.get("game_07", "wuwa_default")
+    now, done = [0.0], []
+
+    def act(step: str) -> bool:
+        done.append(step)
+        now[0] += 1.5
+        return True
+
+    seen = lambda _roi, _pattern, _lang: (now[0] < 40 and not 15 <= now[0] < 21, "")
+    engine = CombatEngine(paths=paths, frame_provider=lambda: np.zeros((1080, 1920, 3), np.uint8), step_executor=act, ocr_provider=seen, clock=lambda: now[0])
+    result = engine.run(profile)
+    assert "目标消失" in result.stop_reason and 47 <= result.duration_seconds < 53
+    profile.completion.absent_seconds = 0.0
+    now[0] = 0.0
+    assert engine.run(profile).duration_seconds < 22, "不设时长就会被过场骗到"
+
+
 def test_text_indicators_really_ask_the_reader(tmp_path, monkeypatch) -> None:
     """认字的战斗指标走真的读字接口，不是只在测试里换掉才能跑。"""
     from gamesight.combat.perception import CombatPerception
