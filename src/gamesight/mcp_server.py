@@ -667,7 +667,7 @@ _STEP_REFERENCE: dict[str, object] = {
         },
         "run_script": {"params": "script_id=<脚本id>", "use": "执行另一个脚本（子流程复用）"},
         "run_combat": {
-            "params": "profile=<战斗档案id>, adapter=generic|endfield|starrail, timeout_seconds=90, tempo=1.0",
+            "params": "profile=<战斗档案id>, adapter=generic|endfield|starrail|wuwa, timeout_seconds=90, tempo=1.0",
             "use": "按已配置的配队、起手/循环轴及微区 HUD 反应式插轴规则执行一场战斗",
         },
         "auto_chess": {
@@ -1686,8 +1686,7 @@ def list_combat_profiles(game_id: str) -> dict[str, object]:
     from gamesight.combat import CombatProfileRegistry, list_combat_adapters
 
     reg = CombatProfileRegistry(paths=profile_registry.paths)
-    if game.id in {"game_02", "endfield"}:
-        reg.ensure_endfield_default(game.id)
+    reg.ensure_default(game.id, game.name)
     return {
         "game_id": game.id,
         "adapters": list_combat_adapters(),

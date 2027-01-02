@@ -578,11 +578,117 @@ class StarRailCombatAdapter(CombatAdapter):
         ]
 
 
+class WutheringCombatAdapter(CombatAdapter):
+    """《鸣潮》：三人队，按 1/2/3 切人，场上那位放 E 技能、R 大招、Q 声骸。"""
+
+    info = AdapterInfo(
+        id="wuwa",
+        name="鸣潮切人连招适配器",
+        description="先切到要出手的人，再放 E 技能 / R 大招 / Q 声骸；整段按键一次发出，远程时由对方电脑计时。精细的轴直接写 combo(keys=\"...\")。",
+        game_hints=("鸣潮", "wuthering"),
+    )
+    _SWITCH_SECONDS = 0.6
+    _AFTER_SECONDS = {"skill": 1.0, "ultimate": 2.5, "combo": 0.8}
+
+    def default_squad(self) -> list[CombatSquadSlot]:
+        roles = ("main_dps", "sub_dps", "support")
+        return [
+            CombatSquadSlot(
+                slot=index, role=role, skill_key="E", ultimate_key="R", combo_key="Q", prefer_hold_ultimate=False,
+                skill_name="共鸣技能", ultimate_name="共鸣解放", combo_name="声骸技能",
+            )
+            for index, role in enumerate(roles, 1)
+        ]
+
+    def default_indicators(self) -> list[HudIndicatorSpec]:
+        return [
+            HudIndicatorSpec(
+                id="target_alive",
+                label="无音区还没清完",
+                kind="ocr_text",
+                region="0.0 0.15 0.35 0.35",
+                pattern="清理无音区",
+                check_interval_seconds=1.0,
+            ),
+            HudIndicatorSpec(
+                id="low_hp",
+                label="场上角色血条变红",
+                kind="hsv_ratio",
+                region="0.419 0.954 0.012 0.008",
+                color_preset="red",
+                threshold=0.4,
+            ),
+        ]
+
+    def resolve_step(self, expr: str, profile: CombatProfile, *, tempo: float = 1.0) -> list[str]:
+        parsed = _parse_call(expr)
+        if parsed is None:
+            return [expr]
+        name, pos, kw = parsed
+        if name == "switch_slot":
+            return self._keys(str(int(kw.get("slot") or (pos[0] if pos else "1"))), self._SWITCH_SECONDS, tempo)
+        if name == "combo_link":
+            return self._keys(kw.get("key") or (pos[0] if pos else "Q"), self._AFTER_SECONDS["combo"], tempo)
+        return super().resolve_step(expr, profile, tempo=tempo)
+
+    def _keys(self, key: str, after: float, tempo: float, before: str = "") -> list[str]:
+        return [f'combo(keys="{before}{key} {after * tempo:.2f}")']
+
+    def _translate_slot_action(self, target: CombatSquadSlot, action_type: str, *, tempo: float) -> list[str]:
+        action = action_type if action_type in self._AFTER_SECONDS else "skill"
+        key = {"skill": target.skill_key or "E", "ultimate": target.ultimate_key or "R", "combo": target.combo_key or "Q"}[action]
+        if action == "ultimate" and target.prefer_hold_ultimate:
+            key = f"{key}:0.6"
+        return self._keys(key, self._AFTER_SECONDS[action], tempo, before=f"{target.slot} {self._SWITCH_SECONDS * tempo:.2f} ")
+
+    def _translate_basic_attack(self, seconds: float) -> list[str]:
+        return [f'combo(keys="左键*{min(100, max(1, round(seconds / 0.3)))}@0.3")']
+
+    def build_default_profile(self, game_id: str) -> CombatProfile:
+        return CombatProfile(
+            id="wuwa_default",
+            game_id=game_id,
+            name="鸣潮-三人队通用轴",
+            description="主力站场，副手和辅助轮流上场放技能；血条变红就切 3 号位补血，无音区清完自动停手。",
+            adapter=self.info.id,
+            squad=self.default_squad(),
+            opener_steps=['cast_slot(3, "skill")', 'cast_slot(3, "combo")'],
+            loop_steps=[
+                'cast_slot(2, "skill")',
+                'cast_slot(2, "ultimate")',
+                'cast_slot(1, "skill")',
+                "basic_attack(2.4)",
+                'cast_slot(1, "ultimate")',
+                "basic_attack(2.4)",
+                'cast_slot(3, "skill")',
+            ],
+            indicators=self.default_indicators(),
+            triggers=[
+                CombatTriggerRule(
+                    id="heal_low_hp",
+                    name="血条变红就补血",
+                    indicator_id="low_hp",
+                    priority=200,
+                    cooldown_seconds=12.0,
+                    steps=['cast_slot(3, "skill")', 'cast_slot(3, "ultimate")', "switch_slot(1)"],
+                )
+            ],
+            completion=CombatCompletionSpec(target_indicator_id="target_alive", max_loops=20, max_duration_seconds=180.0),
+        )
+
+
 _ADAPTERS: dict[str, CombatAdapter] = {
     "generic": CombatAdapter(),
     "endfield": EndfieldCombatAdapter(),
     "starrail": StarRailCombatAdapter(),
+    "wuwa": WutheringCombatAdapter(),
 }
+
+
+def adapter_for_game(game_id: str, name: str = "") -> CombatAdapter:
+    """按编号或名字认游戏；认不出用通用的。"""
+    known = f"{game_id} {name}".lower()
+    return next((item for item in _ADAPTERS.values() if any(hint in known for hint in item.info.game_hints)), _ADAPTERS["generic"])
 
 
 def list_combat_adapters() -> list[dict[str, Any]]:

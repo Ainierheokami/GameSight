@@ -182,6 +182,7 @@ class CaptureManager:
                 bounds={"x": 0, "y": 0, "width": width, "height": height},
                 status=capture.status,
                 live=capture.live,
+                received_fps=capture.received_fps,
                 stopped=capture.closed,
                 view=capture.view,
                 control=capture.control,

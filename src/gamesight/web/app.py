@@ -41,7 +41,7 @@ from gamesight.core.capture import capture_screen
 from gamesight.core.contracts import Rect
 from gamesight.core.logging_service import log_service
 from gamesight.core.overlay import LogOverlay
-from gamesight.core.managed import ManagedPrograms, NotManagedError, game_process_name, program_key
+from gamesight.core.managed import ManagedPrograms, NotManagedError, game_process_name, program_key, remote_only
 from gamesight.core.assist import MAX_TIMEOUT_SECONDS, MIN_TIMEOUT_SECONDS, AssistError
 from gamesight.core.run_reports import INTERRUPTED_REASON, RunOptions, new_run_id, run_reports
 from gamesight.core.script_runner import ScriptRunner, _process_is_elevated, _process_is_running
@@ -66,6 +66,7 @@ from gamesight.stamina import (
     StaminaManager,
     StaminaScheduler,
     StaminaTargetOption,
+    read_overflow_from_frame,
     read_stamina_details_from_frame,
     read_stamina_from_frame,
 )
@@ -366,14 +367,19 @@ def _trigger_stamina_execution(
     profile_registry.ensure_defaults()
     game = next((g for g in profile_registry.games() if g.id == cfg.game_id), None)
     target = cfg.current_target(target_id)
-    if view_only.active():
+    remote = remote_only(game)
+    if remote and script_runner.remote_input() is None:
+        problem = f"「{game.name}」在远程电脑上，先在预览页连上并取得操作权限，再清体力。"
+        log_service.warn("SYSTEM", problem)
+        return False, problem
+    if view_only.active() and not remote:
         problem = str(view_only.ViewOnlyError("清体力"))
         log_service.warn("SYSTEM", problem)
         return False, problem
     if problem := script_runner.quiet_problem(options.quiet if options else None, wake=True):
         log_service.warn("SYSTEM", problem)
         return False, problem
-    if cfg.use_virtual_display:
+    if cfg.use_virtual_display and not remote:
         try:
             script_runner.set_virtual_display(True)
         except Exception as error:
@@ -419,7 +425,7 @@ def _trigger_stamina_execution(
 
 stamina_scheduler = StaminaScheduler(
     manager=stamina_manager,
-    game_ids_provider=lambda: [g.id for g in profile_registry.games()],
+    game_ids_provider=lambda: [g.id for g in profile_registry.games() if not g.remote_only],  # 远程的不到点自己动别人的电脑
     is_busy_provider=lambda: bool(script_runner.get_status().is_running),
     trigger_callback=lambda cfg: _trigger_stamina_execution(cfg, options=RunOptions(trigger="schedule")),
 )
@@ -1099,8 +1105,7 @@ def list_game_combat_profiles(game_id: str) -> dict[str, object]:
 
     game = _game_profile(game_id)
     reg = CombatProfileRegistry(paths=profile_registry.paths)
-    if game.id in {"game_02", "endfield"}:
-        reg.ensure_endfield_default(game.id)
+    reg.ensure_default(game.id, game.name)
     return {"game_id": game.id, "profiles": [p.json() for p in reg.list_profiles(game.id)]}
 
 
@@ -2229,6 +2234,10 @@ class StaminaConfigUpdateRequest(BaseModel):
     selected_target_id: str | None = None
     reserve_stamina: int | None = None
     ocr_region: str | None = None
+    overflow_name: str | None = None
+    overflow_max: int | None = Field(default=None, ge=0)
+    overflow_minutes_per_point: float | None = Field(default=None, gt=0)
+    overflow_ocr_region: str | None = None
     schedule_enabled: bool | None = None
     schedule_mode: str | None = None
     trigger_stamina: int | None = None
@@ -2312,12 +2321,14 @@ def calibrate_game_stamina(game_id: str, request: StaminaCalibrateRequest) -> di
             "stamina": stamina_manager.telemetry(game_id),
         }
 
-    if view_only.active():
+    game = next((g for g in profile_registry.games() if g.id == game_id), None)
+    if view_only.active() != remote_only(game):
+        if remote_only(game):
+            raise HTTPException(409, f"「{game.name}」在远程电脑上，先连上它的画面再读。")
         raise HTTPException(409, "现在看的是远程画面，读到的体力不是这台电脑上的游戏的，没有校准。")
     frame, _ = capture_manager.latest_frame_with_source()
     if frame is None:
         raise HTTPException(409, "当前没有活跃捕获画面，无法执行 OCR 校准，请先手动输入或开启游戏捕获。")
-    game = next((g for g in profile_registry.games() if g.id == game_id), None)
     details = read_stamina_details_from_frame(
         frame,
         region=cfg.ocr_region,
@@ -2333,6 +2344,7 @@ def calibrate_game_stamina(game_id: str, request: StaminaCalibrateRequest) -> di
         cur,
         max_stamina=cap,
         next_point_in_seconds=next_sec,
+        overflow=read_overflow_from_frame(frame, cfg, lang=str(getattr(game, "ocr_lang", "") or "")),
     )
     return {
         "ok": True,
@@ -2349,9 +2361,11 @@ def calibrate_game_stamina(game_id: str, request: StaminaCalibrateRequest) -> di
     }
 
 
-@app.post("/api/games/{game_id}/stamina/run-now", dependencies=LOCAL_ONLY)
+@app.post("/api/games/{game_id}/stamina/run-now")
 def run_game_stamina_now(game_id: str, request: StaminaRunNowRequest | None = None) -> dict[str, object]:
     req = request or StaminaRunNowRequest()
+    if not remote_only(next((g for g in profile_registry.games() if g.id == game_id), None)):
+        _require_local()
     current = script_runner.get_status()
     if current.is_running:
         raise HTTPException(

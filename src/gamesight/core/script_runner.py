@@ -2663,6 +2663,7 @@ class ScriptRunner(RecoverMixin, ScreenNavMixin, RunSupportMixin):
             StaminaManager,
             build_stamina_clear_plan,
             parse_recovery_countdown_from_lines,
+            read_overflow_from_frame,
             read_stamina_details_from_frame,
             read_stamina_from_frame,
         )
@@ -2683,8 +2684,9 @@ class ScriptRunner(RecoverMixin, ScreenNavMixin, RunSupportMixin):
         raw_reserve = params.get("reserve", "").strip()
 
         paths = getattr(self._profile_registry, "paths", None)
-        # 对方的体力不写进本机这份配置，也不拿本机推算的数去排他的计划
-        remote = self.watching_remote()
+        # 对方的体力不写进本机这份配置，也不拿本机推算的数去排他的计划；
+        # 只在远程电脑上玩的游戏没有本机那一份，读到的就是它自己的
+        remote = self.watching_remote() and not remote_only(game)
         manager = StaminaManager(paths=paths, read_only=remote)
         auto_calibrate = auto_calibrate or remote
         cfg = manager.get(game_id)
@@ -2846,6 +2848,7 @@ class ScriptRunner(RecoverMixin, ScreenNavMixin, RunSupportMixin):
                         observed_cur,
                         max_stamina=observed_cap,
                         next_point_in_seconds=observed_next_sec,
+                        overflow=read_overflow_from_frame(frame, cfg, lang=str(getattr(game, "ocr_lang", "") or "")),
                     )
                     err_info = (
                         f"（离线预测偏差 {synced_cfg.last_prediction_error:+d}）"
@@ -2854,7 +2857,8 @@ class ScriptRunner(RecoverMixin, ScreenNavMixin, RunSupportMixin):
                     )
                     phase_info = " [相位锁定]" if synced_cfg.phase_locked else ""
                     self._report_stamina(reading=observed_cur, limit=observed_cap or cfg.max_stamina, name=cfg.stamina_name)
-                    log_service.info("SCRIPT", f"⚡ OCR 校准{cfg.stamina_name}: {observed_cur}/{observed_cap}{phase_info}{err_info}")
+                    log_service.info("SCRIPT", f"⚡ OCR 校准{cfg.stamina_name}: {observed_cur}/{observed_cap}{phase_info}{err_info}"
+                        + (f"，{cfg.overflow_name}: {synced_cfg.last_known_overflow}" if synced_cfg.overflow_at > 0 else ""))
 
         if sync_only:
             if not dry_run and open_survival:
@@ -3950,8 +3954,8 @@ class ScriptRunner(RecoverMixin, ScreenNavMixin, RunSupportMixin):
                 raise ValueError("run_combat 需要关联游戏档案或传入 game_id")
             paths = self._profile_registry.paths if self._profile_registry else default_app_paths
             combat_reg = CombatProfileRegistry(paths=paths)
-            if game_id in {"game_02", "endfield"} and profile_id == "endfield_default":
-                combat_reg.ensure_endfield_default(game_id)
+            if combat_reg.get(game_id, profile_id) is None:
+                combat_reg.ensure_default(game_id, str(getattr(game, "name", "") or ""))
             profile = combat_reg.get(game_id, profile_id)
             if profile is None:
                 raise FileNotFoundError(f"未找到战斗配队档案: {game_id}/{profile_id}")

@@ -55,6 +55,14 @@ class GameStaminaConfig:
     ocr_region: str = ""
     target_options: list[StaminaTargetOption] = field(default_factory=list)
 
+    # 体力回满后继续攒的那一份（鸣潮的结晶单质）；上限为 0 表示这个游戏没有
+    overflow_name: str = ""
+    overflow_max: int = 0
+    overflow_minutes_per_point: float = 12.0
+    overflow_ocr_region: str = ""
+    last_known_overflow: int = 0
+    overflow_at: float = 0.0
+
     # 定时与防溢出调度配置
     schedule_enabled: bool = False
     # "stamina_threshold" (达到设定体力自动执行) | "daily_time" (每天固定时间执行) | "hybrid" (固定时间+防溢出双保险)
@@ -101,6 +109,12 @@ class GameStaminaConfig:
             reserve_stamina=max(0, int(data.get("reserve_stamina", 0) or 0)),
             ocr_region=str(data.get("ocr_region", "")).strip(),
             target_options=opts,
+            overflow_name=str(data.get("overflow_name", "")).strip(),
+            overflow_max=max(0, int(data.get("overflow_max", 0) or 0)),
+            overflow_minutes_per_point=max(0.5, float(data.get("overflow_minutes_per_point", 12.0) or 12.0)),
+            overflow_ocr_region=str(data.get("overflow_ocr_region", "")).strip(),
+            last_known_overflow=max(0, int(data.get("last_known_overflow", 0) or 0)),
+            overflow_at=max(0.0, float(data.get("overflow_at", 0.0) or 0.0)),
             schedule_enabled=bool(data.get("schedule_enabled", False)),
             schedule_mode=mode,
             trigger_stamina=trig_st,
@@ -150,6 +164,31 @@ class GameStaminaConfig:
         gained = int(math.floor((elapsed_sec + 1e-6) / self.recovery_seconds_per_point))
         return max(0, min(self.max_stamina, self.last_known_stamina + gained))
 
+    def _full_since(self) -> float:
+        """体力从什么时候起是满的；没校准过返回 0。"""
+        anchor = self.effective_anchor()
+        if anchor <= 0:
+            return 0.0
+        return anchor + max(0, self.max_stamina - self.last_known_stamina) * self.recovery_seconds_per_point
+
+    def estimate_overflow(self, *, now: float | None = None) -> int:
+        """推算回满后另外攒下的那一份。体力没满时它不涨。"""
+        ts = time.time() if now is None else float(now)
+        known, full_since = self.last_known_overflow, self._full_since()
+        if self.overflow_max <= 0 or self.overflow_at <= 0 or full_since <= 0 or known >= self.overflow_max:
+            return known
+        gained = int(max(0.0, ts - max(full_since, self.overflow_at)) // (self.overflow_minutes_per_point * 60.0))
+        return min(self.overflow_max, known + gained)
+
+    def seconds_until_overflow_full(self, *, now: float | None = None) -> float:
+        """什么都不做的话，多久以后连这一份也攒满、再回复就白白浪费。"""
+        ts = time.time() if now is None else float(now)
+        full_since = self._full_since()
+        if self.overflow_max <= 0 or self.overflow_at <= 0 or full_since <= 0:
+            return 0.0
+        missing = max(0, self.overflow_max - self.last_known_overflow)
+        return max(0.0, max(full_since, self.overflow_at) + missing * self.overflow_minutes_per_point * 60.0 - ts)
+
     def next_point_in_seconds(self, *, now: float | None = None) -> float:
         """返回距离下一整点 +1 恢复还剩多少秒（已满仓或未校准则返回 0.0）。"""
         ts = time.time() if now is None else float(now)
@@ -186,6 +225,12 @@ class GameStaminaConfig:
             "reserve_stamina": self.reserve_stamina,
             "ocr_region": self.ocr_region,
             "target_options": [opt.json() for opt in self.target_options],
+            "overflow_name": self.overflow_name,
+            "overflow_max": self.overflow_max,
+            "overflow_minutes_per_point": self.overflow_minutes_per_point,
+            "overflow_ocr_region": self.overflow_ocr_region,
+            "last_known_overflow": self.last_known_overflow,
+            "overflow_at": self.overflow_at,
             "schedule_enabled": self.schedule_enabled,
             "schedule_mode": self.schedule_mode,
             "trigger_stamina": self.trigger_stamina,
@@ -379,3 +424,38 @@ def default_stamina_configs() -> dict[str, GameStaminaConfig]:
     )
 
     return {"starrail": starrail, "game_02": endfield}
+
+
+def _wuwa_stamina(game_id: str) -> GameStaminaConfig:
+    return GameStaminaConfig(
+        game_id=game_id,
+        stamina_name="结晶波片",
+        max_stamina=240,
+        recovery_minutes_per_point=6.0,
+        selected_target_id="tacet_field",
+        ocr_region="0.60 0.02 0.20 0.08",
+        overflow_name="结晶单质",
+        overflow_max=480,
+        overflow_minutes_per_point=12.0,
+        overflow_ocr_region="0.50 0.02 0.11 0.08",
+        target_options=[
+            StaminaTargetOption(
+                id="tacet_field",
+                label="无音清剿 · 声骸与密音筒",
+                category="素材获取",
+                entry_text="无音清剿",
+                cost_per_unit=60,
+                max_batch=2,
+                description="每次领奖 60 波片，够 120 时可以双倍领取。刷本的脚本在这里绑定。",
+            ),
+        ],
+    )
+
+
+# 添加游戏时编号是自动给的，这些游戏按名字认
+_PRESETS_BY_NAME = ((("鸣潮", "wuthering waves"), _wuwa_stamina),)
+
+
+def stamina_preset(game_id: str, name: str) -> GameStaminaConfig | None:
+    clean = name.strip().lower()
+    return next((build(game_id) for words, build in _PRESETS_BY_NAME if any(word in clean for word in words)), None)

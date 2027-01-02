@@ -19,7 +19,8 @@ type FrameState = "loading" | "live" | "lost";
 type LogFilter = "all" | "script" | "problem";
 
 const FRAME_RATES = [
-  { label: "流畅", ms: 120 },
+  { label: "流畅", ms: 50 },
+  { label: "较省", ms: 120 },
   { label: "标准", ms: 400 },
   { label: "省资源", ms: 2000 },
 ];
@@ -309,7 +310,7 @@ export default function LiveView({
   const [goal, setGoal] = useState("world");
   const [picked, setPicked] = useState<string | null>(null);
   const [rate, setRate] = useState(() => {
-    const saved = Number(readPref("gamesight_live_rate", "120"));
+    const saved = Number(readPref("gamesight_live_rate", "50"));
     return FRAME_RATES.some((item) => item.ms === saved) ? saved : 120;
   });
   const [frame, setFrame] = useState<{ src: string; state: FrameState } | null>(null);
@@ -394,7 +395,12 @@ export default function LiveView({
             )}
           </div>
           <footer>
-            <span className={`live-state ${badge.tone}`}>{badge.text}</span>
+            <span
+              className={`live-state ${badge.tone}`}
+              title={remote?.received_fps !== undefined ? "最近两秒实际收到的新画面，画面不动时对方不发" : undefined}
+            >
+              {badge.text}{remote?.live && remote.received_fps !== undefined ? ` · ${Math.round(remote.received_fps)} 帧/秒` : ""}
+            </span>
             <div className="live-title">
               <strong>{current.name}</strong>
               <span>{current.captured && current.gameId ? `${current.detail} · 捕获中` : current.detail}</span>

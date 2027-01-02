@@ -7,7 +7,7 @@ import threading
 import time
 from typing import Any
 
-from gamesight.stamina.models import GameStaminaConfig, StaminaTargetOption, default_stamina_configs
+from gamesight.stamina.models import GameStaminaConfig, StaminaTargetOption, default_stamina_configs, stamina_preset
 from gamesight.storage import AppPaths, app_paths, read_json, write_json
 
 
@@ -88,7 +88,17 @@ class StaminaManager:
                 raw[clean_gid] = defaults[clean_gid].json()
                 self._write_raw(raw)
                 return defaults[clean_gid]
+            preset = self._preset(clean_gid)
+            if preset is not None:
+                raw[clean_gid] = preset.json()
+                self._write_raw(raw)
+                return preset
             return GameStaminaConfig(game_id=clean_gid)
+
+    def _preset(self, game_id: str) -> GameStaminaConfig | None:
+        folder = self.paths.game_dir(game_id) if game_id else None
+        doc = read_json(folder / "game.json", {}) if folder is not None else {}
+        return stamina_preset(game_id, str(doc.get("name", ""))) if isinstance(doc, dict) else None
 
     def list_all(self, *, game_ids: list[str] | None = None) -> list[GameStaminaConfig]:
         with self._lock:
@@ -120,6 +130,9 @@ class StaminaManager:
                 clean.last_prediction_error = prev.get("last_prediction_error")
                 clean.avg_abs_error = float(prev.get("avg_abs_error", 0.0) or 0.0)
                 clean.sync_samples = int(prev.get("sync_samples", 0) or 0)
+            if clean.overflow_at <= 0 and prev.get("overflow_at"):
+                clean.last_known_overflow = int(prev.get("last_known_overflow", 0) or 0)
+                clean.overflow_at = float(prev["overflow_at"])
             if clean.last_run_at <= 0 and prev.get("last_run_at"):
                 clean.last_run_at = float(prev.get("last_run_at", 0.0))
                 clean.last_run_status = str(prev.get("last_run_status", ""))
@@ -167,6 +180,7 @@ class StaminaManager:
         *,
         max_stamina: int | None = None,
         next_point_in_seconds: float | None = None,
+        overflow: int | None = None,
         preserve_phase: bool = True,
         track_prediction_error: bool = True,
         now: float | None = None,
@@ -174,6 +188,10 @@ class StaminaManager:
         """校准游戏当前体力并做高精周期对齐，自动保留回复相位与记录离线预测偏差。"""
         ts = time.time() if now is None else float(now)
         cfg = self.get(game_id)
+        if overflow is not None:
+            cfg.last_known_overflow, cfg.overflow_at = max(0, int(overflow)), ts
+        elif cfg.overflow_at > 0:  # 改体力的起点之前，先把已经攒下的算进去
+            cfg.last_known_overflow, cfg.overflow_at = cfg.estimate_overflow(now=ts), ts
         had_baseline = cfg.last_calibrated_at > 0
         prev_est = cfg.estimate_stamina(now=ts) if had_baseline else None
         prev_known = cfg.last_known_stamina
@@ -236,6 +254,8 @@ class StaminaManager:
         cfg = self.get(game_id)
         spent = max(0, int(spent_stamina))
         before = cfg.estimate_stamina(now=ts)
+        if cfg.overflow_at > 0:
+            cfg.last_known_overflow, cfg.overflow_at = cfg.estimate_overflow(now=ts), ts
         after = max(0, before - spent)
         step_sec = cfg.recovery_seconds_per_point
         prev_anchor = cfg.effective_anchor()
@@ -284,6 +304,9 @@ class StaminaManager:
             "seconds_to_next_point": round(sec_next),
             "seconds_to_full": round(sec_full),
             "full_at": round(ts + sec_full, 1) if est < cfg.max_stamina else ts,
+            "estimated_overflow": cfg.estimate_overflow(now=ts),
+            "overflow_known": cfg.overflow_max > 0 and cfg.overflow_at > 0,
+            "seconds_to_overflow_full": round(cfg.seconds_until_overflow_full(now=ts)),
             "seconds_to_trigger": round(sec_trigger),
             "trigger_at": round(ts + sec_trigger, 1) if est < cfg.trigger_stamina else ts,
             "next_run_at": round(next_run_at, 1) if next_run_at else None,

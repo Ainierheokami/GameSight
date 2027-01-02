@@ -7,6 +7,7 @@ from gamesight.stamina.ocr_reader import (
     build_stamina_clear_plan,
     parse_recovery_countdown_from_lines,
     parse_stamina_from_lines,
+    read_overflow_from_frame,
     read_stamina_details_from_frame,
     read_stamina_from_frame,
 )
@@ -24,6 +25,7 @@ __all__ = [
     "next_scheduled_timestamp",
     "parse_recovery_countdown_from_lines",
     "parse_stamina_from_lines",
+    "read_overflow_from_frame",
     "read_stamina_details_from_frame",
     "read_stamina_from_frame",
 ]

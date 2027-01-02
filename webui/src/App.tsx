@@ -200,6 +200,7 @@ export type Source = {
   kind?: string;
   status?: string;
   live?: boolean;
+  received_fps?: number;
   stopped?: boolean;
   view?: { mode: "screen" | "window"; screen?: string; window?: string };
   /** 操作对方窗口的情况：state 空是没在操作，asking 等同意，ready 能操作 */
@@ -334,6 +335,13 @@ type GameStaminaTelemetry = {
   selected_target_id: string;
   reserve_stamina: number;
   ocr_region: string;
+  overflow_name?: string;
+  overflow_max?: number;
+  overflow_minutes_per_point?: number;
+  overflow_ocr_region?: string;
+  estimated_overflow?: number;
+  overflow_known?: boolean;
+  seconds_to_overflow_full?: number;
   target_options: StaminaTargetOption[];
   schedule_enabled: boolean;
   schedule_mode: "stamina_threshold" | "daily_time" | "hybrid";
@@ -368,6 +376,7 @@ type CombatAdapterInfo = {
   id: string;
   name: string;
   description: string;
+  game_hints?: string[];
   default_indicators: HudIndicatorSpec[];
   default_squad: CombatSquadSlot[];
 };
@@ -713,7 +722,7 @@ const stepTemplates = [
     hint: "⚔️ 执行单游戏战斗配队轴",
     fields: [
       ["profile", "战斗配队档案", "选择或输入战斗档案 ID，例如 endfield_default"],
-      ["adapter", "适配器覆盖(可选)", "留空使用档案设置；generic / endfield / starrail"],
+      ["adapter", "适配器覆盖(可选)", "留空使用档案设置；generic / endfield / starrail / wuwa"],
       ["timeout_seconds", "超时秒数(可选)", "留空使用档案默认（通常 90s）"],
       ["tempo", "节奏倍率(可选)", "1.0 (0.8更快 / 1.2更稳)"],
       ["on_failure", "失败处理策略", "abort"],
@@ -1293,6 +1302,31 @@ const describeCombatStep = (
         badge: actArg === "ultimate" ? "终结技" : actArg === "combo" ? "连携" : "战技",
         tone: actArg === "ultimate" ? "ultimate" : actArg === "combo" ? "combo" : "skill",
         avatarUrl: findAvatar(matchedSlot),
+        durationSec: null,
+        editableKind: null,
+      };
+    }
+
+    if (fn === "combo") {
+      return {
+        title: `🎹 连招 ${rawArgs.replace(/^keys=/i, "").replace(/^["']|["']$/g, "")}`,
+        subtitle: "一整段按键，数字带小数点是等几秒",
+        badge: "连招",
+        tone: "basic",
+        avatarUrl: "",
+        durationSec: null,
+        editableKind: null,
+      };
+    }
+
+    if (fn === "switch_slot") {
+      const slot = squad.find((s) => s.slot === (Number(args[0]) || 1));
+      return {
+        title: `🔁 切到 ${slot?.character_name || `#${args[0] || 1}号位`}`,
+        subtitle: "只切人，不放技能",
+        badge: "切人",
+        tone: "utility",
+        avatarUrl: findAvatar(slot),
         durationSec: null,
         editableKind: null,
       };
@@ -4692,7 +4726,8 @@ export default function App() {
                       type="button"
                       className="secondary"
                       onClick={() => {
-                        const defaultAdapter = game.id === "game_02" ? "endfield" : game.id === "starrail" ? "starrail" : "generic";
+                        const known = `${game.id} ${game.name}`.toLowerCase();
+                        const defaultAdapter = combatAdapters.find((a) => a.game_hints?.some((hint) => known.includes(hint)))?.id ?? "generic";
                         setCombatProfile(blankCombatProfile(game.id, defaultAdapter));
                         setCombatInspect(null);
                       }}
@@ -5013,6 +5048,15 @@ export default function App() {
                                     >
                                       ＋ {ultLabel} ({slotItem.prefer_hold_ultimate ? "长按" : ""}{slotItem.ultimate_key || slotItem.slot})
                                     </button>
+                                    {slotItem.combo_name && (
+                                      <button
+                                        type="button"
+                                        className="skill-chip combo"
+                                        onClick={() => addCombatStep(ultExpr.replace('"ultimate"', '"combo"'))}
+                                      >
+                                        ＋ {slotItem.combo_name} ({slotItem.combo_key})
+                                      </button>
+                                    )}
                                   </div>
                                 </div>
                               );
@@ -5035,32 +5079,46 @@ export default function App() {
                             <button type="button" className="skill-chip utility" onClick={() => addCombatStep("sleep(seconds=0.5)")}>
                               ⏱️ ＋ 等待 0.5s
                             </button>
-                            <button
-                              type="button"
-                              className="skill-chip combo"
-                              onClick={() => addCombatStep('wait_until(cond="sp_bar>=0.34", timeout=3.5, while_waiting="basic_attack(0.5)")')}
-                              title="边普攻攒技力边等满 1 格后释放下一技能"
-                            >
-                              ⏳ ＋ 等1格技力
-                            </button>
-                            <button
-                              type="button"
-                              className="skill-chip combo"
-                              onClick={() => addCombatStep('wait_until(cond="sp_bar>=0.66", timeout=4.5, while_waiting="basic_attack(0.6)")')}
-                              title="攒满 2 格技力后再一起开爆发"
-                            >
-                              ⏳ ＋ 等2格技力合轴
-                            </button>
-                            <button
-                              type="button"
-                              className="skill-chip skill"
-                              onClick={() =>
-                                addCombatStep('if_state(cond="sp_bar>=0.34", then="cast_slot(1, \\"skill\\"); combo_link()", else="basic_attack(0.8)")')
-                              }
-                              title="有技力放 1 号位技能+连携，没技力改打普攻"
-                            >
-                              🔋 ＋ 条件放1号位
-                            </button>
+                            {combatProfile.indicators.some((ind) => ind.id === "sp_bar") && (
+                              <>
+                                <button
+                                  type="button"
+                                  className="skill-chip combo"
+                                  onClick={() => addCombatStep('wait_until(cond="sp_bar>=0.34", timeout=3.5, while_waiting="basic_attack(0.5)")')}
+                                  title="边普攻攒技力边等满 1 格后释放下一技能"
+                                >
+                                  ⏳ ＋ 等1格技力
+                                </button>
+                                <button
+                                  type="button"
+                                  className="skill-chip combo"
+                                  onClick={() => addCombatStep('wait_until(cond="sp_bar>=0.66", timeout=4.5, while_waiting="basic_attack(0.6)")')}
+                                  title="攒满 2 格技力后再一起开爆发"
+                                >
+                                  ⏳ ＋ 等2格技力合轴
+                                </button>
+                                <button
+                                  type="button"
+                                  className="skill-chip skill"
+                                  onClick={() =>
+                                    addCombatStep('if_state(cond="sp_bar>=0.34", then="cast_slot(1, \\"skill\\"); combo_link()", else="basic_attack(0.8)")')
+                                  }
+                                  title="有技力放 1 号位技能+连携，没技力改打普攻"
+                                >
+                                  🔋 ＋ 条件放1号位
+                                </button>
+                              </>
+                            )}
+                            {combatProfile.adapter === "wuwa" && (
+                              <button
+                                type="button"
+                                className="skill-chip basic"
+                                onClick={() => addCombatStep('combo(keys="左键*4 E 0.5 左键*4")')}
+                                title="加进去后在「源码视图」里改按键和间隔"
+                              >
+                                🎹 ＋ 连招
+                              </button>
+                            )}
                             <div className="combat-quick-char-add">
                               <input
                                 value={quickCharName}
@@ -5620,6 +5678,14 @@ export default function App() {
                                 : "已满仓停表"}
                               {activeStamina.phase_locked ? " · 🔒 相位已锁定" : " · ⏱️ 整点推算"}
                             </span>
+                            {Boolean(activeStamina.overflow_max) && (
+                              <span>
+                                {activeStamina.overflow_name}：
+                                {activeStamina.overflow_known
+                                  ? `${activeStamina.estimated_overflow} / ${activeStamina.overflow_max}（不动的话 ${formatCountdownSeconds(activeStamina.seconds_to_overflow_full ?? 0)}后攒满）`
+                                  : "同步一次后显示"}
+                              </span>
+                            )}
                             <span>满仓预计：{formatCountdownSeconds(activeStamina.seconds_to_full)}（{formatClockTimestamp(activeStamina.full_at)}）</span>
                             <span>
                               下次定时：{activeStamina.schedule_enabled
@@ -5896,6 +5962,45 @@ export default function App() {
                                 recovery_minutes_per_point: Math.max(0.5, Number(e.target.value || 6)),
                               })
                             }
+                          />
+                        </label>
+                        <label>
+                          回满后另攒的名称（没有就留空）
+                          <input
+                            key={`${activeStamina.game_id}-${activeStamina.overflow_name}`}
+                            defaultValue={activeStamina.overflow_name ?? ""}
+                            placeholder="例如 结晶单质"
+                            onBlur={(e) => void updateGameStamina(activeStamina.game_id, { overflow_name: e.target.value.trim() })}
+                          />
+                        </label>
+                        <label>
+                          另攒的上限（0 表示没有）
+                          <input
+                            type="number"
+                            min="0"
+                            key={`${activeStamina.game_id}-${activeStamina.overflow_max}`}
+                            defaultValue={activeStamina.overflow_max ?? 0}
+                            onBlur={(e) => void updateGameStamina(activeStamina.game_id, { overflow_max: Math.max(0, Number(e.target.value || 0)) })}
+                          />
+                        </label>
+                        <label>
+                          另攒 1 点耗时（分钟）
+                          <input
+                            type="number"
+                            step="0.5"
+                            min="0.5"
+                            key={`${activeStamina.game_id}-${activeStamina.overflow_minutes_per_point}`}
+                            defaultValue={activeStamina.overflow_minutes_per_point ?? 12}
+                            onBlur={(e) => void updateGameStamina(activeStamina.game_id, { overflow_minutes_per_point: Math.max(0.5, Number(e.target.value || 12)) })}
+                          />
+                        </label>
+                        <label>
+                          另攒的数字在画面哪里（比例）
+                          <input
+                            key={`${activeStamina.game_id}-${activeStamina.overflow_ocr_region}`}
+                            defaultValue={activeStamina.overflow_ocr_region ?? ""}
+                            placeholder="例如 0.50 0.02 0.11 0.08"
+                            onBlur={(e) => void updateGameStamina(activeStamina.game_id, { overflow_ocr_region: e.target.value.trim() })}
                           />
                         </label>
                         <label>

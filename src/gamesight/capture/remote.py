@@ -15,6 +15,7 @@ from pathlib import Path
 import re
 import socket
 import threading
+from collections import deque
 import time
 from typing import Any
 from urllib.parse import urlsplit
@@ -350,6 +351,7 @@ class RemoteCapture:
         self._frame: np.ndarray | None = None
         self._number = 0
         self._confirmed_at = 0.0
+        self._arrived: deque[float] = deque(maxlen=_MAX_FPS * 3)
         self._status = _STATE_TEXT["calling"]
         # 操作对方的一个窗口："" 没有，asking 等对方同意，ready 能操作
         self._control = ""
@@ -374,6 +376,13 @@ class RemoteCapture:
     def size(self) -> tuple[int, int] | None:
         with self._lock:
             return (self._frame.shape[1], self._frame.shape[0]) if self._frame is not None else None
+
+    @property
+    def received_fps(self) -> float:
+        """最近两秒实际收到几张新画面。画面没变时对方不发，所以静止时会很低。"""
+        with self._lock:
+            since = time.monotonic() - 2.0
+            return round(sum(at >= since for at in self._arrived) / 2.0, 1)
 
     @property
     def view(self) -> dict[str, str]:
@@ -583,6 +592,7 @@ class RemoteCapture:
                         after = 0
                     else:
                         self._frame, self._number, after = frame, number, number
+                        self._arrived.append(time.monotonic())
             elif self._frame is None:
                 after = 0  # 手上的图已经不要了，画面没变也要重新拿一张
             with self._lock:

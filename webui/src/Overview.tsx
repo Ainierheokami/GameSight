@@ -13,6 +13,10 @@ type Stamina = {
   estimated_stamina: number;
   seconds_to_full: number;
   last_calibrated_at: number;
+  overflow_name?: string;
+  overflow_max?: number;
+  estimated_overflow?: number;
+  overflow_known?: boolean;
   last_synced_at?: number;
   selected_target_id: string;
   target_options: { id: string; label: string; script_id: string }[];
@@ -256,6 +260,7 @@ export default function Overview({
                 <div className="game-card-stamina">
                   <div>
                     <b>{known ? `约 ${own.estimated_stamina} / ${own.max_stamina}` : NOT_READ}</b>
+                    {own.overflow_known && <span>{own.overflow_name} 约 {own.estimated_overflow} / {own.overflow_max}</span>}
                     <span>
                       {known ? (own.seconds_to_full > 0 ? `${durationText(Math.round(own.seconds_to_full / 60) * 60)}后回满` : "已经回满") : "同步一次后显示"}
                       {" · "}

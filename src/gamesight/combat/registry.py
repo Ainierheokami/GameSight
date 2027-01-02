@@ -6,7 +6,7 @@ import re
 from pathlib import Path
 from typing import Any
 
-from gamesight.combat.adapters import EndfieldCombatAdapter
+from gamesight.combat.adapters import EndfieldCombatAdapter, WutheringCombatAdapter, adapter_for_game
 from gamesight.combat.models import CombatProfile
 from gamesight.storage import AppPaths, app_paths, read_json, safe_id, write_json
 
@@ -97,6 +97,14 @@ class CombatProfileRegistry:
             return False
         target.unlink()
         return True
+
+    def ensure_default(self, game_id: str, name: str = "") -> None:
+        """第一次打开时，给认得的游戏放一份能直接改的档案；已经有档案就不动。"""
+        adapter = adapter_for_game(game_id, name)
+        if isinstance(adapter, EndfieldCombatAdapter):
+            self.ensure_endfield_default(game_id)
+        elif isinstance(adapter, WutheringCombatAdapter) and not self.list_profiles(game_id):
+            self.upsert(adapter.build_default_profile(game_id))
 
     def ensure_endfield_default(self, game_id: str = "game_02") -> CombatProfile | None:
         """若存在终末地工作区目录但尚未建立任何战斗档案，则生成标准默认档案及祀诀洛洁配队轴。"""

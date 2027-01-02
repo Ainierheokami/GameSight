@@ -60,6 +60,18 @@ def parse_stamina_from_lines(lines: list[str], *, expected_max: int = 300) -> tu
     return cur, cap
 
 
+def read_overflow_from_frame(frame: np.ndarray, config: GameStaminaConfig, *, lang: str = "") -> int | None:
+    """读回满后另外攒的那一份，画面上只有一个数字；没配区域、认不准都返回 None。"""
+    if config.overflow_max <= 0 or not config.overflow_ocr_region or frame is None or frame.size == 0:
+        return None
+    from gamesight.vision.ocr import parse_region, text_reader
+
+    h, w = frame.shape[:2]
+    lines = text_reader.read(frame, region=parse_region(config.overflow_ocr_region, (w, h)), lang=lang)
+    numbers = [int(text) for line in lines if (text := line.text.strip()).isascii() and text.isdigit() and len(text) <= 4]
+    return numbers[0] if len(numbers) == 1 else None
+
+
 def parse_recovery_countdown_from_lines(lines: list[str], *, recovery_seconds: float = 360.0) -> float | None:
     """从恢复倒计时文本（如 '下一点 04:18'、'全部恢复 08:12:30'、'3分20秒'）解析距离下一点恢复的秒数。"""
     step = max(30.0, float(recovery_seconds))
