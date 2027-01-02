@@ -176,6 +176,34 @@ def test_waits_while_the_person_uses_the_computer(runner, operating, feed) -> No
     assert done == [True] and [step["do"] for step in _steps(feed)] == ["press", "wait", "release"]
 
 
+def test_a_lost_connection_is_waited_for(runner, operating, feed) -> None:  # noqa: F811
+    """断线几秒就连回来的，脚本接着做，不算失败；动作也只做一遍。"""
+    feed.act_problem = {"detail": "对方的电脑断线了，正在等它连回来", "step": None, "paused": "", "sent": False, "state": "lost"}
+    feed.session = "lost"
+
+    def back() -> None:
+        feed.act_problem, feed.session, feed.number = None, "ready", feed.number + 1
+
+    timer = threading.Timer(0.6, back)
+    timer.start()
+    assert runner.run_single_step("click(x=100, y=50)", game=GAME)
+    timer.join()
+    assert sum(step["do"] == "down" for step in _steps(feed)) <= 2, "没发出去的那次不算，发出去的只有一次"
+    assert operating.remote_control["state"] == "ready"
+    feed.session = "lost"
+    _until(lambda: operating.remote_reconnecting)
+    threading.Timer(0.4, back).start()
+    assert runner._latest_match_frame()[0] is not None
+
+
+def test_a_click_cut_off_midway_is_not_repeated(runner, feed) -> None:  # noqa: F811
+    feed.act_problem = {"detail": "没有做完：断线了", "step": None, "paused": "", "sent": True, "state": "lost"}
+    before = sum(body["steps"][0]["do"] == "move" for body in feed.acts)
+    with pytest.raises(RuntimeError, match="断线"):
+        runner.run_single_step("click(x=100, y=50)", game=GAME)
+    assert sum(body["steps"][0]["do"] == "move" for body in feed.acts) == before + 1
+
+
 def test_pause_during_a_press_is_not_blindly_repeated(operating, feed) -> None:  # noqa: F811
     controller = operating.remote_input
     feed.act_problem = {"detail": "对方在用", "step": 0, "paused": "user", "sent": True}

@@ -68,11 +68,12 @@ _STATE_TEXT = {
 class FeedError(RuntimeError):
     """接口没给画面的原因。``status`` 为 0 是没连上接口。"""
 
-    def __init__(self, message: str, status: int = 0, state: str = "", paused: str = "") -> None:
+    def __init__(self, message: str, status: int = 0, state: str = "", paused: str = "", sent: bool = False) -> None:
         super().__init__(message)
         self.status = status
         self.state = state
         self.paused = paused  # 动作没做成是因为对方在用或点了暂停
+        self.sent = sent  # 动作已经发给对方了，做没做不一定
 
 
 def check_base_url(value: str) -> str:
@@ -237,7 +238,7 @@ class FeedClient:
         if status == 403:
             return FeedError(f"Foxran 不收这个请求：{detail or '只收本机直接来的'}", status)
         paused = answer["paused"] if isinstance(answer.get("paused"), str) else ""
-        return FeedError(detail or f"画面接口返回错误 {status}", status, state, paused)
+        return FeedError(detail or f"画面接口返回错误 {status}", status, state, paused, answer.get("sent") is True)
 
     def _json(self, name: str, body: dict[str, Any], **options: Any) -> dict[str, Any]:
         _status, _headers, content = self.post(name, body, **options)
@@ -351,7 +352,7 @@ class RemoteCapture:
         self._frame: np.ndarray | None = None
         self._number = 0
         self._confirmed_at = 0.0
-        self._arrived: deque[float] = deque(maxlen=_MAX_FPS * 3)
+        self._arrived: deque[tuple[float, int]] = deque(maxlen=_MAX_FPS * 3)  # 什么时候收到、多少字节
         self._status = _STATE_TEXT["calling"]
         # 操作对方的一个窗口："" 没有，asking 等对方同意，ready 能操作
         self._control = ""
@@ -382,7 +383,14 @@ class RemoteCapture:
         """最近两秒实际收到几张新画面。画面没变时对方不发，所以静止时会很低。"""
         with self._lock:
             since = time.monotonic() - 2.0
-            return round(sum(at >= since for at in self._arrived) / 2.0, 1)
+            return round(sum(at >= since for at, _size in self._arrived) / 2.0, 1)
+
+    @property
+    def received_kbps(self) -> int:
+        """最近两秒平均每秒收到多少 KB 画面。帧率上不去时，用来分清是网络不够还是对方电脑慢。"""
+        with self._lock:
+            since = time.monotonic() - 2.0
+            return round(sum(size for at, size in self._arrived if at >= since) / 2048)
 
     @property
     def view(self) -> dict[str, str]:
@@ -463,6 +471,17 @@ class RemoteCapture:
     def note_paused(self, why: str) -> None:
         with self._lock:
             self._paused = why
+
+    @property
+    def reconnecting(self) -> bool:
+        """对方断线了，正等它连回来。能操作的状态还留着，连回来就能接着做。"""
+        with self._lock:
+            return self._control == "ready" and not self._closed.is_set() and self._frame is None
+
+    def note_lost(self) -> None:
+        """发动作时先知道了断线：手上的图不能再用。"""
+        with self._lock:
+            self._frame, self._recheck = None, bool(self._control)
 
     def recheck(self) -> None:
         """动作没做成，看看是不是已经不能操作了。"""
@@ -592,7 +611,7 @@ class RemoteCapture:
                         after = 0
                     else:
                         self._frame, self._number, after = frame, number, number
-                        self._arrived.append(time.monotonic())
+                        self._arrived.append((time.monotonic(), len(content)))
             elif self._frame is None:
                 after = 0  # 手上的图已经不要了，画面没变也要重新拿一张
             with self._lock:

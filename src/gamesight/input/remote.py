@@ -19,6 +19,8 @@ _HOLD_SECONDS = 1.0
 # 这么久没有新动作就不再替脚本说「还按着」：它多半卡住了，让对方那边松开
 _HOLD_LIMIT_SECONDS = 120.0
 _MAX_PAUSE_SECONDS = 600.0
+# 对方断线后 Foxran 最多等它 60 秒，这里多等一点，让它先给出结论
+_MAX_LOST_SECONDS = 70.0
 _TURN_MS = 1000
 # 连招一次发这么长：再长，点停止或对方要用电脑时就停得慢
 _PLAY_SECONDS = 4.0
@@ -62,6 +64,10 @@ class RemoteInputController:
                     self._held.clear()  # 对方那边已经全松开了；不替脚本重新按下
                     self._feed.note_paused(error.paused)
                     raise InputInterrupted(f"{paused_text(error.paused)}，等他停手") from None
+                if error.state == "lost" and not error.sent:
+                    self._held.clear()
+                    self._feed.note_lost()
+                    raise InputInterrupted("对方断线了，等它连回来") from None
                 self._feed.recheck()
                 raise RuntimeError(f"没能操作对方的窗口：{error}") from None
             finally:
@@ -185,6 +191,10 @@ class RemoteInputController:
         told = False
         while True:
             self._feed.require_operating()
+            if self._feed.reconnecting:
+                self._wait_back(stopped)
+                told = True  # 断过线，画面可能变了，之前认出的位置要重新看
+                continue
             why = self._feed.paused
             if not why:
                 return time.monotonic() - began if told else 0.0
@@ -195,6 +205,16 @@ class RemoteInputController:
                 log_service.info("INPUT", f"{paused_text(why)}，等他停手再接着操作。")
             if time.monotonic() - began > _MAX_PAUSE_SECONDS:
                 raise InputWaitTimeout(f"等了 {_MAX_PAUSE_SECONDS:.0f} 秒，{paused_text(why)}，没有接着操作。")
+            time.sleep(0.05)
+
+    def _wait_back(self, stopped: Callable[[], bool]) -> None:
+        log_service.info("INPUT", "对方断线了，等它连回来再接着做。")
+        end = time.monotonic() + _MAX_LOST_SECONDS
+        while self._feed.reconnecting:
+            if stopped():
+                raise InputCancelled("已停止")
+            if time.monotonic() > end:
+                raise RuntimeError("对方断线后一直没有连回来，没有接着操作")
             time.sleep(0.05)
 
     def release_all(self) -> None:

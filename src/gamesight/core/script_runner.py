@@ -112,6 +112,7 @@ _DISPLAY_BACK_SECONDS = 75.0
 _SHELTER_HELP_SECONDS = 60.0
 _SHELTER_REBUILD_SECONDS = 8.0
 _FRAME_WAIT_SECONDS = 6.0
+_REMOTE_BACK_SECONDS = 70.0  # 对方断线了等它连回来
 
 
 def check_step_programs(programs: ManagedPrograms, kind: str, params: dict[str, str]) -> None:
@@ -1808,10 +1809,13 @@ class ScriptRunner(RecoverMixin, ScreenNavMixin, RunSupportMixin):
 
         self._wait_while_sheltered()
         if self._capture_manager:
-            deadline = time.monotonic() + _FRAME_WAIT_SECONDS
+            began = time.monotonic()
+            deadline = began + _FRAME_WAIT_SECONDS
             while (located := None if self._turned_away() else self._selected_frame()) is None:
                 source = getattr(self._capture_manager, "selected", None)
                 if view_only.is_remote(source) or self._watch_only_run:
+                    if getattr(self._capture_manager, "remote_reconnecting", False):
+                        deadline = max(deadline, began + _REMOTE_BACK_SECONDS)
                     # 停了就马上报原因；不去找本机的游戏窗口，也不重新要画面
                     if self._stop_event.is_set() or time.monotonic() >= deadline or self._remote_stopped():
                         raise RuntimeError(self._remote_problem())

@@ -201,6 +201,7 @@ export type Source = {
   status?: string;
   live?: boolean;
   received_fps?: number;
+  received_kbps?: number;
   stopped?: boolean;
   view?: { mode: "screen" | "window"; screen?: string; window?: string };
   /** 操作对方窗口的情况：state 空是没在操作，asking 等同意，ready 能操作 */

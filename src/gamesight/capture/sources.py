@@ -145,6 +145,11 @@ class CaptureManager:
         return capture.input if capture is not None else None
 
     @property
+    def remote_reconnecting(self) -> bool:
+        capture = self._remote_capture
+        return capture is not None and capture.reconnecting
+
+    @property
     def remote_control(self) -> dict[str, str]:
         capture = self._remote_capture
         return capture.control if capture is not None else {}
@@ -183,6 +188,7 @@ class CaptureManager:
                 status=capture.status,
                 live=capture.live,
                 received_fps=capture.received_fps,
+                received_kbps=capture.received_kbps,
                 stopped=capture.closed,
                 view=capture.view,
                 control=capture.control,

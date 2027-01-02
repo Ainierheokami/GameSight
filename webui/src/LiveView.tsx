@@ -397,7 +397,7 @@ export default function LiveView({
           <footer>
             <span
               className={`live-state ${badge.tone}`}
-              title={remote?.received_fps !== undefined ? "最近两秒实际收到的新画面，画面不动时对方不发" : undefined}
+              title={remote?.received_fps !== undefined ? `最近两秒实际收到的新画面，画面不动时对方不发。每秒约 ${remote.received_kbps ?? 0} KB` : undefined}
             >
               {badge.text}{remote?.live && remote.received_fps !== undefined ? ` · ${Math.round(remote.received_fps)} 帧/秒` : ""}
             </span>
