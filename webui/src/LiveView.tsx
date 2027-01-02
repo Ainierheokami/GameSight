@@ -268,7 +268,13 @@ const channelsFrom = (processes: GameProcessEntry[], selected: Source | null): C
       src: selected.stopped ? null : "/api/capture/preview",
       running: true,
       captured: true,
-      detail: `${selected.status || "正在连接"} · ${selected.control?.state === "ready" ? "能操作" : "只能看"}`,
+      detail: [
+        processes.find((item) => item.game_id === selected.control?.game_id)?.name,
+        selected.status || "正在连接",
+        selected.control?.state === "ready" ? "能操作" : "只能看",
+      ]
+        .filter(Boolean)
+        .join(" · "),
     });
   }
   return channels.sort((a, b) => Number(b.running) - Number(a.running));
@@ -312,6 +318,11 @@ export default function LiveView({
   const roomRef = useRef<HTMLDivElement>(null);
 
   const channels = useMemo(() => channelsFrom(processes, selected), [processes, selected]);
+  // 换成远程画面（或换了一台）时跳过去看，之后想看别的还能自己挑
+  const remoteId = isRemote(selected) ? selected!.id : "";
+  useEffect(() => {
+    if (remoteId) setPicked(null);
+  }, [remoteId]);
   // 没手动挑过就跟着脚本正在用的窗口走
   const current =
     channels.find((item) => item.key === picked) ??

@@ -15,7 +15,7 @@ import type { FormEvent } from "react";
 import "./App.css";
 import LiveView, { LiveFrame } from "./LiveView";
 import { RemoteBar, RemoteSettingsCard, RemoteSourceList } from "./RemoteSource";
-import { isRemote, useRemoteStatus } from "./remoteStatus";
+import { isRemote, useSelectedSource } from "./remoteStatus";
 import AssistCard, { type AssistStatus } from "./AssistCard";
 import Overview from "./Overview";
 import { GameHidden, QuietBlocked, QuietSettingsCard, QuietWaiting } from "./Quiet";
@@ -2495,7 +2495,7 @@ export default function App() {
   const [pipelineScriptToAdd, setPipelineScriptToAdd] = useState<string>("");
   const [sources, setSources] = useState<Source[]>([]);
   const [selected, setSelected] = useState<Source | null>(null);
-  useRemoteStatus(selected, setSelected);
+  useSelectedSource(selected, setSelected);
   const [hudTarget, setHudTarget] = useState<number | null>(null);
   const [captureFps, setCaptureFps] = useState(30);
   const [note, setNote] = useState("正在连接本地服务。");
