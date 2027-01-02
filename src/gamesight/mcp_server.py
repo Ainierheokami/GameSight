@@ -71,6 +71,7 @@ _REMOTE_TOOLS = frozenset(
         # 下面这些改东西的，里面再按游戏判断：只能改自己从远程电脑上登记的
         "create_script", "update_script", "list_script_revisions", "rollback_script", "create_task", "update_task",
         "list_assets", "get_asset_image", "capture_crop_asset", "crop_asset", "update_game_guide",
+        "list_combat_profiles", "save_combat_profile", "inspect_combat_perception", "get_stamina_status",
     }
 )  # fmt: skip
 # 必须说明是谁时，没说的也能用的：Foxran 的程序自己来查结果时不带票据，只给它文字状态
@@ -1683,6 +1684,7 @@ def list_combat_profiles(game_id: str) -> dict[str, object]:
     game = _game_for_id(game_id)
     if game is None:
         raise ValueError(f"Unknown game id: {game_id}")
+    _require_edit(game)
     from gamesight.combat import CombatProfileRegistry, list_combat_adapters
 
     reg = CombatProfileRegistry(paths=profile_registry.paths)
@@ -1713,6 +1715,7 @@ def inspect_combat_perception(game_id: str, profile_id: str) -> dict[str, object
     game = _game_for_id(game_id)
     if game is None:
         raise ValueError(f"Unknown game id: {game_id}")
+    _require_edit(game)
     from gamesight.combat import CombatPerception, CombatProfileRegistry, annotate_indicators_preview
 
     reg = CombatProfileRegistry(paths=profile_registry.paths)
@@ -4603,7 +4606,12 @@ def get_stamina_status(game_id: str = "") -> dict[str, object]:
 def _stamina_status(game_id: str) -> dict[str, object]:
     """查询指定游戏或全部游戏的实时推算体力、已选去向选项、回复倒计时及自动定时策略。"""
     clean_gid = (game_id or "").strip()
-    if _capture_backend() == "web":
+    if _only_remote():  # 只给看自己从远程电脑上登记的那个，直接读文件
+        game = _game_for_id(clean_gid)
+        if game is None:
+            raise ValueError("要写 game_id，是从远程电脑上登记的那个游戏。")
+        _require_edit(game)
+    elif _capture_backend() == "web":
         if clean_gid:
             return _web_json("GET", f"/api/games/{quote(clean_gid, safe='')}/stamina")
         return _web_json("GET", "/api/stamina/status")

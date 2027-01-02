@@ -1299,7 +1299,7 @@ const describeCombatStep = (
       return {
         title: `${charDisplay} · ${actName}`,
         subtitle: `${modeTag} · 按键 ${keyUsed}`,
-        badge: actArg === "ultimate" ? "终结技" : actArg === "combo" ? "连携" : "战技",
+        badge: actArg === "ultimate" ? "终结技" : actArg === "combo" ? (matchedSlot?.combo_name ? "技能" : "连携") : "战技",
         tone: actArg === "ultimate" ? "ultimate" : actArg === "combo" ? "combo" : "skill",
         avatarUrl: findAvatar(matchedSlot),
         durationSec: null,
@@ -4949,6 +4949,30 @@ export default function App() {
                                   placeholder="键"
                                 />
                               </div>
+                              {combatProfile.adapter === "wuwa" && (
+                                <div className="combat-slot-skill-names">
+                                  <input
+                                    value={slotItem.combo_name ?? ""}
+                                    onChange={(e) => {
+                                      const next = [...combatProfile.squad];
+                                      next[sIdx] = { ...slotItem, combo_name: e.target.value };
+                                      setCombatProfile({ ...combatProfile, squad: next });
+                                    }}
+                                    placeholder="声骸技能名称(选填)"
+                                  />
+                                  <input
+                                    className="combat-key-badge-input"
+                                    value={slotItem.combo_key}
+                                    onChange={(e) => {
+                                      const next = [...combatProfile.squad];
+                                      next[sIdx] = { ...slotItem, combo_key: e.target.value };
+                                      setCombatProfile({ ...combatProfile, squad: next });
+                                    }}
+                                    title="声骸技能键位"
+                                    placeholder="键"
+                                  />
+                                </div>
+                              )}
                             </div>
                           );
                         })}
@@ -5064,9 +5088,9 @@ export default function App() {
                           </div>
 
                           <div className="combat-global-palette">
-                            <button type="button" className="skill-chip combo" onClick={() => addCombatStep("combo_link()")}>
+                            {combatProfile.adapter !== "wuwa" && <button type="button" className="skill-chip combo" onClick={() => addCombatStep("combo_link()")}>
                               ⚡ ＋ 连携技 (E)
-                            </button>
+                            </button>}
                             <button type="button" className="skill-chip basic" onClick={() => addCombatStep("basic_attack(0.8)")}>
                               🗡️ ＋ 普攻 0.8s
                             </button>

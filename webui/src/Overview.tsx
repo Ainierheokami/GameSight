@@ -65,6 +65,7 @@ const readiness = (
   processesReady: boolean
 ): { tone: "good" | "bad" | "warn" | "idle"; text: string; fix: boolean } => {
   if (process?.running) return { tone: "good", text: process.on_virtual_display ? "游戏开着，在虚拟屏" : "游戏开着", fix: false };
+  if (process?.remote_only) return { tone: "idle", text: "只在远程电脑上玩，连上后运行", fix: false };
   if (process?.installed === false) return { tone: "bad", text: "找不到游戏程序，检查程序路径", fix: true };
   if (!game.launch_path && !game.launch_script) return { tone: "warn", text: "没填程序路径，要先手动打开游戏", fix: true };
   if (!processesReady) return { tone: "idle", text: "正在查看游戏开没开", fix: false };
@@ -260,8 +261,8 @@ export default function Overview({
                 <div className="game-card-stamina">
                   <div>
                     <b>{known ? `约 ${own.estimated_stamina} / ${own.max_stamina}` : NOT_READ}</b>
-                    {own.overflow_known && <span>{own.overflow_name} 约 {own.estimated_overflow} / {own.overflow_max}</span>}
                     <span>
+                      {own.overflow_known ? `${own.overflow_name} 约 ${own.estimated_overflow} / ${own.overflow_max} · ` : ""}
                       {known ? (own.seconds_to_full > 0 ? `${durationText(Math.round(own.seconds_to_full / 60) * 60)}后回满` : "已经回满") : "同步一次后显示"}
                       {" · "}
                       {scheduleText(own)}

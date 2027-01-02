@@ -232,7 +232,7 @@ def test_from_asking_to_running_through_mcp(mcp_and_web, feed, tmp_path) -> None
     assert _ask("capture_snapshot", ticket=ZHANG)[1] is True
     started = json.loads(_ask("start_run", {"target_id": "click"}, ZHANG)[0])
     _until(lambda: json.loads(_ask("get_run_result", {"run_id": started["run_id"]}, ZHANG)[0])["state"] == "completed")
-    assert [step["do"] for act in feed.acts for step in act["steps"]] == ["move", "down", "up"]
+    assert [step["do"] for act in feed.acts for step in act["steps"]] == ["move", "wait", "down", "wait", "up"]
     assert json.loads(_ask("remote_control_status", {"stop": True}, ZHANG)[0])["state"] == "ended"
     for name in ("start", "control"):  # 替谁要的，Foxran 那边要知道
         assert next(body for called, body in feed.calls if called == name)["ticket"] == ZHANG
