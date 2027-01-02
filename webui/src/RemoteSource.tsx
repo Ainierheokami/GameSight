@@ -87,8 +87,17 @@ const situation = (selected: Source) => {
     : "能操作这个窗口。对方一动鼠标键盘就停手。脚本可以在这里启动，也可以由有权的人让 agent 启动。";
 };
 
-/** 选着远程来源时的状态、范围选择和操作申请。 */
-export function RemoteBar({ selected, onSelected }: { selected: Source; onSelected: (source: Source) => void }) {
+/** 一行放得下的说法，预览页标题下面用。 */
+export const shortSituation = (selected: Source) => {
+  const control = selected.control;
+  if (selected.stopped) return selected.status || "已停止";
+  if (control?.state === "asking") return "等对方同意操作";
+  if (control?.state) return PAUSED[control.paused] ?? (control.paused ? "对方那边暂停了" : "能操作");
+  return selected.live ? "只能看" : selected.status || "正在连接";
+};
+
+/** 选着远程来源时的状态、范围选择和操作申请。compact：只有按钮，状态由外面写。 */
+export function RemoteBar({ selected, compact, onSelected }: { selected: Source; compact?: boolean; onSelected: (source: Source) => void }) {
   const [options, setOptions] = useState<RemoteWindows | null>(null);
   const [problem, setProblem] = useState("");
   const [busy, setBusy] = useState(false);
@@ -120,17 +129,19 @@ export function RemoteBar({ selected, onSelected }: { selected: Source; onSelect
   };
 
   return (
-    <div className="remote-bar">
-      <p role="status">
-        <span className="remote-tag">远程</span>
-        {situation(selected)}
-      </p>
+    <div className={compact ? "remote-bar compact" : "remote-bar"}>
+      {!compact && (
+        <p role="status">
+          <span className="remote-tag">远程</span>
+          {situation(selected)}
+        </p>
+      )}
       {selected.stopped ? (
         <button type="button" disabled={busy} onClick={() => void act(async () => onSelected(await selectRemote(selected.id)))}>
           重新要画面
         </button>
       ) : selected.control?.state ? (
-        <button type="button" className="secondary" disabled={busy} onClick={() => void act(() => control("/stop"))}>
+        <button type="button" className="secondary" disabled={busy} title={situation(selected)} onClick={() => void act(() => control("/stop"))}>
           停止操作
         </button>
       ) : (

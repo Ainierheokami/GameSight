@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import type { ExecutionStatus, GameProcessEntry, LogItem, Source } from "./App";
 import type { ScreenRule } from "./relationGraph";
-import { RemoteBar } from "./RemoteSource";
+import { RemoteBar, shortSituation } from "./RemoteSource";
 import { isRemote } from "./remoteStatus";
 import "./LiveView.css";
 
@@ -270,8 +270,7 @@ const channelsFrom = (processes: GameProcessEntry[], selected: Source | null): C
       captured: true,
       detail: [
         processes.find((item) => item.game_id === selected.control?.game_id)?.name,
-        selected.status || "正在连接",
-        selected.control?.state === "ready" ? "能操作" : "只能看",
+        shortSituation(selected),
       ]
         .filter(Boolean)
         .join(" · "),
@@ -394,7 +393,6 @@ export default function LiveView({
               </p>
             )}
           </div>
-          {remote && <RemoteBar key={remote.id} selected={remote} onSelected={onSelected} />}
           <footer>
             <span className={`live-state ${badge.tone}`}>{badge.text}</span>
             <div className="live-title">
@@ -402,6 +400,7 @@ export default function LiveView({
               <span>{current.captured && current.gameId ? `${current.detail} · 捕获中` : current.detail}</span>
             </div>
             <div className="live-controls">
+              {remote && <RemoteBar key={remote.id} compact selected={remote} onSelected={onSelected} />}
               <div className="live-segments" role="group" aria-label="画面流畅度">
                 {FRAME_RATES.map((item) => (
                   <button

@@ -126,7 +126,13 @@
 .live-goto select {
   max-width: 200px;
 }
+.live-controls .remote-bar select {
+  flex: none;
+  max-width: 200px;
+}
 .live-goto select,
+.live-controls .remote-bar select,
+.live-controls .remote-bar button,
 .live-controls > button,
 .live-goto button {
   border-color: #3a4252;

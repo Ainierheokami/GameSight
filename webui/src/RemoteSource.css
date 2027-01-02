@@ -24,6 +24,14 @@
   flex: 0 1 280px;
   min-width: 0;
 }
+/* 混进一排按钮里：自己不占地方，只有出错的话另起一行 */
+.remote-bar.compact {
+  display: contents;
+}
+.remote-bar.compact .remote-problem {
+  order: 1;
+  color: #ffb1b5;
+}
 .remote-hint {
   color: #667386;
   font-size: 12px;
