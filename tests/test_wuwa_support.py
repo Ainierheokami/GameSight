@@ -2,6 +2,7 @@
 
 import json
 import re
+from types import SimpleNamespace
 
 import numpy as np
 import pytest
@@ -85,3 +86,17 @@ def test_fight_heals_when_red_and_stops_when_cleared(paths) -> None:
     )
     result = engine.run(profile)
     assert result.trigger_counts == {"heal_low_hp": 1} and "目标消失" in result.stop_reason and result.loops_completed < 5
+
+
+def test_text_indicators_really_ask_the_reader(tmp_path, monkeypatch) -> None:
+    """认字的战斗指标走真的读字接口，不是只在测试里换掉才能跑。"""
+    from gamesight.combat.perception import CombatPerception
+    from gamesight.vision import ocr
+    from gamesight.core.contracts import Rect
+
+    line = ocr.TextLine("清理无音区 0/4", 0.97, Rect(5, 5, 90, 20), ())
+    monkeypatch.setattr(ocr.text_reader, "read", lambda *_args, **_options: [line])
+    look = CombatPerception(paths=SimpleNamespace(), game_id="wuwa")._default_ocr_check
+    picture = np.zeros((40, 120, 3), np.uint8)
+    assert look(picture, "清理无音区", "")[0] is True
+    assert look(picture, "挑战成功", "")[0] is False

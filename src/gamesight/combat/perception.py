@@ -179,9 +179,9 @@ class CombatPerception:
         self.vision_ticks = 0
 
     def _default_ocr_check(self, roi_bgr: np.ndarray, pattern: str, lang: str) -> tuple[bool, str]:
-        from gamesight.vision.ocr import find_text_match
+        from gamesight.vision.ocr import text_reader
 
-        matched = find_text_match(roi_bgr, pattern, mode="contains", lang=lang)
+        matched, _lines = text_reader.find(roi_bgr, pattern, lang=lang)
         if matched is not None:
             return True, f"命中文字: {matched.text}"
         return False, "未检测到目标文字"
