@@ -124,6 +124,7 @@ def test_who_can_write_scripts(registry, monkeypatch) -> None:
     with pytest.raises(ValueError, match="没有这些脚本"):
         mcp_server.create_task(game.id, "混进来", ["old"])
     for refused in (lambda: mcp_server.update_script("old", ["sleep(seconds=1)"]), lambda: mcp_server.create_script("demo", "x", ["sleep(seconds=1)"]),
+                    lambda: mcp_server.save_combat_profile("demo", {"id": "x"}),
                     lambda: mcp_server.update_game_guide("demo", "x"), lambda: mcp_server.list_assets("demo"), lambda: mcp_server.create_task("demo", "x", ["old"])):
         with pytest.raises(PermissionError, match="不能改"):
             refused()

@@ -1699,6 +1699,7 @@ def save_combat_profile(game_id: str, profile: dict[str, object]) -> dict[str, o
     game = _game_for_id(game_id)
     if game is None:
         raise ValueError(f"Unknown game id: {game_id}")
+    _require_edit(game)
     from gamesight.combat import CombatProfile, CombatProfileRegistry
 
     reg = CombatProfileRegistry(paths=profile_registry.paths)
